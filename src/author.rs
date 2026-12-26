@@ -1,6 +1,6 @@
 //! Who is calling, as the settings of the caller's MCP client say it: given once, sent along with every request.
 
-use crate::error::{ErrorCode, ToolError};
+use crate::tools::Caller;
 use crate::types::Author;
 use axum::http::HeaderMap;
 
@@ -10,20 +10,30 @@ const CONVERSATION: &str = "Pensum-Conversation";
 /// For a person, who has none of the three.
 const PERSON: &str = "Pensum-Person";
 
-/// The author in the headers of a request, or what is missing.
-pub fn from_headers(headers: &HeaderMap) -> Result<Author, ToolError> {
-    let part = |name: &str| {
-        let value = headers.get(name)?;
-        let text = std::str::from_utf8(value.as_bytes()).ok()?.trim();
-        (!text.is_empty()).then(|| text.to_string())
-    };
+/// The project the caller works in.
+const PROJECT: &str = "Project";
+
+fn part(headers: &HeaderMap, name: &str) -> Option<String> {
+    let value = headers.get(name)?;
+    let text = std::str::from_utf8(value.as_bytes()).ok()?.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// Who calls, by the headers of a request.
+pub fn from_headers(headers: &HeaderMap) -> Caller {
+    Caller {
+        author: author(headers),
+        project: part(headers, PROJECT),
+    }
+}
+
+/// The author in the headers, or what is missing.
+fn author(headers: &HeaderMap) -> Result<Author, String> {
+    let part = |name: &str| part(headers, name);
     let refuse = |why: String| {
-        ToolError::new(
-            ErrorCode::NoAuthor,
-            format!(
-                "{why} An agent is told apart by {RUNNER}, {MODEL} and {CONVERSATION}, a person by {PERSON}. They \
+        format!(
+            "{why} An agent is told apart by {RUNNER}, {MODEL} and {CONVERSATION}, a person by {PERSON}. They \
                  are headers in the settings of the MCP client, given once for each agent; a call does not take them."
-            ),
         )
     };
     let agent = [RUNNER, MODEL, CONVERSATION].map(|name| (name, part(name)));

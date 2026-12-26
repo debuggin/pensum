@@ -10,19 +10,17 @@ mod items;
 mod links;
 mod list;
 mod memories;
+mod mine;
 mod projects;
 mod search;
 mod snapshot;
 #[cfg(test)]
 mod tests;
 
-pub use authors::AuthorFilter;
-pub use comments::{Activity, NewComment};
 pub use graph::Direction;
-pub use history::HistoryQuery;
 pub use items::{ItemChange, NewItem, Updated};
-pub use links::Linked;
-pub use list::{ListQuery, Listed, Page};
+pub use list::{ALL, ListQuery, Listed, Page, Start};
+pub use mine::Lying;
 pub use projects::ProjectView;
 pub use search::Found;
 pub use snapshot::Snapshot;
@@ -35,7 +33,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 /// The version of the tables in `schema.sql`. A store of another version is refused.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// How many prepared statements a connection keeps: all that the tools ask, each prepared once.
 const KEPT: usize = 128;

@@ -1,12 +1,10 @@
 //! The way in for many callers at once.
 
-use crate::common::{Caller, agent, id, whole};
+use crate::common::{Caller as Common, agent, id};
 use pensum::config::Config;
 use pensum::db::Database;
-use pensum::error::{ErrorCode, ToolError};
 use pensum::store::Store;
-use pensum::tools::{Access, ToolHandler};
-use pensum::types::Author;
+use pensum::tools::{Access, Caller, ToolHandler};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -27,28 +25,34 @@ async fn server(name: &str) -> Server {
     let tools = Arc::new(ToolHandler::new(store.clone(), &config));
     let server = Server { store, tools, path };
     server
-        .ok("create_project", json!({ "name": "Alpha", "prefix": "al" }))
+        .ok(
+            "add",
+            json!({ "kind": "project", "title": "Alpha", "prefix": "al" }),
+        )
         .await;
     server
 }
 
-async fn call(tools: &ToolHandler, name: &str, args: Value) -> Result<Value, String> {
-    let answer = tools
-        .call(Access::Write, Ok(agent("m", "c")), name, args)
-        .await;
-    answer
-        .map(|text| serde_json::from_str(&text).unwrap())
-        .map_err(|e| e.to_string())
+fn somebody() -> Caller {
+    Caller {
+        author: Ok(agent("m", "c")),
+        project: None,
+    }
+}
+
+async fn call(tools: &ToolHandler, name: &str, args: Value) -> Result<String, String> {
+    let answer = tools.call(Access::Write, somebody(), name, args).await;
+    answer.map_err(|e| e.to_string())
 }
 
 impl Server {
-    async fn ok(&self, name: &str, args: Value) -> Value {
+    async fn ok(&self, name: &str, args: Value) -> String {
         call(&self.tools, name, args).await.unwrap()
     }
 
     /// The store as another program sees it on the disk.
-    fn on_disk(&self) -> Caller {
-        Caller {
+    fn on_disk(&self) -> Common {
+        Common {
             db: Database::open(&self.path, Arc::new(Config::default())).unwrap(),
             author: agent("m", "c"),
         }
@@ -68,7 +72,7 @@ async fn twenty_writers_at_once_get_different_ids_and_lose_nothing() {
             tokio::spawn(async move {
                 let mut ids = Vec::new();
                 for number in 0..20 {
-                    let made = call(&tools, "create", epic(&format!("{writer}-{number}")))
+                    let made = call(&tools, "add", epic(&format!("{writer}-{number}")))
                         .await
                         .unwrap();
                     ids.push(id(&made));
@@ -82,8 +86,12 @@ async fn twenty_writers_at_once_get_different_ids_and_lose_nothing() {
         ids.extend(writer.await.unwrap());
     }
     assert_eq!(ids.len(), 400);
-    let there = server.on_disk().ok("list", json!({ "limit": 1000 }));
-    let there: HashSet<String> = there["items"].as_array().unwrap().iter().map(id).collect();
+    let there = server.on_disk().ok("find", json!({ "limit": 1000 }));
+    let there = there
+        .lines()
+        .skip(1)
+        .map(|line| line.split(' ').next().unwrap());
+    let there: HashSet<String> = there.map(String::from).collect();
     assert_eq!(there, ids);
 }
 
@@ -92,8 +100,7 @@ async fn changes_written_together_fail_and_succeed_by_themselves() {
     let server = server("together").await;
     let made = |title: &'static str, ends: fn(&Database) -> anyhow::Result<()>| {
         server.store.hand_in(move |db| {
-            let author: Author = agent("m", "c");
-            pensum::tools::run(db, Some(&author), "create", &epic(title))?;
+            pensum::tools::run(db, &somebody(), "add", &epic(title))?;
             ends(db)
         })
     };
@@ -116,40 +123,12 @@ async fn changes_written_together_fail_and_succeed_by_themselves() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_bulk_update_changes_what_it_can_and_names_the_rest() {
-    let server = server("bulk").await;
-    let place = id(&server.ok("create", epic("e")).await);
-    let mut ids = Vec::new();
-    for title in ["a", "b", "c"] {
-        let mut args =
-            json!({ "kind": "task", "title": title, "priority": 1, "belongs_to": place });
-        let more = whole("task");
-        args.as_object_mut()
-            .unwrap()
-            .extend(more.as_object().unwrap().clone());
-        ids.push(id(&server.ok("create", args).await));
-    }
-    let args =
-        json!({ "ids": [ids[0], "al-nothing", ids[1]], "state": "closed", "reason": "not needed" });
-    let answer = server.ok("bulk_update", args).await;
-    assert_eq!(answer["succeeded"].as_array().unwrap().len(), 2);
-    assert_eq!(answer["failed"][0]["id"], "al-nothing");
-    assert!(
-        answer["failed"][0]["error"]
-            .as_str()
-            .unwrap()
-            .contains("no item")
-    );
-    assert_eq!(
-        server.on_disk().titles(json!({ "state": "closed" })),
-        ["b", "a"]
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_change_without_an_author_is_refused_and_a_question_is_not() {
     let server = server("nobody").await;
-    let nobody = || Err(ToolError::new(ErrorCode::NoAuthor, "missing: Pensum-Model"));
+    let nobody = || Caller {
+        author: Err("missing: Pensum-Model".to_string()),
+        project: None,
+    };
     let call = |name: &'static str, args| server.tools.call(Access::Write, nobody(), name, args);
     for tool in server.tools.tools(Access::Write) {
         let reads = tool.annotations.as_ref().unwrap().read_only_hint == Some(true);
@@ -160,8 +139,9 @@ async fn a_change_without_an_author_is_refused_and_a_question_is_not() {
         let refused = answer.is_err_and(|e| e.to_string() == "missing: Pensum-Model");
         assert_eq!(refused, !reads, "{}", tool.name);
     }
-    assert!(call("list", json!({})).await.is_ok());
-    assert!(call("create", epic("x")).await.is_err());
+    assert!(call("find", json!({})).await.is_ok());
+    assert!(call("next", json!({})).await.is_ok());
+    assert!(call("add", epic("x")).await.is_err());
     assert_eq!(server.on_disk().titles(json!({})), Vec::<String>::new());
 }
 
@@ -176,7 +156,7 @@ async fn who_may_only_read_changes_nothing() {
         }
         let answer = server
             .tools
-            .call(Access::Read, Ok(agent("m", "c")), &tool.name, json!({}))
+            .call(Access::Read, somebody(), &tool.name, json!({}))
             .await;
         assert!(
             answer.unwrap_err().to_string().contains("may only read"),

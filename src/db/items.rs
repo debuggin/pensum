@@ -1,13 +1,17 @@
 //! Items: making and changing them, and what follows when one is finished.
 
-use super::memories::Of;
+use super::graph::Direction;
+use super::memories::{Of, named_by};
 use super::{Change, Database, ids, json_list, projects, rows, run, search};
-use crate::config::a;
+use crate::config::{TITLE, a};
 use crate::error::{ErrorCode, ToolError};
-use crate::types::{Author, Item};
+use crate::types::{Author, Item, ms_to_text};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, Row, params};
 use std::collections::HashSet;
+
+/// How much of a memory's id or of a hash has to be given for it to be taken away.
+const SURE: usize = 7;
 
 /// What a new item is made from.
 #[derive(Debug, Default)]
@@ -25,31 +29,59 @@ pub struct NewItem {
     pub fields: Vec<(String, String)>,
 }
 
-/// What changes in an item. What is not given stays as it is; an empty text takes a field away.
+/// What changes in an item. What is not given stays as it is. Lists and links are added to; an empty text takes a field
+/// away.
 #[derive(Debug, Default)]
 pub struct ItemChange {
     pub title: Option<String>,
     pub priority: Option<i64>,
     pub place: Option<String>,
-    pub memories: Option<Vec<String>>,
+    /// More that it waits for.
+    pub needs: Vec<String>,
+    /// More that waits for it.
+    pub needed_by: Vec<String>,
+    pub memories: Vec<String>,
     pub fields: Vec<(String, String)>,
+    /// What goes from its links, its memories and its fields that are lists.
+    pub remove: Vec<String>,
+    /// A passage of its texts, and what stands there instead.
+    pub passage: Option<(String, String)>,
     pub state: Option<String>,
     /// Kept in the history with the change.
     pub reason: Option<String>,
-    /// Go over the claim of another, and claim what still waits.
-    pub force: bool,
+    /// Said about it with the change.
+    pub comment: Option<String>,
 }
 
 /// A changed item and what followed from it.
 #[derive(Debug)]
 pub struct Updated {
     pub item: Item,
+    /// Who else held it when it was changed.
+    pub held_by: Option<Author>,
+    /// What was changed in it, by the names in its history.
+    pub changed: Vec<String>,
+    /// Those it was to make possible that hold it, and so wait for it anyway.
+    pub waits_anyway: Vec<String>,
     /// What it stands in and was finished with it, because all it holds is finished now.
     pub finished_with_it: Vec<Item>,
     /// What it stands in and was opened again, because it holds something unfinished now.
     pub opened_with_it: Vec<Item>,
     /// The work that waited for them and can start now.
-    pub can_start_now: Vec<String>,
+    pub can_start_now: Vec<(String, String)>,
+}
+
+/// Which call an item is looked at for, so that a refusal can name the one that is right.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum By {
+    /// It is being made.
+    Add,
+    /// It is what the call is about, and came into its state with it.
+    Entering,
+    /// It is what the call is about.
+    Change,
+    /// It follows from a change of another.
+    Other,
 }
 
 pub(super) fn parse_item(row: &Row) -> rusqlite::Result<Item> {
@@ -76,19 +108,190 @@ impl Change<'_> {
         Ok(())
     }
 
+    fn set_title(&self, item: &Item, title: &str) -> Result<()> {
+        if item.title == title {
+            return Ok(());
+        }
+        self.check_title(title)?;
+        run(
+            self.conn,
+            "UPDATE items SET title = ?2 WHERE number = ?1",
+            params![item.number, title],
+        )?;
+        self.record(item.number, "title", Some(&item.title), Some(title))
+    }
+
+    /// Refuses texts that the fields of a kind cannot hold.
+    fn check_texts(&self, kind: &str, fields: &[(String, String)]) -> Result<()> {
+        let definitions = &self.config.kind(kind)?.fields;
+        for (field, text) in fields {
+            if let Some(definition) = definitions.get(field) {
+                definition.check(field, text)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes these wait for an item. One that holds it waits for it anyway and gets no link; returned are the ids of
+    /// those.
+    fn make_possible(&self, db: &Database, item: &Item, waiting: &[String]) -> Result<Vec<String>> {
+        let mut anyway = Vec::new();
+        let above = db.walk(item.number, Direction::Above)?;
+        for waiting in waiting {
+            let waiting = ids::find(self.conn, waiting)?;
+            if above.iter().any(|holder| holder.id == waiting.id) {
+                anyway.push(waiting.id);
+            } else {
+                self.add_need(&waiting, item)?;
+            }
+        }
+        Ok(anyway)
+    }
+
+    /// Takes links and memories away and adds the new memories. Returned are the fields as they are to be: a text as it
+    /// was given, a list with what was added and without what goes. `ends` gets the items whose links went.
+    fn take_away(
+        &self,
+        db: &Database,
+        item: &Item,
+        wanted: &ItemChange,
+        ends: &mut Vec<Item>,
+    ) -> Result<Vec<(String, String)>> {
+        let mut memories = named_by(self.conn, Of::Item(item.number))?;
+        for memory in &wanted.memories {
+            if !memories.contains(memory) {
+                memories.push(memory.clone());
+            }
+        }
+        let mut fields = wanted.fields.clone();
+        let mut lists: Vec<(&String, Vec<String>)> = Vec::new();
+        for (name, _) in self
+            .config
+            .kind(&item.kind)?
+            .fields
+            .iter()
+            .filter(|(_, f)| f.list)
+        {
+            let given = fields.iter().position(|(field, _)| field == name);
+            let given = given.map(|at| fields.remove(at).1);
+            let there = db.field(item.number, name)?;
+            let both = [there, given].into_iter().flatten();
+            let mut words: Vec<String> = Vec::new();
+            for word in both.flat_map(|text| text.lines().map(String::from).collect::<Vec<_>>()) {
+                if !word.is_empty() && !words.contains(&word) {
+                    words.push(word);
+                }
+            }
+            lists.push((name, words));
+        }
+        let mut unknown = Vec::new();
+        for gone in &wanted.remove {
+            // The beginning of a word does, as long as it is the beginning of one only.
+            let begins = |word: &&String| {
+                *word == gone || (gone.len() >= SURE && word.starts_with(gone.as_str()))
+            };
+            let all = || {
+                memories
+                    .iter()
+                    .chain(lists.iter().flat_map(|(_, words)| words))
+            };
+            if all().filter(begins).count() == 1 {
+                memories.retain(|word| !begins(&word));
+                for (_, words) in &mut lists {
+                    words.retain(|word| !begins(&word));
+                }
+                continue;
+            }
+            let linked = match ids::find(self.conn, gone) {
+                Ok(other) => {
+                    let went = self.remove_need(item, &other)? | self.remove_need(&other, item)?;
+                    ends.push(other);
+                    went
+                }
+                Err(e) if e.is::<ToolError>() => false,
+                Err(e) => return Err(e),
+            };
+            if !linked {
+                unknown.push(format!("'{gone}'"));
+            }
+        }
+        if !unknown.is_empty() {
+            let inherited = db.memories(item)?;
+            let from = inherited.iter().find(|memory| {
+                memory.from != item.id && unknown.contains(&format!("'{}'", memory.memory))
+            });
+            let why = match from {
+                Some(memory) => format!(
+                    ". The memory {} is named by {}; take it away there",
+                    memory.memory, memory.from
+                ),
+                None => String::new(),
+            };
+            return Err(ToolError::invalid_value(
+                "remove",
+                format!(
+                    "{} is none of the links, memories and commits of {}{why}. A text goes when it is given empty",
+                    unknown.join(", "),
+                    item.id
+                ),
+            )
+            .into());
+        }
+        self.set_memories(Of::Item(item.number), &memories)?;
+        fields.extend(
+            lists
+                .into_iter()
+                .map(|(name, words)| (name.clone(), words.join("\n"))),
+        );
+        Ok(fields)
+    }
+
+    /// Puts one passage in the place of another, which must stand once in the texts of the item.
+    fn change_passage(&self, db: &Database, item: &Item, old: &str, new: &str) -> Result<()> {
+        let title = db.item(item.number)?.title;
+        let mut texts = vec![(TITLE.to_string(), title)];
+        texts.extend(db.fields(item)?);
+        let count = |text: &str| {
+            if old.is_empty() {
+                0
+            } else {
+                text.matches(old).count()
+            }
+        };
+        let found: Vec<&(String, String)> = texts.iter().filter(|(_, t)| count(t) > 0).collect();
+        let refuse = |why: String| Err(ToolError::invalid_value("old", why).into());
+        match found.as_slice() {
+            [] => refuse(format!(
+                "no text of {0} has this passage. It must be given exactly as it stands there; read(id=\"{0}\") shows it",
+                item.id
+            )),
+            [(field, text)] if count(text) == 1 => {
+                let text = text.replacen(old, new, 1);
+                if field == TITLE {
+                    return self.set_title(item, &text);
+                }
+                let changed = [(field.clone(), text)];
+                self.check_texts(&item.kind, &changed)?;
+                self.set_fields(db, item, &changed)
+            }
+            several => {
+                let names: Vec<&str> = several.iter().map(|(field, _)| field.as_str()).collect();
+                refuse(format!(
+                    "the passage stands more than once in {}, in {}. Give more of it, so that it stands there once",
+                    item.id,
+                    names.join(", ")
+                ))
+            }
+        }
+    }
+
     fn check_priority(&self, priority: i64) -> Result<()> {
         if self.config.priorities.contains_key(&priority) {
             return Ok(());
         }
-        let levels: Vec<String> = self
-            .config
-            .priorities
-            .iter()
-            .map(|(level, why)| format!("{level}: {why}"))
-            .collect();
         Err(ToolError::invalid_value(
             "priority",
-            format!("There is no priority {priority}. {}", levels.join("; ")),
+            format!("there is no {priority}. {}", self.config.levels()),
         )
         .into())
     }
@@ -122,67 +325,63 @@ impl Change<'_> {
         Ok(())
     }
 
-    /// Only who holds an item may change it, unless the change is forced.
-    fn check_holder(&self, db: &Database, item: &Item, force: bool) -> Result<()> {
-        match item.holder {
-            Some(holder) if holder != self.author && !force => {
-                let holder = serde_json::to_string(&db.author(holder)?)?;
-                Err(ToolError::new(
-                    ErrorCode::Held,
-                    format!("{} is claimed by {holder}; only they change it, unless you pass force=true", item.id),
-                )
-                .into())
-            }
-            _ => Ok(()),
-        }
-    }
-
-    /// Brings an item into a state, if a way leads there. Whether it has what the gates ask for there is looked at when
-    /// all of the change is made.
-    fn set_state(&self, db: &Database, item: &Item, to: &str, force: bool) -> Result<()> {
+    /// Brings an item into a state, if a way leads there and nobody else is at work on it. Whether it has what the
+    /// gates ask for there is looked at when all of the change is made.
+    fn set_state(&self, db: &Database, item: &Item, to: &str) -> Result<()> {
         let states = &self.config.states;
-        let refuse = |why: String| Err(ToolError::invalid_value("state", why).into());
-        let takes_over = to == states.held && item.holder.is_some_and(|h| h != self.author);
-        if item.state == to && !takes_over {
+        let refuse = |code, why: String| Err(ToolError::new(code, why).into());
+        let id = &item.id;
+        if to == states.held {
+            if self.config.kind(&item.kind)?.organises() {
+                return refuse(
+                    ErrorCode::Invalid,
+                    format!(
+                        "{id} is {}: it has no work of its own, so nobody claims it. Claim something that it holds; read shows what",
+                        a(&item.kind)
+                    ),
+                );
+            }
+            if let Some(holder) = item.holder {
+                if db.same(holder, self.author)? {
+                    return Ok(());
+                }
+                return refuse(
+                    ErrorCode::Held,
+                    format!(
+                        "{id} is claimed by {} since {}. next shows what else there is. If they are gone, claim(id=\"{id}\", give_back=\"<how you know>\") frees it; then claim it",
+                        db.author(holder)?,
+                        db.in_state_since(item.number)?
+                            .map(ms_to_text)
+                            .unwrap_or_default()
+                    ),
+                );
+            }
+        }
+        if item.state == to {
             return Ok(());
         }
-        if !states.ways.contains_key(to) {
-            return refuse(format!(
-                "'{to}' is no state; the states are {:?}",
-                states.names()
-            ));
+        if !states.ways_from(&item.state).iter().any(|way| way == to) {
+            return refuse(
+                ErrorCode::Invalid,
+                format!(
+                    "{id} is {}. To go on with it: change(id=\"{id}\", state=\"{}\", reason=\"...\") first",
+                    item.state, states.new
+                ),
+            );
         }
-        let ways = states.ways_from(&item.state);
-        if item.state != to && !ways.iter().any(|way| way == to) {
-            return refuse(format!(
-                "No way leads from '{}' to '{to}'; from there it goes to {ways:?}",
-                item.state
-            ));
-        }
-        let holder = if to == states.held {
-            if self.config.kind(&item.kind)?.organises() {
-                return refuse(format!(
-                    "{} is {}: it has no work of its own, so nobody claims it. Claim something that it holds",
-                    item.id,
-                    a(&item.kind)
-                ));
-            }
+        if to == states.held {
             let blockers = db.blockers_of(item)?;
-            if !blockers.is_empty() && !force {
-                return Err(ToolError::new(
+            if !blockers.is_empty() {
+                return refuse(
                     ErrorCode::Waits,
                     format!(
-                        "{} waits for {}, which must be finished first",
-                        item.id,
+                        "{id} waits for {}, which must be finished first. next shows what can start",
                         blockers.join(", ")
                     ),
-                )
-                .into());
+                );
             }
-            Some(self.author)
-        } else {
-            None
-        };
+        }
+        let holder = (to == states.held).then_some(self.author);
         run(
             self.conn,
             "UPDATE items SET state = ?2, holder = ?3 WHERE number = ?1",
@@ -232,11 +431,11 @@ impl Change<'_> {
             };
             if finished && *to != states.new {
                 // From one finished state to the other it goes by way of the first.
-                change.set_state(db, &holder, &states.new, false)?;
+                change.set_state(db, &holder, &states.new)?;
             }
-            change.set_state(db, &db.item(number)?, to, false)?;
+            change.set_state(db, &db.item(number)?, to)?;
             let holder = db.item(number)?;
-            db.check_gates(&holder, true)?;
+            db.check_gates(&holder, By::Other)?;
             place = holder.place;
             settled.push(holder);
         }
@@ -276,6 +475,9 @@ impl Change<'_> {
         };
         Ok(Updated {
             item,
+            held_by: None,
+            changed: Vec::new(),
+            waits_anyway: Vec::new(),
             finished_with_it,
             opened_with_it,
             can_start_now,
@@ -283,13 +485,13 @@ impl Change<'_> {
     }
 
     /// The new work that waited for one of these, or stands in something that did, and waits for nothing now.
-    fn freed_by(&self, db: &Database, finished: &[i64]) -> Result<Vec<String>> {
-        let waited: Vec<(i64, String)> = rows(
+    fn freed_by(&self, db: &Database, finished: &[i64]) -> Result<Vec<(String, String)>> {
+        let waited: Vec<(i64, (String, String))> = rows(
             self.conn,
             "WITH RECURSIVE waited(n) AS (
                  SELECT d.item FROM json_each(?1) f JOIN needs d ON d.needs = f.value
                  UNION SELECT i.number FROM waited JOIN items i ON i.place = waited.n)
-             SELECT i.number, i.id FROM items i
+             SELECT i.number, i.id, i.title FROM items i
              WHERE i.number IN (SELECT n FROM waited) AND i.state = ?2
                  AND i.kind IN (SELECT value FROM json_each(?3)) ORDER BY i.number",
             params![
@@ -297,14 +499,14 @@ impl Change<'_> {
                 self.config.states.new,
                 json_list(self.config.work_kinds())
             ],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))),
         )?;
         let numbers: Vec<i64> = waited.iter().map(|(number, _)| *number).collect();
         let blockers = db.blockers(&numbers)?;
         let free = waited
             .into_iter()
             .filter(|(number, _)| !blockers.contains_key(number));
-        Ok(free.map(|(_, id)| id).collect())
+        Ok(free.map(|(_, item)| item).collect())
     }
 }
 
@@ -317,7 +519,7 @@ impl Database {
             let (priority, place) = self.check_given(&new)?;
             change.check_title(&new.title)?;
             change.check_priority(priority)?;
-            let (project, holder) = change.place(&new.kind, place)?;
+            let (project, holder) = change.place(self, &new.kind, place)?;
             let prefix = projects::by_number(change.conn, project)?.prefix;
             let (id, long_id) = ids::new_ids(change.conn, &prefix)?;
             run(
@@ -337,6 +539,7 @@ impl Database {
             )?;
             let item = self.item(change.conn.last_insert_rowid())?;
             change.record(item.number, "created", None, Some(&new.kind))?;
+            change.check_texts(&new.kind, &new.fields)?;
             for (field, text) in &new.fields {
                 change.put_field(item.number, field, text)?;
             }
@@ -344,12 +547,13 @@ impl Database {
             for needed in &new.needs {
                 change.add_need(&item, &ids::find(change.conn, needed)?)?;
             }
-            for waiting in &new.needed_by {
-                change.add_need(&ids::find(change.conn, waiting)?, &item)?;
-            }
+            let waits_anyway = change.make_possible(self, &item, &new.needed_by)?;
             search::index(change.conn, change.config, item.number)?;
-            self.check_gates(&item, true)?;
-            change.follow(self, None, item)
+            self.check_gates(&item, By::Add)?;
+            Ok(Updated {
+                waits_anyway,
+                ..change.follow(self, None, item)?
+            })
         })
     }
 
@@ -357,17 +561,12 @@ impl Database {
     pub fn update(&self, author: &Author, id: &str, wanted: ItemChange) -> Result<Updated> {
         self.change(author, wanted.reason.as_deref(), |change| {
             let item = ids::find(change.conn, id)?;
-            change.check_holder(self, &item, wanted.force)?;
+            let entries = self.entries(item.number)?;
             let names = wanted.fields.iter().map(|(field, _)| field.as_str());
             change.config.check_fields(&item.kind, names)?;
-            if let Some(title) = wanted.title.as_ref().filter(|title| **title != item.title) {
-                change.check_title(title)?;
-                run(
-                    change.conn,
-                    "UPDATE items SET title = ?2 WHERE number = ?1",
-                    params![item.number, title],
-                )?;
-                change.record(item.number, "title", Some(&item.title), Some(title))?;
+            change.check_texts(&item.kind, &wanted.fields)?;
+            if let Some(title) = &wanted.title {
+                change.set_title(&item, title)?;
             }
             if let Some(priority) = wanted.priority.filter(|p| *p != item.priority) {
                 change.check_priority(priority)?;
@@ -379,26 +578,46 @@ impl Database {
                 let (old, new) = (item.priority.to_string(), priority.to_string());
                 change.record(item.number, "priority", Some(&old), Some(&new))?;
             }
-            change.set_fields(self, &item, &wanted.fields)?;
-            if wanted.title.is_some() || !wanted.fields.is_empty() {
-                search::index(change.conn, change.config, item.number)?;
-            }
-            if let Some(memories) = &wanted.memories {
-                change.set_memories(Of::Item(item.number), memories)?;
-            }
             if let Some(place) = &wanted.place {
-                change.move_to(&item, place)?;
+                change.move_to(self, &item, place)?;
             }
+            let mut ends = Vec::new();
+            for needed in &wanted.needs {
+                let needed = ids::find(change.conn, needed)?;
+                change.add_need(&item, &needed)?;
+                ends.push(needed);
+            }
+            let waits_anyway = change.make_possible(self, &item, &wanted.needed_by)?;
+            let lists = change.take_away(self, &item, &wanted, &mut ends)?;
+            change.set_fields(self, &item, &lists)?;
+            if let Some((old, new)) = &wanted.passage {
+                change.change_passage(self, &item, old, new)?;
+            }
+            search::index(change.conn, change.config, item.number)?;
             if let Some(state) = &wanted.state {
-                change.set_state(self, &item, state, wanted.force)?;
+                change.set_state(self, &item, state)?;
+            }
+            if let Some(text) = &wanted.comment {
+                change.comment(item.number, text)?;
             }
             let before = item;
             let item = self.item(before.number)?;
-            self.check_gates(&item, item.state != before.state)?;
-            if wanted.memories.is_some() || wanted.place.is_some() {
+            let entered = item.state != before.state;
+            self.check_gates(&item, if entered { By::Entering } else { By::Change })?;
+            self.check_links(&ends)?;
+            if !wanted.remove.is_empty() || wanted.place.is_some() {
                 self.check_heirs(Of::Item(item.number))?;
             }
-            change.follow(self, Some(&before), item)
+            let held_by = match before.holder {
+                Some(holder) if !self.same(holder, change.author)? => Some(self.author(holder)?),
+                _ => None,
+            };
+            Ok(Updated {
+                held_by,
+                changed: self.changed_since(item.number, entries)?,
+                waits_anyway,
+                ..change.follow(self, Some(&before), item)?
+            })
         })
     }
 
@@ -407,6 +626,11 @@ impl Database {
             .conn
             .prepare_cached("SELECT * FROM items_shown WHERE number = ?1")?
             .query_row([number], parse_item)?)
+    }
+
+    /// Whether two authors are the same caller: one conversation, or one person.
+    fn same(&self, one: i64, other: i64) -> Result<bool> {
+        Ok(one == other || self.author(one)?.is_same(&self.author(other)?))
     }
 
     /// One text of an item.

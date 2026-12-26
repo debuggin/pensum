@@ -1,53 +1,49 @@
 //! The gates: what an item must have to be in its state. They are asked after every change of an item, wherever it
 //! comes from, and before the change is kept; so what is refused is refused whole.
 //!
-//! What a gate asks for is a condition in SQL, one for a single item and for the list of all that lack something.
+//! What a gate asks for is a condition in SQL, one for a single item and for all that lack something.
 
 use super::graph::Direction;
-use super::items::NewItem;
-use super::list::BELOW;
+use super::items::{By, NewItem};
 use super::memories::{Of, named_by};
-use super::{Conditions, Database, json_list, projects};
-use crate::config::{Gate, MEMORIES, Need, PRIORITY, REASON, TITLE};
+use super::{Conditions, Database, json_list, projects, rows};
+use crate::config::{Gate, MEMORIES, Need, PRIORITY, REASON, TITLE, a};
 use crate::error::{ErrorCode, Lack, Missing, ToolError};
 use crate::types::Item;
 use anyhow::Result;
-use rusqlite::ToSql;
+use rusqlite::{ToSql, params};
 
 /// How many items a refusal names at the most; it may be about a whole store.
 const NAMED: usize = 10;
+
+/// How many of those that a new item could stand in are named.
+const PLACES: usize = 15;
+
+/// The condition that an item stands in this one, or in one that does.
+const BELOW: &str = "i.number IN (WITH RECURSIVE below(n) AS (
+         SELECT number FROM items WHERE place = ?
+         UNION ALL SELECT m.number FROM below JOIN items m ON m.place = below.n)
+     SELECT n FROM below)";
 
 fn is_blank(text: &str) -> bool {
     text.trim().is_empty()
 }
 
 /// The refusal of a change that would leave so many items without what they need; the first of them are given.
-fn refusal(mut missing: Vec<Missing>, count: usize, to_be: &str) -> anyhow::Error {
+fn refusal(mut missing: Vec<Missing>, count: usize) -> anyhow::Error {
     missing.truncate(NAMED);
-    let mut told: Vec<String> = missing
-        .iter()
-        .map(|item| {
-            let id = item.id.as_deref().unwrap_or("The new item");
-            format!("{id} cannot be {to_be}. {item}")
-        })
-        .collect();
+    let mut told: Vec<String> = missing.iter().map(Missing::to_string).collect();
     if count > NAMED {
         told.push(format!("So it is with {count} items; these are the first."));
     }
-    ToolError {
-        missing,
-        ..ToolError::new(ErrorCode::GateNotMet, told.join(" "))
-    }
-    .into()
+    ToolError::new(ErrorCode::GateNotMet, told.join("\n")).into()
 }
 
 impl Database {
-    /// Refuses a change of an item if the gates ask for something that it does not have now. With `entered` the change
-    /// brought it into its state.
-    pub(super) fn check_gates(&self, item: &Item, entered: bool) -> Result<()> {
-        let to_be = if entered { &item.state } else { "left so" };
-        match self.missing(item, entered, |_| true)? {
-            Some(missing) => Err(refusal(vec![missing], 1, to_be)),
+    /// Refuses a change of an item if the gates ask for something that it does not have now.
+    pub(super) fn check_gates(&self, item: &Item, by: By) -> Result<()> {
+        match self.missing(item, by, |_| true)? {
+            Some(missing) => Err(refusal(vec![missing], 1)),
             None => Ok(()),
         }
     }
@@ -58,18 +54,18 @@ impl Database {
         let is_link = |need: &Need| [&order.name, &order.back].contains(&need.subject());
         let mut missing = Vec::new();
         for item in items {
-            missing.extend(self.missing(item, false, is_link)?);
+            missing.extend(self.missing(item, By::Other, is_link)?);
         }
         if missing.is_empty() {
             return Ok(());
         }
         let count = missing.len();
-        Err(refusal(missing, count, "left so"))
+        Err(refusal(missing, count))
     }
 
     /// Refuses the content of the store if any item in it lacks something.
     pub(super) fn check_all_gates(&self) -> Result<()> {
-        self.check_where(Conditions::default(), |_| true, "taken in")
+        self.check_where(Conditions::default(), |_| true)
     }
 
     /// Refuses a change that takes the last memory from what stands in this and inherited it. While one holds here, it
@@ -89,30 +85,25 @@ impl Database {
         if holds {
             return Ok(());
         }
-        self.check_where(heirs, |need| need.subject() == MEMORIES, "left so")
+        self.check_where(heirs, |need| need.subject() == MEMORIES)
     }
 
     /// Refuses a change if one of the items that fit lacks something of what is asked.
-    fn check_where(
-        &self,
-        mut wanted: Conditions,
-        asked: impl Fn(&Need) -> bool,
-        to_be: &str,
-    ) -> Result<()> {
+    fn check_where(&self, mut wanted: Conditions, asked: impl Fn(&Need) -> bool) -> Result<()> {
         self.only_lacking(&mut wanted, &asked);
         let numbers = self.numbers(&wanted, "ORDER BY i.number")?;
         let mut missing = Vec::new();
         for number in numbers.iter().take(NAMED) {
-            missing.extend(self.missing(&self.item(*number)?, false, &asked)?);
+            missing.extend(self.missing(&self.item(*number)?, By::Other, &asked)?);
         }
         if missing.is_empty() {
             return Ok(());
         }
-        Err(refusal(missing, numbers.len(), to_be))
+        Err(refusal(missing, numbers.len()))
     }
 
     /// Adds that the item lacks something of what a gate asks for and is asked here.
-    pub(super) fn only_lacking(&self, wanted: &mut Conditions, asked: impl Fn(&Need) -> bool) {
+    fn only_lacking(&self, wanted: &mut Conditions, asked: impl Fn(&Need) -> bool) {
         let mut lacking = Vec::new();
         for kind in self.config.kinds.keys() {
             for state in self.config.states.names() {
@@ -203,7 +194,7 @@ impl Database {
     pub(super) fn missing(
         &self,
         item: &Item,
-        entered: bool,
+        by: By,
         asked: impl Fn(&Need) -> bool,
     ) -> Result<Option<Missing>> {
         let gates: Vec<(&Gate, Vec<&Need>)> = self
@@ -252,17 +243,22 @@ impl Database {
         if lacks.is_empty() {
             return Ok(None);
         }
+        let what = match by {
+            By::Add => "Nothing was added".to_string(),
+            By::Entering => format!("{} cannot be {}", item.id, item.state),
+            By::Change | By::Other => format!("{} cannot be left so", item.id),
+        };
         Ok(Some(Missing {
-            id: Some(item.id.clone()),
+            what,
             lacks,
-            put_right: self.put_right(item, entered, &unmet)?,
+            put_right: self.put_right(item, by, &unmet)?,
         }))
     }
 
     /// A need that is not met, as the refusal names it.
     fn lack(&self, item: &Item, need: &Need) -> Result<String> {
         Ok(match need {
-            Need::Name(name) => name.clone(),
+            Need::Name(name) => self.told(&item.kind, name),
             Need::Every { every, states } => format!(
                 "{every} only what is {}, unlike {}",
                 states.join(" or "),
@@ -298,61 +294,143 @@ impl Database {
         .find_map(|(name, direction)| (name == link).then_some(direction))
     }
 
-    /// The calls that give an item what it lacks.
-    fn put_right(&self, item: &Item, entered: bool, unmet: &[&Need]) -> Result<Vec<String>> {
+    /// What is needed, with what it is.
+    fn told(&self, kind: &str, name: &str) -> String {
+        let config = &self.config;
+        let field = config
+            .kinds
+            .get(kind)
+            .and_then(|kind| kind.fields.get(name));
+        let help = match (field, name) {
+            (Some(field), _) => field.help.clone(),
+            (_, PRIORITY) => config.levels(),
+            (_, MEMORIES) => "the ids of the memories it rests on".to_string(),
+            (_, name) if name == config.links.place.name => self.places(kind).unwrap_or_default(),
+            _ => return name.to_string(),
+        };
+        format!("{name} ({help})")
+    }
+
+    /// What an item of a kind can stand in, for one who does not know the ids: the unfinished ones, the newest first.
+    pub(super) fn places(&self, kind: &str) -> Result<String> {
+        let config = &self.config;
+        let holding = config.kinds.iter();
+        let holding = holding.filter(|(_, holder)| holder.holds.iter().any(|held| held == kind));
+        let holding: Vec<&str> = holding.map(|(name, _)| name.as_str()).collect();
+        let found: Vec<(String, String)> = rows(
+            &self.conn,
+            "SELECT id, title FROM items WHERE project IN (SELECT number FROM projects)
+                 AND state IN (SELECT value FROM json_each(?1)) AND kind IN (SELECT value FROM json_each(?2))
+             ORDER BY number DESC",
+            params![self.unfinished_states(), json_list(holding.iter().copied())],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let named = found.iter().take(PLACES);
+        let mut told: Vec<String> = named.map(|(id, title)| format!("{id} {title}")).collect();
+        if found.len() > PLACES {
+            told.push(format!(
+                "and {} more, which find shows",
+                found.len() - PLACES
+            ));
+        }
+        let mut answer = if told.is_empty() {
+            format!(
+                "it stands in {}, and there is none yet: add one first",
+                a(&holding.join(" or "))
+            )
+        } else {
+            format!("it stands in one of these: {}", told.join("; "))
+        };
+        if config.kind(kind)?.organises() {
+            let projects = self.projects()?.into_iter().map(|project| project.name);
+            let projects: Vec<String> = projects.collect();
+            answer.push_str(&format!(
+                "; or directly in the project {}",
+                projects.join(" or ")
+            ));
+        }
+        Ok(answer)
+    }
+
+    /// The call that gives an item what it lacks.
+    fn put_right(&self, item: &Item, by: By, unmet: &[&Need]) -> Result<String> {
         let id = &item.id;
-        let (order, place) = (&self.config.links.order, &self.config.links.place);
+        let states = &self.config.states;
         let mut calls = Vec::new();
         let mut args = Vec::new();
         for need in unmet {
             match need {
-                Need::Name(name) if *name == order.back => calls.push(format!(
-                    "link(id=\"<what waits for it>\", {}=\"{id}\")",
-                    order.name
-                )),
-                Need::Name(name) if *name == order.name => {
-                    calls.push(format!("link(id=\"{id}\", {name}=\"<what it waits for>\")"));
-                }
-                Need::Name(name) if *name == place.back => {
-                    calls.push(format!("create({}=\"{id}\", ...)", place.name));
+                Need::Name(name) if *name == self.config.links.place.back => {
+                    calls.push(format!(
+                        "add({}=\"{id}\", ...)",
+                        self.config.links.place.name
+                    ));
                 }
                 Need::Name(name) => args.push(self.argument(name)),
                 Need::Every { every, states } => {
-                    for other in self.outside(item, every, states)? {
-                        calls.push(format!(
-                            "update(id=\"{other}\", state=\"{}\")",
-                            states.join("|")
-                        ));
+                    for other in self.outside(item, every, states)?.iter().take(NAMED) {
+                        calls.push(self.calls_into(other, states));
                     }
                 }
-                Need::Some { some, states } => calls.push(format!(
-                    "update(id=\"<one that it {some}>\", state=\"{}\")",
-                    states.join("|")
-                )),
+                Need::Some { some, states } => {
+                    calls.push(self.calls_into(&format!("<one that it {some}>"), states));
+                }
             }
         }
         if !args.is_empty() {
             // The reason belongs to the change into the state, so that one has to be made again to give it.
-            let again = !entered && unmet.iter().any(|need| need.subject() == REASON);
+            let again = by != By::Entering && unmet.iter().any(|need| need.subject() == REASON);
+            let tool = if by == By::Add {
+                "add"
+            } else if by == By::Entering || again {
+                self.call_into(&item.state)
+            } else {
+                "change"
+            };
             if again {
-                calls.push(format!(
-                    "update(id=\"{id}\", state=\"{}\")",
-                    self.config.states.new
-                ));
+                calls.push(format!("change(id=\"{id}\", state=\"{}\")", states.new));
             }
-            if entered || again {
-                args.insert(0, format!("state=\"{}\"", item.state));
-            }
-            calls.push(format!("update(id=\"{id}\", {})", args.join(", ")));
+            calls.push(if by == By::Other || again {
+                format!("{tool}(id=\"{id}\", {})", args.join(", "))
+            } else {
+                format!("{tool} again with all you gave and {}", args.join(", "))
+            });
         }
-        Ok(calls)
+        Ok(format!("To put it right: {}", calls.join(", then ")))
+    }
+
+    /// The tool that brings an item into a state.
+    fn call_into(&self, state: &str) -> &'static str {
+        let states = &self.config.states;
+        match state {
+            state if state == states.done => "complete",
+            state if state == states.dropped => "close",
+            state if state == states.held => "claim",
+            _ => "change",
+        }
+    }
+
+    fn calls_into(&self, id: &str, states: &[String]) -> String {
+        let calls = states.iter().map(|state| match self.call_into(state) {
+            "change" => format!("change(id=\"{id}\", state=\"{state}\")"),
+            tool => format!("{tool}(id=\"{id}\", ...)"),
+        });
+        calls.collect::<Vec<_>>().join(" or ")
     }
 
     /// An argument with a place to fill in, as it stands in a call.
     fn argument(&self, name: &str) -> String {
-        let list = name == MEMORIES || self.config.owners(name).any(|(_, field)| field.list);
-        let value = if list { "[\"...\"]" } else { "\"...\"" };
-        format!("{name}={value}")
+        let config = &self.config;
+        let (order, place) = (&config.links.order, &config.links.place);
+        let list = config.owners(name).any(|(_, field)| field.list);
+        match name {
+            PRIORITY => format!("{name}=<number>"),
+            name if name == place.name => format!("{name}=\"<id>\""),
+            name if list || name == MEMORIES || name == order.name || name == order.back => {
+                format!("{name}=[\"...\"]")
+            }
+            name => format!("{name}=\"...\""),
+        }
     }
 
     /// Whether what stands in this place, an item or a project, inherits a memory.
@@ -412,28 +490,25 @@ impl Database {
         if let (Some(priority), Some(place), []) = (new.priority, &new.place, lacks.as_slice()) {
             return Ok((priority, place));
         }
-        let args: Vec<String> = lacks
-            .iter()
-            .flat_map(|(names, _)| names)
-            .map(|name| match *name {
-                PRIORITY => format!("{name}=<number>"),
-                name if name == place.name => format!("{name}=\"<what it stands in>\""),
-                name if name == order.back => format!("{name}=\"<what waits for it>\""),
-                name if name == order.name => format!("{name}=\"<what it waits for>\""),
-                name => self.argument(name),
-            })
-            .collect();
+        let names = lacks.iter().flat_map(|(names, _)| names);
+        let args: Vec<String> = names.map(|name| self.argument(name)).collect();
         let missing = Missing {
-            id: None,
-            put_right: vec![format!("create(<what you gave>, {})", args.join(", "))],
+            what: "Nothing was added".to_string(),
+            put_right: format!(
+                "To put it right: add again with all you gave and {}",
+                args.join(", ")
+            ),
             lacks: lacks
                 .into_iter()
                 .map(|(names, why)| Lack {
-                    needs: names.into_iter().map(String::from).collect(),
+                    needs: names
+                        .iter()
+                        .map(|name| self.told(&new.kind, name))
+                        .collect(),
                     why: why.to_string(),
                 })
                 .collect(),
         };
-        Err(refusal(vec![missing], 1, "made"))
+        Err(refusal(vec![missing], 1))
     }
 }

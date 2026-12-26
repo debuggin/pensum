@@ -19,45 +19,38 @@ pub const CONFIG_PATH_VAR: &str = "PENSUM_CONFIG_PATH";
 
 /// What an item has whatever its kind, the arguments beside it, and the columns the search table keeps for itself. No
 /// field or link can bear one of these names.
-const TAKEN: [&str; 31] = [
+const TAKEN: [&str; 21] = [
     "id",
-    "ids",
-    "long_id",
     "kind",
     "title",
     "state",
     "priority",
-    "own_priority",
-    "priority_from",
     "project",
+    "prefix",
     "memories",
-    "claimed_by",
-    "blocked_by",
-    "reason",
-    "force",
-    "comments",
-    "ready",
-    "blocked",
     "memory",
+    "reason",
+    "comments",
+    "text",
+    "questions",
+    "remove",
+    "old",
+    "new",
+    "give_back",
+    "old_texts",
     "limit",
-    "offset",
     "rank",
     "rowid",
-    "claimed",
-    "recursive",
-    "author",
-    "can_start_now",
-    "finished_with_it",
-    "opened_with_it",
-    "lacking",
-    "missing",
 ];
+
+/// What is not a kind but is made, read and changed like an item: the top of everything that belongs to one piece of
+/// work.
+pub const PROJECT: &str = "project";
 
 #[derive(Debug, Clone)]
 pub struct Config {
     pub listen: SocketAddr,
     pub db_path: PathBuf,
-    pub export_dir: PathBuf,
     pub kinds: IndexMap<String, Kind>,
     pub links: Links,
     pub states: States,
@@ -72,7 +65,6 @@ pub struct Config {
 struct Sections {
     listen: Option<SocketAddr>,
     db_path: Option<PathBuf>,
-    export_dir: Option<PathBuf>,
     kinds: Option<IndexMap<String, Kind>>,
     links: Option<Links>,
     states: Option<States>,
@@ -103,9 +95,59 @@ pub struct Field {
     /// What it tells. A field of another kind with the same word is the counterpart of this one.
     pub about: String,
     pub help: String,
+    /// Whether it is known only when the work is done.
+    #[serde(default)]
+    pub at_end: bool,
     /// Whether it holds several single words instead of a text.
     #[serde(default)]
     pub list: bool,
+    /// What each of its words must be.
+    pub rule: Option<Rule>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rule {
+    /// The full hash of a commit.
+    CommitHash,
+}
+
+impl Field {
+    /// Refuses a text that the field cannot hold.
+    pub fn check(&self, name: &str, text: &str) -> Result<(), ToolError> {
+        let words: Vec<&str> = text.lines().filter(|word| !word.is_empty()).collect();
+        let refuse = |wrong: Vec<&str>, why: &str| match wrong.as_slice() {
+            [] => Ok(()),
+            wrong => Err(ToolError::invalid_value(
+                name,
+                format!("'{}' {why}", wrong.join("', '")),
+            )),
+        };
+        if self.list {
+            let wrong = words.iter().filter(|w| w.contains(char::is_whitespace));
+            refuse(
+                wrong.copied().collect(),
+                "is not one word. Give each as an entry of the list",
+            )?;
+        }
+        match self.rule {
+            None => Ok(()),
+            Some(Rule::CommitHash) => {
+                let whole = |word: &&&str| {
+                    matches!(word.len(), 40 | 64)
+                        && word.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                };
+                let wrong: Vec<&str> = words.iter().filter(|w| !whole(w)).copied().collect();
+                let call = format!("git rev-parse {}", wrong.join(" "));
+                refuse(
+                    wrong,
+                    &format!(
+                        "is not the full hash of a commit, which has 40 or 64 hexadecimal digits. This shows it: {call}"
+                    ),
+                )
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -143,6 +185,12 @@ pub struct States {
 impl States {
     pub fn names(&self) -> Vec<&str> {
         self.ways.keys().map(String::as_str).collect()
+    }
+
+    /// Those in which something is still to be done.
+    pub fn unfinished(&self) -> Vec<String> {
+        let names = self.ways.keys().filter(|state| !self.is_finished(state));
+        names.cloned().collect()
     }
 
     pub fn is_finished(&self, state: &str) -> bool {
@@ -241,7 +289,6 @@ impl Config {
         let config = Self {
             listen: section(own.listen, base.listen),
             db_path: section(own.db_path, base.db_path),
-            export_dir: section(own.export_dir, base.export_dir),
             kinds: section(own.kinds, base.kinds),
             links: section(own.links, base.links),
             states: section(own.states, base.states),
@@ -273,6 +320,13 @@ impl Config {
             };
             if !is_name(name) {
                 return wrong(&[], "", not_a_name(name));
+            }
+            if name == PROJECT {
+                return wrong(
+                    &[],
+                    "",
+                    format!("'{name}' cannot be a kind: it is what holds all"),
+                );
             }
             if let Some(held) = kind.holds.iter().find(|k| !self.kinds.contains_key(*k)) {
                 return wrong(
@@ -465,6 +519,15 @@ impl Config {
         })
     }
 
+    /// Every priority with what it means.
+    pub fn levels(&self) -> String {
+        let levels = self.priorities.iter();
+        let levels: Vec<String> = levels
+            .map(|(level, why)| format!("{level}: {why}"))
+            .collect();
+        levels.join("; ")
+    }
+
     /// The kinds that are work, which somebody claims.
     pub fn work_kinds(&self) -> Vec<String> {
         self.kinds_that(|kind| !kind.organises())
@@ -489,6 +552,13 @@ impl Config {
             }
         }
         names
+    }
+
+    /// Whether an item of a kind can only be done with this field.
+    pub fn asks_at_end(&self, kind: &str, field: &str) -> bool {
+        self.gates_of(kind, &self.states.done)
+            .filter(|gate| gate.state.is_some())
+            .any(|gate| gate.needs.iter().any(|need| need.subject() == field))
     }
 
     /// The kinds that have a field, with what it is there.

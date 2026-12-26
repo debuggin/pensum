@@ -1,21 +1,15 @@
 //! What the store holds.
 
-use serde::{Serialize, Serializer};
+use std::fmt;
 
-/// Milliseconds since 1970 as ISO 8601, for example "2025-03-01T14:00:00Z".
-pub fn ms_to_iso(ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms)
-        .unwrap_or_default()
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-}
-
-fn iso<S: Serializer>(ms: &i64, s: S) -> Result<S::Ok, S::Error> {
-    s.serialize_str(&ms_to_iso(*ms))
+/// Milliseconds since 1970 as a time that is short to read, for example "2025-03-01 14:00Z".
+pub fn ms_to_text(ms: i64) -> String {
+    let time = chrono::DateTime::from_timestamp_millis(ms).unwrap_or_default();
+    time.format("%Y-%m-%d %H:%MZ").to_string()
 }
 
 /// Who makes a change: an agent by where it runs, its model and its conversation, or a person by name.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Author {
     Agent {
         /// Free: only who started the agent knows what it stands for.
@@ -26,6 +20,36 @@ pub enum Author {
     Person {
         person: String,
     },
+}
+
+impl Author {
+    /// Whether both are one conversation, whatever model speaks in it, or one person.
+    pub fn is_same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Agent { conversation, .. },
+                Self::Agent {
+                    conversation: other,
+                    ..
+                },
+            ) => conversation == other,
+            (Self::Person { person }, Self::Person { person: other }) => person == other,
+            _ => false,
+        }
+    }
+}
+
+impl fmt::Display for Author {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Agent {
+                runner,
+                model,
+                conversation,
+            } => write!(f, "{runner}/{model}/{conversation}"),
+            Self::Person { person } => f.write_str(person),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -58,7 +82,7 @@ pub struct Item {
 }
 
 /// The other end of a link.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Neighbour {
     pub id: String,
     pub kind: String,
@@ -75,42 +99,26 @@ pub struct Urgency {
 }
 
 /// A memory an item rests on, with the item or project that names it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Memory {
     pub memory: String,
     pub from: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct Comment {
-    pub number: i64,
-    pub item: String,
-    #[serde(serialize_with = "iso")]
     pub at: i64,
     pub author: Author,
     pub text: String,
-    /// Whether it asks something.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub question: bool,
-    /// The question it answers.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub answers: Option<i64>,
 }
 
 /// One change of an item or a project.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct Event {
-    pub number: i64,
-    /// The id of the item, or the name of the project.
-    pub of: String,
-    #[serde(serialize_with = "iso")]
     pub at: i64,
     pub author: Author,
     pub what: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub old: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub new: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }

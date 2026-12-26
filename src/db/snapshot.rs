@@ -1,7 +1,7 @@
 //! The whole store as one JSON document, and back.
 
 use super::{Database, SCHEMA_VERSION, graph, rows, run, search};
-use crate::types::ms_to_iso;
+use crate::types::ms_to_text;
 use anyhow::{Context, Result, bail};
 use rusqlite::types::{Value as SqlValue, ValueRef};
 use rusqlite::{Connection, params, params_from_iter};
@@ -50,7 +50,7 @@ impl Database {
             }
             Ok(Snapshot {
                 schema_version: SCHEMA_VERSION,
-                exported_at: ms_to_iso(super::now_ms()),
+                exported_at: ms_to_text(super::now_ms()),
                 tables,
             })
         })
@@ -104,12 +104,31 @@ impl Database {
                 }
             }
             self.check_content()?;
+            self.check_texts()?;
             if let Some(item) = graph::circle(conn)? {
                 bail!("the links close a circle, at {item} or before it");
             }
             self.check_all_gates()?;
             search::index_all(conn, &self.config)
         })
+    }
+}
+
+impl Database {
+    /// Checks that the texts are such as their fields can hold.
+    fn check_texts(&self) -> Result<()> {
+        let texts: Vec<(String, String, String, String)> = rows(
+            &self.conn,
+            "SELECT i.id, i.kind, f.field, f.text FROM fields f JOIN items i ON i.number = f.item",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        for (id, kind, name, text) in texts {
+            if let Some(field) = self.config.kind(&kind)?.fields.get(&name) {
+                field.check(&name, &text).context(id)?;
+            }
+        }
+        Ok(())
     }
 }
 

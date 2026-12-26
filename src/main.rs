@@ -9,9 +9,8 @@ use axum::http::{HeaderMap, StatusCode, request};
 use axum::response::{IntoResponse, Response};
 use pensum::author;
 use pensum::config::Config;
-use pensum::error::ToolError;
 use pensum::store::Store;
-use pensum::tools::{Access, ToolHandler};
+use pensum::tools::{Access, INSTRUCTIONS, ToolHandler};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
@@ -20,18 +19,13 @@ use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData, RoleServer, ServerHandler};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use tracing::{Level, info, warn};
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::prelude::*;
-
-const INSTRUCTIONS: &str = "\
-Pensum keeps the work of a project and the links in it. list(ready=true) shows what can start, the first one first. \
-claim(id) takes an item and returns all there is to know about it; comment() says what you find or ask; update() \
-changes it and finishes it. create() makes a new one. A call that is refused says what is missing.";
 
 /// The environment variables with the two tokens: who has the first may do everything, who has the second only read.
 const TOKEN_VAR: &str = "PENSUM_TOKEN";
@@ -78,8 +72,8 @@ impl ServerHandler for PensumServer {
             .extensions
             .get::<request::Parts>()
             .map(|parts| &parts.headers);
-        let author = author::from_headers(headers.unwrap_or(&HeaderMap::new()));
-        let called = self.tools.call(self.access, author, &request.name, args);
+        let caller = author::from_headers(headers.unwrap_or(&HeaderMap::new()));
+        let called = self.tools.call(self.access, caller, &request.name, args);
         let called = tokio::select! {
             called = called => called,
             // The caller is gone. A change that was handed in is still made; a question ends.
@@ -91,11 +85,7 @@ impl ServerHandler for PensumServer {
             Ok(answer) => CallToolResult::success(vec![ContentBlock::text(answer)]),
             Err(e) => {
                 warn!(tool = %request.name, error = %e, "Tool call refused");
-                let answer = match e.downcast::<ToolError>() {
-                    Ok(e) => json!(e),
-                    Err(e) => json!({ "code": "INTERNAL_ERROR", "message": format!("{e:#}") }),
-                };
-                CallToolResult::error(vec![ContentBlock::text(format!("{answer:#}"))])
+                CallToolResult::error(vec![ContentBlock::text(format!("{e:#}"))])
             }
         };
         Ok(result.into())

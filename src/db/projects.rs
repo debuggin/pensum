@@ -6,12 +6,11 @@ use crate::error::{ErrorCode, ToolError};
 use crate::types::{Author, Project};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde::Serialize;
 
 const MAX_PREFIX: usize = 8;
 
 /// A project as it is shown.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct ProjectView {
     pub name: String,
     pub prefix: String,
@@ -95,13 +94,14 @@ impl Database {
         })
     }
 
-    /// Changes the name or the memories of a project. Its prefix stays, because the ids of its items have it.
+    /// Changes the name of a project, and adds and takes away memories. Its prefix stays, because the ids of its items have it.
     pub fn update_project(
         &self,
         author: &Author,
         project: &str,
         name: Option<&str>,
-        memories: Option<&[String]>,
+        add: &[String],
+        remove: &[String],
         reason: Option<&str>,
     ) -> Result<ProjectView> {
         self.change(author, reason, |change| {
@@ -115,10 +115,22 @@ impl Database {
                 )?;
                 change.record_project(project.number, "name", Some(&project.name), Some(name))?;
             }
-            if let Some(memories) = memories {
-                change.set_memories(Of::Project(project.number), memories)?;
-                self.check_heirs(Of::Project(project.number))?;
+            let mut memories = named_by(change.conn, Of::Project(project.number))?;
+            if let Some(unknown) = remove.iter().find(|memory| !memories.contains(memory)) {
+                return Err(ToolError::invalid_value(
+                    "remove",
+                    format!("'{unknown}' is none of the memories of {}", project.name),
+                )
+                .into());
             }
+            memories.retain(|memory| !remove.contains(memory));
+            for memory in add {
+                if !memories.contains(memory) {
+                    memories.push(memory.clone());
+                }
+            }
+            change.set_memories(Of::Project(project.number), &memories)?;
+            self.check_heirs(Of::Project(project.number))?;
             self.project_view(by_number(change.conn, project.number)?)
         })
     }
@@ -126,7 +138,10 @@ impl Database {
     pub fn project(&self, name: &str) -> Result<Project> {
         find(&self.conn, name)?.ok_or_else(|| {
             let message = match self.project_names() {
-                Ok(names) => format!("There is no project '{name}'; there are {names:?}"),
+                Ok(names) => format!(
+                    "There is no project '{name}'. There are: {}",
+                    names.join(", ")
+                ),
                 Err(e) => return e,
             };
             ToolError::new(ErrorCode::NotFound, message).into()
@@ -142,19 +157,23 @@ impl Database {
         )
     }
 
-    /// The project that is meant when none is named: the only one there is.
-    pub fn only_project(&self) -> Result<String> {
+    /// The project that is meant: the one a call names, else the one the caller's settings name, else the only one there
+    /// is. With several it is never guessed.
+    pub fn meant(&self, named: Option<String>, own: Option<&str>) -> Result<String> {
+        if let Some(name) = named.as_deref().or(own) {
+            return Ok(self.project(name)?.name);
+        }
         let mut names = self.project_names()?;
         match names.len() {
             1 => Ok(names.remove(0)),
             0 => Err(ToolError::new(
                 ErrorCode::NotFound,
-                "There is no project yet; make one with create_project",
+                "There is no project yet. add(kind=\"project\", title=\"...\", prefix=\"...\") makes one",
             )
             .into()),
             _ => Err(ToolError::invalid_value(
                 "project",
-                format!("Say which project; there are {names:?}"),
+                format!("say which: {}. The settings of your client can name it once, in the header Project", names.join(" or ")),
             )
             .into()),
         }

@@ -4,17 +4,9 @@ use super::graph::{END, START, comes_before};
 use super::{Change, Database, ids, projects, run};
 use crate::config::a;
 use crate::error::{ErrorCode, ToolError};
-use crate::types::{Author, Item};
+use crate::types::Item;
 use anyhow::Result;
 use rusqlite::params;
-
-/// The pairs a call was about, each the item and what it waits for: those that changed, and those that were so
-/// already.
-#[derive(Debug, Default)]
-pub struct Linked {
-    pub changed: Vec<(String, String)>,
-    pub unchanged: Vec<(String, String)>,
-}
 
 fn circle(message: String) -> anyhow::Error {
     ToolError::new(ErrorCode::Circle, message).into()
@@ -45,7 +37,7 @@ impl Change<'_> {
         Ok(made)
     }
 
-    fn remove_need(&self, item: &Item, needs: &Item) -> Result<bool> {
+    pub(super) fn remove_need(&self, item: &Item, needs: &Item) -> Result<bool> {
         let removed = run(
             self.conn,
             "DELETE FROM needs WHERE item = ?1 AND needs = ?2",
@@ -64,7 +56,12 @@ impl Change<'_> {
 
     /// The project and the item that a new or moved item of a kind would stand in, given the id of the item or the
     /// name of the project.
-    pub(super) fn place(&self, kind: &str, place: &str) -> Result<(i64, Option<Item>)> {
+    pub(super) fn place(
+        &self,
+        db: &Database,
+        kind: &str,
+        place: &str,
+    ) -> Result<(i64, Option<Item>)> {
         let name = &self.config.links.place.name;
         let holders = || {
             let kinds = self.config.kinds.iter();
@@ -92,7 +89,10 @@ impl Change<'_> {
             ids::find(self.conn, place).map_err(|e| match e.downcast_ref::<ToolError>() {
                 Some(refused) if refused.code == ErrorCode::NotFound => ToolError::new(
                     ErrorCode::NotFound,
-                    format!("'{place}' is neither an item nor a project"),
+                    format!(
+                        "'{place}' is neither an item nor a project. {}",
+                        db.places(kind).unwrap_or_default()
+                    ),
                 )
                 .into(),
                 _ => e,
@@ -120,8 +120,8 @@ impl Change<'_> {
     }
 
     /// Moves an item, with all it holds, to another place in its project.
-    pub(super) fn move_to(&self, item: &Item, place: &str) -> Result<()> {
-        let (project, holder) = self.place(&item.kind, place)?;
+    pub(super) fn move_to(&self, db: &Database, item: &Item, place: &str) -> Result<()> {
+        let (project, holder) = self.place(db, &item.kind, place)?;
         let link = &self.config.links.place.name;
         if project != item.project {
             return Err(ToolError::invalid_value(
@@ -161,59 +161,5 @@ impl Change<'_> {
         )?;
         let now = holder.map_or_else(|| place.to_string(), |holder| holder.id);
         self.record(item.number, link, Some(&item.stands_in), Some(&now))
-    }
-}
-
-impl Database {
-    /// Makes each of these items wait for each of the others: all of it, or nothing.
-    pub fn link(&self, author: &Author, items: &[String], needs: &[String]) -> Result<Linked> {
-        self.each_pair(author, items, needs, None, |change, item, needs| {
-            change.add_need(item, needs)
-        })
-    }
-
-    /// Makes each of these items wait no longer for each of the others: all of it, or nothing.
-    pub fn unlink(
-        &self,
-        author: &Author,
-        items: &[String],
-        needs: &[String],
-        reason: Option<&str>,
-    ) -> Result<Linked> {
-        self.each_pair(author, items, needs, reason, |change, item, needs| {
-            change.remove_need(item, needs)
-        })
-    }
-
-    fn each_pair(
-        &self,
-        author: &Author,
-        items: &[String],
-        needs: &[String],
-        reason: Option<&str>,
-        act: impl Fn(&Change, &Item, &Item) -> Result<bool>,
-    ) -> Result<Linked> {
-        self.change(author, reason, |change| {
-            let mut linked = Linked::default();
-            let mut ends = Vec::new();
-            for item in items {
-                let item = ids::find(change.conn, item)?;
-                for needed in needs {
-                    let needed = ids::find(change.conn, needed)?;
-                    let list = if act(change, &item, &needed)? {
-                        &mut linked.changed
-                    } else {
-                        &mut linked.unchanged
-                    };
-                    list.push((item.id.clone(), needed.id.clone()));
-                    ends.push(needed);
-                }
-                ends.push(item);
-            }
-            ends.sort_by_key(|end| end.number);
-            ends.dedup_by_key(|end| end.number);
-            self.check_links(&ends)?;
-            Ok(linked)
-        })
     }
 }

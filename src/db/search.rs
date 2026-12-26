@@ -1,17 +1,23 @@
 //! Search in the text of items: titles, fields and comments.
 //!
-//! The search table has a column for each field in the settings, so that `design:word` is a question too. An item has
+//! The search table has a column for each field in the settings. An item has
 //! one row for its title and fields and one for each comment, so that a comment costs the same however many there are.
 //! The table holds nothing of its own and is made anew when the fields in the settings have changed.
 
-use super::{Conditions, Database, json_list, pair, rows, run};
+use super::{Conditions, Database, ListQuery, json_list, pair, rows, run};
 use crate::config::Config;
 use crate::types::Item;
 use anyhow::Result;
 use rusqlite::{Connection, ToSql, params};
 use std::collections::{HashMap, HashSet};
 
-/// An item that was found, with the best place in it; the words are marked.
+/// How much a word in the title counts, against one elsewhere.
+const TITLE_COUNTS: f64 = 3.0;
+
+/// How words are told apart: "boats" finds "boat".
+const WORDS: &str = "tokenize = 'porter unicode61'";
+
+/// An item that was found, with the best place in it.
 #[derive(Debug, Clone)]
 pub struct Found {
     pub item: Item,
@@ -37,7 +43,7 @@ pub(super) fn prepare(conn: &Connection, config: &Config) -> Result<()> {
         return Ok(());
     }
     conn.execute_batch(&format!(
-        "DROP TABLE IF EXISTS items_fts; CREATE VIRTUAL TABLE items_fts USING fts5({});",
+        "DROP TABLE IF EXISTS items_fts; CREATE VIRTUAL TABLE items_fts USING fts5({}, {WORDS});",
         quoted(config)
     ))?;
     index_all(conn, config)
@@ -96,31 +102,36 @@ pub(super) fn index_all(conn: &Connection, config: &Config) -> Result<()> {
     Ok(())
 }
 
+/// A question as the search table takes it: any of its words. The more of them an item has, and the rarer they are, the
+/// better it fits.
+fn any_word(question: &str) -> String {
+    let words = question.split(|c: char| !c.is_alphanumeric());
+    let words = words.filter(|word| !word.is_empty());
+    let words: Vec<String> = words.map(|word| format!("\"{word}\"")).collect();
+    words.join(" OR ")
+}
+
 impl Database {
-    /// Finds items of a project by the words in them, the best match first. The query is one of SQLite's FTS5:
-    /// words, "phrases", prefix*, AND, OR, NOT, and the name of a column before a word.
-    pub fn search(
-        &self,
-        query: &str,
-        project: &str,
-        states: &[String],
-        limit: usize,
-        offset: usize,
-    ) -> Result<Vec<Found>> {
-        let mut wanted = Conditions::default();
-        wanted.add("i.project = ?", Some(self.project(project)?.number));
-        wanted.add_any("i.state", states);
+    /// Finds items by the words of a question in their titles, texts and comments, the best match first. Of the items
+    /// only those that fit what is asked for beside it.
+    pub fn search(&self, question: &str, query: &ListQuery, limit: usize) -> Result<Vec<Found>> {
+        let words = any_word(question);
+        if words.is_empty() {
+            return Ok(Vec::new());
+        }
+        let wanted = self.wanted(query)?;
         let mut hits: Vec<(f64, i64)> = rows(
             &self.conn,
-            "SELECT bm25(items_fts), rowid FROM items_fts WHERE items_fts MATCH ?1",
-            [query],
+            &format!(
+                "SELECT bm25(items_fts, {TITLE_COUNTS}), rowid FROM items_fts WHERE items_fts MATCH ?1"
+            ),
+            [&words],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         // A common word is in a great many rows, of which few are shown. So it is asked only of the best whose they
         // are, and of the others when too few of those fit.
         let by_score = |a: &(f64, i64), b: &(f64, i64)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
-        let enough = offset.saturating_add(limit);
-        let first = enough.saturating_mul(10).min(hits.len());
+        let first = limit.saturating_mul(10).min(hits.len());
         if first < hits.len() {
             hits.select_nth_unstable_by(first, by_score);
         }
@@ -137,22 +148,22 @@ impl Database {
             best.len()
         };
         let owners = self.owners_of(first, &wanted)?;
-        if take(first, owners) < enough && !others.is_empty() {
+        if take(first, owners) < limit && !others.is_empty() {
             let owners = self.all_owners(&wanted)?;
             let mut fitting: Vec<(f64, i64)> = others.to_vec();
             fitting.retain(|(_, line)| owners.contains_key(line));
             take(&mut fitting, owners);
         }
-        let shown = best.iter().take(enough).skip(offset);
+        let shown = best.iter().take(limit);
         let mut items = self.whole(shown.clone().map(|(item, _)| *item))?;
-        let mut marked = self.conn.prepare_cached(
-            "SELECT snippet(items_fts, -1, '<mark>', '</mark>', '...', 32) FROM items_fts
+        let mut part = self.conn.prepare_cached(
+            "SELECT snippet(items_fts, -1, '', '', '...', 24) FROM items_fts
              WHERE items_fts MATCH ?1 AND rowid = ?2",
         )?;
         shown
             .filter_map(|(item, line)| Some((items.remove(item)?, line)))
             .map(|(item, line)| {
-                let text = marked.query_row(params![query, line], |row| row.get(0))?;
+                let text = part.query_row(params![words, line], |row| row.get(0))?;
                 Ok(Found { item, text })
             })
             .collect()

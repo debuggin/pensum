@@ -127,34 +127,30 @@ impl Graph {
         held_up.iter().map(Option::is_some).collect()
     }
 
-    /// Keeps of these items those that wait for something.
-    pub(super) fn keep_waiting(&self, numbers: &mut Vec<i64>) {
-        let waiting = self.waiting();
-        numbers.retain(|number| self.at.get(number).is_some_and(|at| waiting[*at]));
-    }
-
-    /// Keeps of these items, which are unfinished, those that wait for nothing: the nearest stage first, then the
-    /// most urgent.
-    pub(super) fn in_order_of_start(&self, numbers: &mut Vec<i64>) {
+    /// Of these items, which are unfinished, those that wait for nothing, the most urgent first: by the priority that
+    /// counts, then by the nearest stage, then by age. Each with the stage it serves.
+    pub(super) fn in_order_of_start(&self, numbers: &[i64]) -> Vec<(i64, Option<i64>)> {
         let waiting = self.waiting();
         let own = self.items.iter().enumerate();
         let own = own.map(|(at, item)| (item.priority, at)).collect();
         let urgency = Edges::new(self.items.len(), &self.needs).spread(own);
         let stages = self.stages();
-        let mut free: Vec<(i64, i64, i64)> = numbers
+        let mut free: Vec<(i64, i64, i64, Option<i64>)> = numbers
             .iter()
             .filter_map(|number| {
                 let at = *self.at.get(number).filter(|at| !waiting[**at])?;
-                let stage = stages[at].map_or(i64::MAX, |(distance, _)| distance);
-                Some((stage, urgency[at]?.0, *number))
+                let distance = stages[at].map_or(i64::MAX, |(distance, _)| distance);
+                let stage = stages[at].map(|(_, stage)| self.items[stage].number);
+                Some((urgency[at]?.0, distance, *number, stage))
             })
             .collect();
         free.sort_unstable();
-        numbers.clear();
-        numbers.extend(free.iter().map(|(_, _, number)| number));
+        free.iter()
+            .map(|(.., number, stage)| (*number, *stage))
+            .collect()
     }
 
-    /// How near the stage is that each item serves: 0 for the one that is reached now, 1 for the next. A stage is an
+    /// The stage that each item serves, and how near it is: 0 for the one that is reached now, 1 for the next. A stage is an
     /// item that organises others and is linked in order with another such; an item serves it by standing in it, or
     /// because the stage waits for it, directly or through others. What serves no stage has none.
     fn stages(&self) -> Vec<Option<(i64, usize)>> {
@@ -366,13 +362,12 @@ impl Database {
         })
     }
 
-    /// The items reached from this one, the nearest first. `depth` is the number of steps, -1 for all of them.
-    pub fn walk(&self, item: i64, direction: Direction, depth: i64) -> Result<Vec<Neighbour>> {
+    /// The items reached from this one, the nearest first.
+    pub fn walk(&self, item: i64, direction: Direction) -> Result<Vec<Neighbour>> {
         let mut seen = HashSet::from([item]);
         let mut found = Vec::new();
         let mut level = vec![item];
-        let mut left = depth;
-        while left != 0 && !level.is_empty() {
+        while !level.is_empty() {
             let mut next = Vec::new();
             for item in level {
                 for (number, neighbour) in self.next_to(item, direction)? {
@@ -383,7 +378,6 @@ impl Database {
                 }
             }
             level = next;
-            left -= 1;
         }
         Ok(found)
     }

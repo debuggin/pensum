@@ -1,13 +1,12 @@
-//! Errors a tool answers with: a code for programs and a sentence for readers.
+//! Errors a tool answers with: a sentence that says what is wrong and which call would be right, and a code for the
+//! program itself.
 
-use serde::Serialize;
 use std::fmt;
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCode {
-    MissingRequiredField,
-    InvalidFieldValue,
+    /// An argument that is not there, is unknown, or cannot be so.
+    Invalid,
     NotFound,
     /// The part of an id that was given fits several items.
     SeveralFit,
@@ -22,46 +21,36 @@ pub enum ErrorCode {
     ReadOnly,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct ToolError {
     pub code: ErrorCode,
     pub message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub field: Option<String>,
-    /// What the gates ask for and these items do not have.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub missing: Vec<Missing>,
 }
 
-/// What an item lacks, all of it, and the calls that put it right.
-#[derive(Debug, Clone, Serialize)]
+/// What an item lacks, all of it, and the call that puts it right.
+#[derive(Debug)]
 pub struct Missing {
-    /// None for an item that is not made yet.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
+    /// What cannot be: "al-1 cannot be completed".
+    pub what: String,
     pub lacks: Vec<Lack>,
-    pub put_right: Vec<String>,
+    pub put_right: String,
 }
 
 /// What one gate asks for in vain, and why it asks.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug)]
 pub struct Lack {
+    /// Each with what it is.
     pub needs: Vec<String>,
     pub why: String,
 }
 
 impl fmt::Display for Missing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let lacks = self.lacks.iter();
-        let lacks: Vec<String> = lacks
-            .map(|lack| format!("{} ({})", lack.needs.join(", "), lack.why))
-            .collect();
-        let calls = self.put_right.join(", then ");
-        write!(
-            f,
-            "Missing: {}. To put it right: {calls}.",
-            lacks.join("; ")
-        )
+        write!(f, "{}; missing:", self.what)?;
+        for lack in &self.lacks {
+            write!(f, "\n- {}. {}.", lack.needs.join(", "), lack.why)?;
+        }
+        write!(f, "\n{}", self.put_right)
     }
 }
 
@@ -70,16 +59,12 @@ impl ToolError {
         Self {
             code,
             message: message.into(),
-            field: None,
-            missing: Vec::new(),
         }
     }
 
-    pub fn invalid_value(field: &str, reason: impl Into<String>) -> Self {
-        Self {
-            field: Some(field.to_string()),
-            ..Self::new(ErrorCode::InvalidFieldValue, reason)
-        }
+    /// An argument that cannot be so.
+    pub fn invalid_value(name: &str, why: impl fmt::Display) -> Self {
+        Self::new(ErrorCode::Invalid, format!("{name}: {why}"))
     }
 
     pub fn read_only(name: &str) -> Self {

@@ -88,15 +88,8 @@ CREATE TABLE comments (
     author INTEGER NOT NULL REFERENCES authors(number),
     at INTEGER NOT NULL,
     text TEXT NOT NULL CHECK (text <> ''),
-    question INTEGER NOT NULL CHECK (question IN (0, 1)), -- 1 when it waits for an answer
-    answers INTEGER CHECK (answers <> number),
-    UNIQUE (item, number), -- the comments of an item
-    FOREIGN KEY (item, answers) REFERENCES comments(item, number) -- the question is one about the same item
+    UNIQUE (item, number) -- the comments of an item
 ) STRICT;
--- The newest of an author, and the questions among them.
-CREATE INDEX comments_author ON comments(author);
--- Whether a question is answered.
-CREATE INDEX comments_answers ON comments(answers) WHERE answers IS NOT NULL;
 
 -- Every change of an item or a project: what was changed, from what, to what.
 CREATE TABLE history (
@@ -111,7 +104,7 @@ CREATE TABLE history (
     reason TEXT,
     FOREIGN KEY (project, item) REFERENCES items(project, number)
 ) STRICT;
--- The newest of each.
+-- The changes of an item.
 CREATE INDEX history_item ON history(item);
-CREATE INDEX history_project ON history(project);
+-- What somebody made.
 CREATE INDEX history_author ON history(author);

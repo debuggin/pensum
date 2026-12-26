@@ -75,7 +75,20 @@ pub(super) fn find(conn: &Connection, id: &str) -> Result<Item> {
         )?
     };
     match fitting.len() {
-        0 => Err(ToolError::new(ErrorCode::NotFound, format!("There is no item '{id}'")).into()),
+        0 => {
+            let is_memory: bool = conn
+                .prepare_cached("SELECT EXISTS(SELECT 1 FROM memories WHERE memory = ?1)")?
+                .query_row([id], |row| row.get(0))?;
+            let told = if is_memory {
+                format!(
+                    "'{id}' is a memory: its text stands in the memory store, not here. \
+                     find(memory=[\"{id}\"]) shows what rests on it"
+                )
+            } else {
+                format!("There is no item '{id}'. find finds one by its words")
+            };
+            Err(ToolError::new(ErrorCode::NotFound, told).into())
+        }
         1 => Ok(fitting.remove(0)),
         several => {
             let named: Vec<String> = fitting

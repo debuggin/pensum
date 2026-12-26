@@ -34,7 +34,7 @@ fn the_built_in_settings_are_valid_as_a_file_of_ones_own() {
 fn what_is_wrong_is_refused_with_its_line_and_the_reason() {
     for (old, new, why) in [
         (
-            "holds: [epic, task, bug]",
+            "holds: [epic, task, bug, research]",
             "holds: [epic, chore]",
             "'chore', which is no kind",
         ),
@@ -101,6 +101,16 @@ fn what_is_wrong_is_refused_with_its_line_and_the_reason() {
             "'finished' is no state",
         ),
         (
+            "list: true, rule: commit_hash",
+            "list: true, rule: short_hash",
+            "short_hash",
+        ),
+        (
+            "  epic:\n    help",
+            "  project: { help: h, fields: {} }\n  epic:\n    help",
+            "it is what holds all",
+        ),
+        (
             "- { state: closed, kinds: [epic",
             "- { state: closed, kinds: [chore",
             "'chore' is no kind",
@@ -115,7 +125,7 @@ fn what_is_wrong_is_refused_with_its_line_and_the_reason() {
         let told = refused(&text);
         assert!(told.contains(why), "for '{new}': {told}");
         // The parser gives the line of a key it cannot take as the start of the section it stands in.
-        if why != "duplicate" {
+        if !["duplicate", "short_hash"].contains(&why) {
             assert!(
                 told.contains(&format!("{line},")),
                 "for '{new}' on {line}: {told}"
@@ -174,24 +184,18 @@ kinds:
 #[test]
 fn a_field_added_to_one_kind_in_the_file_is_there_for_that_kind_only() {
     let caller = Caller::with(WITH_A_RISK);
-    caller.ok("create_project", json!({ "name": "Alpha", "prefix": "al" }));
+    caller.project("Alpha", "al");
     let epic = caller.make("epic", "e", "Alpha");
     let task = caller.make_with("task", "t", &epic, json!({ "risk": "it may be late" }));
     assert_eq!(caller.get(&task)["risk"], "it may be late");
-    let found = caller.ok("search", json!({ "query": "risk:late" }));
-    assert_eq!(found["items"][0]["id"], json!(task));
+    assert_eq!(caller.titles(json!({ "questions": ["late"] })), ["t"]);
     let bug = caller.make("bug", "b", &epic);
     assert!(
         caller
-            .refused("update", json!({ "id": bug, "risk": "x" }))
+            .refused("change", json!({ "id": bug, "risk": "x" }))
             .contains("There is no 'risk' in a bug")
     );
     assert!(caller.get(&bug).get("risk").is_none());
-    assert!(
-        Caller::new()
-            .call("search", json!({ "query": "risk:late" }))
-            .is_err()
-    );
 }
 
 fn file(name: &str) -> std::path::PathBuf {
@@ -218,16 +222,15 @@ fn a_store_goes_on_with_a_field_more_and_not_with_one_less_that_has_texts() {
     let path = file("fields");
     let task = {
         let caller = opened(&path, "gates: []").unwrap();
-        caller.ok("create_project", json!({ "name": "Alpha", "prefix": "al" }));
+        caller.project("Alpha", "al");
         let epic = caller.make("epic", "e", "Alpha");
         caller.make_with("task", "t", &epic, json!({ "description": "a kettle" }))
     };
     {
         let caller = opened(&path, WITH_A_RISK).unwrap();
         // The search table was made anew, with the old texts in it.
-        let found = caller.ok("search", json!({ "query": "description:kettle" }));
-        assert_eq!(found["items"][0]["id"], json!(task));
-        caller.ok("update", json!({ "id": task, "risk": "steam" }));
+        assert_eq!(caller.titles(json!({ "questions": ["kettle"] })), ["t"]);
+        caller.ok("change", json!({ "id": task, "risk": "steam" }));
     }
     let Err(e) = opened(&path, "gates: []") else {
         panic!("the store was opened without a field it has texts in");
@@ -243,7 +246,7 @@ fn a_store_with_a_state_or_priority_the_settings_lack_is_refused() {
     let path = file("levels");
     {
         let caller = opened(&path, "gates: []").unwrap();
-        caller.ok("create_project", json!({ "name": "Alpha", "prefix": "al" }));
+        caller.project("Alpha", "al");
         caller.make("epic", "e", "Alpha");
     }
     let Err(e) = opened(&path, "priorities:\n  0: now\n  1: later\n") else {

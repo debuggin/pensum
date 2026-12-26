@@ -14,7 +14,7 @@ The scripts run on the Docker host, in Linux. No container mounts a folder of th
 
 | Volume | What it holds |
 |---|---|
-| `pensum-data`, or the one given to `run.sh` | The store, `pensum.db`, and the `exports` |
+| `pensum-data`, or the one given to `run.sh` | The store, `pensum.db` |
 | `pensum-backups` | One copy of each backup; the other is in the folder `PENSUM_BACKUPS` |
 
 ## Start
@@ -29,9 +29,6 @@ PENSUM_CREDENTIALS=<that folder> sh run.sh pensum:<tag>
 
 For another image: `docker stop pensum && docker rm pensum`, then `run.sh` with the new one. The store stays in its
 volume. When the server is told to stop, it still answers what is under way.
-
-An export that is to be imported goes into the volume as a stream:
-`tar -cf - <name>.json | docker exec -i pensum sh -c 'mkdir -p exports && tar -xf - -C exports'`.
 
 ## Back up
 

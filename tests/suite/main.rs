@@ -12,3 +12,4 @@ mod places;
 mod settings;
 mod snapshot;
 mod store;
+mod texts;

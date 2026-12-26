@@ -11,6 +11,7 @@ import os
 import sqlite3
 import sys
 import time
+import urllib.error
 import urllib.request
 
 
@@ -45,26 +46,28 @@ def ask(database, url, token):
             result = json.load(r)["result"]
         if result.get("isError"):
             sys.exit(f"verify: {tool}: {result['content'][0]['text']}")
-        return json.loads(result["content"][0]["text"])
+        return result["content"][0]["text"]
 
     for _ in range(100):  # the server was started a moment ago
         try:
-            projects = call("projects")["projects"]
+            urllib.request.urlopen(url)
+        except urllib.error.HTTPError:  # it asks for a token
             break
         except OSError:
             time.sleep(0.1)
     else:
         sys.exit("verify: the server does not answer")
     db = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
-    total = sum(call("summary", project=project["name"])["total"] for project in projects)
+    projects = [name for name, in db.execute("SELECT name FROM projects")]
+    total = sum(int(call("find", project=name, limit=1).split()[0]) for name in projects)
     held = db.execute("SELECT count(*) FROM items").fetchone()[0]
     if total != held:
         sys.exit(f"verify: the server counts {total} items, its database holds {held}")
     newest = db.execute("SELECT id, title, state FROM items ORDER BY number DESC LIMIT 1").fetchone()
     if newest:
-        item = call("get", id=newest[0])
-        if (item["id"], item["title"], item["state"]) != newest:
-            sys.exit(f"verify: the server shows {item}, its database holds {newest}")
+        shown = call("read", id=newest[0]).splitlines()[0]
+        if not (shown.startswith(newest[0] + " ") and shown.endswith(f": {newest[1]}, {newest[2]}")):
+            sys.exit(f"verify: the server shows '{shown}', its database holds {newest}")
     print(f"verify: a server on the backup answers, {total} items")
 
 

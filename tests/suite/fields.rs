@@ -1,6 +1,6 @@
 //! The fields of each kind, and the refusal of those of another.
 
-use crate::common::Caller;
+use crate::common::{Caller, HASH, OTHER_HASH};
 use serde_json::{Value, json};
 
 /// Every kind with every field that only others have.
@@ -22,14 +22,21 @@ fn every_field_of_another_kind_is_refused_with_the_kinds_own() {
     let caller = Caller::new();
     let epic = caller.make("epic", "e", "Alpha");
     let pairs = foreign(&caller);
-    assert_eq!(pairs.len(), 9 + 5 + 5, "{pairs:?}");
+    assert_eq!(pairs.len(), 12 + 8 + 8 + 10, "{pairs:?}");
     for (kind, field) in pairs {
         let item = caller.make(&kind, "x", &epic);
         let new = json!({ "kind": kind, "title": "y", "priority": 3, "belongs_to": epic, field.as_str(): "z" });
-        for told in [
-            caller.refused("update", json!({ "id": item, field.as_str(): "z" })),
-            caller.refused("create", new),
-        ] {
+        let mut refused =
+            vec![caller.refused("change", json!({ "id": item, field.as_str(): "z" }))];
+        let at_end = caller
+            .db
+            .config()
+            .owners(&field)
+            .any(|(_, field)| field.at_end);
+        if !at_end {
+            refused.push(caller.refused("add", new));
+        }
+        for told in refused {
             assert!(
                 told.contains(&format!(
                     "There is no '{field}' in {}",
@@ -53,6 +60,7 @@ fn the_refusal_names_the_field_for_the_same_thing() {
     let epic = caller.make("epic", "e", "Alpha");
     let task = caller.make("task", "t", &epic);
     let bug = caller.make("bug", "b", &epic);
+    let research = caller.make("research", "r", &epic);
     for (item, field, own) in [
         (&bug, "description", "symptom"),
         (&bug, "design", "defect"),
@@ -63,8 +71,11 @@ fn the_refusal_names_the_field_for_the_same_thing() {
         (&task, "passing_after", "acceptance"),
         (&epic, "description", "purpose"),
         (&epic, "symptom", "purpose"),
+        (&research, "description", "question"),
+        (&research, "implementation", "answer"),
+        (&bug, "evidence", "passing_after"),
     ] {
-        let told = caller.refused("update", json!({ "id": item, field: "z" }));
+        let told = caller.refused("change", json!({ "id": item, field: "z" }));
         assert!(
             told.contains(&format!("for that it has '{own}'")),
             "{field}: {told}"
@@ -72,7 +83,7 @@ fn the_refusal_names_the_field_for_the_same_thing() {
     }
     // All of them at once.
     let told = caller.refused(
-        "update",
+        "change",
         json!({ "id": bug, "design": "z", "acceptance": "z" }),
     );
     assert!(
@@ -82,90 +93,150 @@ fn the_refusal_names_the_field_for_the_same_thing() {
 }
 
 #[test]
-fn every_field_is_stored_read_changed_searched_and_taken_away() {
+fn every_field_is_stored_read_changed_found_and_taken_away() {
     let caller = Caller::new();
     let epic = caller.make("epic", "e", "Alpha");
     let kinds = caller.db.config().kinds.clone();
     let mut number = 0;
     for (kind, definition) in &kinds {
         for (field, about) in &definition.fields {
+            if about.list {
+                continue;
+            }
             number += 1;
+            let name = format!("{kind}.{field}");
             let (first, second) = (format!("first{number}"), format!("second{number}"));
-            let shown = |words: &str| -> Value {
-                if about.list {
-                    json!([words])
-                } else {
-                    json!(words)
-                }
-            };
-            let item = caller.make_with(kind, "x", &epic, json!({ field.as_str(): first }));
-            assert_eq!(caller.get(&item)[field], shown(&first), "{kind}.{field}");
-            caller.ok("update", json!({ "id": item, field.as_str(): second }));
-            assert_eq!(caller.get(&item)[field], shown(&second), "{kind}.{field}");
-            let search = |word: &str| {
-                caller.ok("search", json!({ "query": format!("{field}:{word}") }))["items"].clone()
-            };
-            assert_eq!(search(&second)[0]["id"], json!(item), "{kind}.{field}");
-            assert_eq!(search(&first), json!([]), "{kind}.{field}");
-            caller.ok("update", json!({ "id": item, field.as_str(): "" }));
-            assert!(caller.get(&item).get(field).is_none(), "{kind}.{field}");
-            let changes =
-                caller.ok("history", json!({ "id": item, "what": field }))["changes"].clone();
-            assert_eq!(changes[0]["old"], json!(second));
-            assert_eq!(changes[1]["new"], json!(second));
+            let item = caller.make(kind, "x", &epic);
+            let change =
+                |text: &str| caller.ok("change", json!({ "id": item, field.as_str(): text }));
+            change(&first);
+            assert_eq!(caller.get(&item)[field], json!(first), "{name}");
+            change(&second);
+            assert_eq!(caller.get(&item)[field], json!(second), "{name}");
+            let shown = caller.ok("read", json!({ "id": item }));
+            assert!(
+                shown.contains(&format!("\n{field}:\n{second}\n")),
+                "{shown}"
+            );
+            let find = |word: &str| caller.titles(json!({ "questions": [word] }));
+            assert_eq!(find(&second), ["x"], "{name}");
+            assert_eq!(find(&first), Vec::<String>::new(), "{name}");
+            change("");
+            assert!(caller.get(&item).get(field).is_none(), "{name}");
+            let last = caller.history(&item).pop().unwrap();
+            assert_eq!(
+                (&last["what"], &last["old"]),
+                (&json!(field), &json!(second))
+            );
         }
     }
-    assert_eq!(number, 11);
+    assert_eq!(number, 12);
 }
 
 #[test]
-fn commits_are_a_list_of_words() {
+fn a_new_item_is_not_asked_for_what_is_known_only_at_the_end() {
+    let caller = Caller::new();
+    let tools = pensum::tools::all(caller.db.config());
+    let takes = |name: &str| {
+        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+        let args = tool.input_schema["properties"].as_object().unwrap();
+        args.keys().cloned().collect::<Vec<_>>()
+    };
+    let (add, complete, change) = (takes("add"), takes("complete"), takes("change"));
+    for field in caller.db.config().field_names() {
+        let at_end = caller
+            .db
+            .config()
+            .owners(field)
+            .any(|(_, field)| field.at_end);
+        assert_eq!(!add.iter().any(|arg| arg == field), at_end, "{field}");
+        assert!(
+            !at_end || complete.iter().any(|arg| arg == field),
+            "{field}"
+        );
+        assert!(change.iter().any(|arg| arg == field), "{field}");
+    }
+}
+
+#[test]
+fn a_commit_is_given_by_its_full_hash() {
     let caller = Caller::new();
     let epic = caller.make("epic", "e", "Alpha");
-    let task = caller.make_with("task", "t", &epic, json!({ "commits": ["abc1", "def2"] }));
-    assert_eq!(caller.get(&task)["commits"], json!(["abc1", "def2"]));
-    let told = caller.refused("update", json!({ "id": task, "commits": "abc1 def2" }));
-    assert!(told.contains("'abc1 def2' is none"), "{told}");
-    caller.ok("update", json!({ "id": task, "commits": [] }));
-    assert!(caller.get(&task).get("commits").is_none());
+    for kind in ["task", "bug"] {
+        let item = caller.make(kind, "x", &epic);
+        let long = "a".repeat(64);
+        let change = |commits: Value| json!({ "id": item, "commits": commits });
+        caller.ok("change", change(json!([HASH, long])));
+        assert_eq!(caller.get(&item)["commits"], json!([HASH, long]));
+        for wrong in [
+            "abc1234",
+            "HEAD",
+            &HASH[1..],
+            &format!("{HASH}0"),
+            &HASH.to_uppercase(),
+        ] {
+            for tool in ["change", "complete"] {
+                let told = caller.refused(tool, change(json!([OTHER_HASH, wrong])));
+                assert!(
+                    told.contains(&format!("'{wrong}' is not the full hash"))
+                        && told.ends_with(&format!("git rev-parse {wrong}")),
+                    "{told}"
+                );
+            }
+        }
+        // All that are wrong at once.
+        let told = caller.refused("change", change(json!(["abc1234", HASH, "def5678"])));
+        assert!(told.contains("'abc1234', 'def5678'"), "{told}");
+        assert!(told.ends_with("git rev-parse abc1234 def5678"), "{told}");
+        let told = caller.refused("change", change(json!([format!("{HASH} {OTHER_HASH}")])));
+        assert!(told.contains("is not one word"), "{told}");
+        assert_eq!(caller.get(&item)["commits"], json!([HASH, long]));
+    }
 }
 
 #[test]
-fn an_argument_of_the_wrong_type_or_name_is_refused() {
+fn an_argument_of_the_wrong_type_or_name_is_refused_with_what_is_right() {
     let caller = Caller::new();
     let epic = caller.make("epic", "e", "Alpha");
     for (args, why) in [
         (json!({ "id": epic, "titel": "x" }), "no argument 'titel'"),
-        (
-            json!({ "id": epic, "title": 5 }),
-            "title must be of the type string",
-        ),
+        (json!({ "id": epic, "title": 5 }), "title must be a string"),
         (
             json!({ "id": epic, "priority": "high" }),
-            "priority must be of the type integer",
+            "priority must be a whole number",
         ),
         (
-            json!({ "id": epic, "force": "yes" }),
-            "force must be of the type boolean",
-        ),
-        (
-            json!({ "id": epic, "memories": "m1" }),
-            "memories must be of the type array",
+            json!({ "id": epic, "memories": [1] }),
+            "memories must be a list of strings",
         ),
         (
             json!({ "id": epic, "state": "done" }),
-            "state cannot be \"done\"; it is one of",
+            "state cannot be \"done\"; it is \"open\"",
         ),
-        (json!({ "id": epic, "priority": 7 }), "no priority 7. 0: "),
+        (
+            json!({ "id": epic, "priority": 7 }),
+            "priority: there is no 7. 0: ",
+        ),
         (json!({ "id": epic, "title": "two\nlines" }), "one line"),
-        (json!({ "title": "x" }), "update needs id"),
+        (json!({ "title": "x" }), "id is missing"),
     ] {
-        let told = caller.refused("update", args);
+        let told = caller.refused("change", args);
         assert!(told.contains(why), "{told}");
     }
-    let told = caller.refused("create", json!({ "title": "x" }));
+    // One who guessed is shown all there is, and all that is wrong at once.
+    let told = caller.refused("find", json!({ "query": "x", "limit": 0 }));
+    for part in [
+        "no argument 'query'",
+        "limit must be at least 1",
+        "- questions (array): ",
+    ] {
+        assert!(told.contains(part), "{told}");
+    }
+    let told = caller.refused("comment", json!({}));
     assert!(
-        told.contains("kind (") && told.contains("priority (") && told.contains("belongs_to ("),
+        told.contains("id is missing; text is missing") && told.contains("- id (string, needed): "),
         "{told}"
     );
+    let told = caller.refused("add", json!({ "title": "x" }));
+    assert!(told.contains("- kind (string, needed): "), "{told}");
 }

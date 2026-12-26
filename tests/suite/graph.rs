@@ -1,7 +1,7 @@
 //! What waits for what, circles, and the priority that flows along the links.
 
 use crate::common::Caller;
-use serde_json::{Value, json};
+use serde_json::json;
 
 fn epic(caller: &Caller) -> String {
     caller.make("epic", "e", "Alpha")
@@ -9,30 +9,19 @@ fn epic(caller: &Caller) -> String {
 
 /// The priority that counts, the item's own, and where the first comes from.
 fn priority(caller: &Caller, id: &str) -> (i64, i64, Option<String>) {
-    let shown = caller.get(id);
-    let counts = shown["priority"].as_i64().unwrap();
-    let own = shown
-        .get("own_priority")
-        .map_or(counts, |own| own.as_i64().unwrap());
+    let there = caller.get(id);
+    let number = |key: &str| there[key].as_i64().unwrap();
     // A list shows the same as the item itself.
-    let listed = caller.ok("list", json!({ "limit": 1000 }));
-    let line = listed["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|line| line["id"] == id)
-        .cloned()
-        .unwrap();
-    for key in ["priority", "own_priority", "priority_from", "blocked_by"] {
-        assert_eq!(line.get(key), shown.get(key), "{key}");
-    }
+    let listed = caller.ok("find", json!({ "limit": 1000 }));
+    let line = listed.lines().find(|line| line.starts_with(id)).unwrap();
+    assert!(
+        line.contains(&format!(", P{}: ", number("priority"))),
+        "{line}"
+    );
     (
-        counts,
-        own,
-        shown
-            .get("priority_from")
-            .and_then(Value::as_str)
-            .map(String::from),
+        number("priority"),
+        number("own_priority"),
+        there["priority_from"].as_str().map(String::from),
     )
 }
 
@@ -70,9 +59,9 @@ fn urgency_flows_through_a_chain_and_falls_back() {
     // The urgent end closed, a link removed, a priority changed: it falls back by itself.
     caller.close(&urgent);
     assert_eq!(priority(&caller, &first), (1, 4, Some(third.clone())));
-    caller.ok("update", json!({ "id": third, "priority": 2 }));
+    caller.ok("change", json!({ "id": third, "priority": 2 }));
     assert_eq!(priority(&caller, &first), (2, 4, Some(third.clone())));
-    caller.ok("unlink", json!({ "id": third, "depends_on": second }));
+    caller.ok("change", json!({ "id": third, "remove": [second] }));
     assert_eq!(priority(&caller, &first), (3, 4, Some(second.clone())));
     assert_eq!(priority(&caller, &second), (3, 3, None));
 }
@@ -93,21 +82,21 @@ fn a_circle_of_any_links_is_refused() {
     let b = caller.make_with("task", "b", &e, json!({ "depends_on": a }));
     let c = caller.make_with("task", "c", &f, json!({ "depends_on": b }));
     let refused = |item: &str, needs: &str| {
-        let told = caller.refused("link", json!({ "id": item, "depends_on": needs }));
+        let told = caller.refused("change", json!({ "id": item, "depends_on": [needs] }));
         assert!(told.contains("neither could start"), "{told}");
     };
     refused(&a, &a);
     refused(&a, &b);
     refused(&a, &c);
-    // An epic and what is in it wait for each other by their places already.
-    refused(&e, &a);
+    // What is in an epic cannot wait for it. The epic waits for all in it by its place already.
     refused(&a, &e);
+    refused(&e, &a);
     // f holds c, which waits for b in e: e cannot wait for f as well.
     refused(&e, &f);
     // The other way round is one more order of the same kind.
-    caller.ok("link", json!({ "id": f, "depends_on": e }));
+    caller.ok("change", json!({ "id": f, "depends_on": [e] }));
     // And now c, which waits for what is in e, cannot go into e's place of f's end.
-    let told = caller.refused("update", json!({ "id": e, "belongs_to": f }));
+    let told = caller.refused("change", json!({ "id": e, "belongs_to": f }));
     assert!(told.contains("circle"), "{told}");
     assert_eq!(caller.get(&a)["depends_on"], json!([]));
 }
@@ -119,16 +108,12 @@ fn a_new_item_that_would_close_a_circle_is_not_made() {
     let a = caller.make("task", "a", &e);
     let b = caller.make_with("task", "b", &e, json!({ "depends_on": a }));
     let args = json!({ "kind": "task", "title": "c", "priority": 1, "belongs_to": e, "depends_on": b, "makes_possible": a });
-    assert!(
-        caller
-            .refused("create", args)
-            .contains("neither could start")
-    );
+    assert!(caller.refused("add", args).contains("neither could start"));
     assert_eq!(caller.titles(json!({})), ["b", "a", "e"]);
     let between = json!({ "kind": "task", "title": "c", "priority": 1, "belongs_to": e, "depends_on": a, "makes_possible": b });
-    let c = crate::common::id(&caller.ok("create", between));
-    assert_eq!(caller.get(&c)["depends_on"][0]["id"], json!(a));
-    assert_eq!(caller.get(&c)["makes_possible"][0]["id"], json!(b));
+    let c = crate::common::id(&caller.ok("add", between));
+    assert_eq!(caller.get(&c)["depends_on"][0], json!(a));
+    assert_eq!(caller.get(&c)["makes_possible"][0], json!(b));
 }
 
 #[test]
@@ -137,49 +122,59 @@ fn a_moved_item_leaves_the_links_of_its_old_place_behind() {
     let (e, f) = (epic(&caller), epic(&caller));
     let a = caller.make("task", "a", &e);
     // f waits for e. While a stands in e it comes before f; it can still move there.
-    caller.ok("link", json!({ "id": f, "depends_on": e }));
-    caller.ok("update", json!({ "id": a, "belongs_to": f }));
+    caller.ok("change", json!({ "id": f, "depends_on": [e] }));
+    caller.ok("change", json!({ "id": a, "belongs_to": f }));
     assert_eq!(caller.get(&a)["belongs_to"], json!(f));
     assert_eq!(caller.get(&a)["blocked_by"], json!([e]));
+}
+
+#[test]
+fn an_epic_that_holds_an_item_needs_no_link_to_wait_for_it() {
+    let caller = Caller::new();
+    let top = epic(&caller);
+    let low = caller.make("epic", "low", &top);
+    let goal = caller.make("epic", "goal", "Alpha");
+    let args = json!({ "kind": "task", "title": "t", "priority": 1, "belongs_to": low, "makes_possible": [low, top, goal] });
+    let told = caller.ok("add", args);
+    assert!(
+        told.contains(&format!("{low}, {top} holds it and so waits")),
+        "{told}"
+    );
+    let task = crate::common::id(&told);
+    assert_eq!(caller.get(&task)["makes_possible"], json!([goal]));
+    let told = caller.ok("change", json!({ "id": task, "makes_possible": [top] }));
+    assert!(told.contains("no link is needed"), "{told}");
 }
 
 #[test]
 fn links_are_made_all_or_none_and_taken_away() {
     let caller = Caller::new();
     let e = epic(&caller);
-    let ids: Vec<String> = ["a", "b", "c"]
-        .iter()
-        .map(|t| caller.make("task", t, &e))
-        .collect();
-    // The last pair would close a circle, so none is made.
+    let [a, b, c] = ["a", "b", "c"].map(|title| caller.make("task", title, &e));
+    caller.ok("change", json!({ "id": b, "depends_on": [a] }));
+    // The last would close a circle, so none is made.
     caller.refused(
-        "link",
-        json!({ "id": [ids[0], ids[1]], "depends_on": [ids[2], ids[0]] }),
+        "change",
+        json!({ "id": a, "title": "x", "depends_on": [c, b] }),
     );
-    assert_eq!(caller.get(&ids[0])["depends_on"], json!([]));
-    let made = caller.ok(
-        "link",
-        json!({ "id": [ids[0], ids[1]], "depends_on": ids[2] }),
+    assert_eq!(caller.get(&a)["depends_on"], json!([]));
+    assert_eq!(caller.get(&a)["title"], "a");
+    let told = caller.ok("change", json!({ "id": b, "depends_on": [a] }));
+    assert!(told.contains("nothing changed"), "{told}");
+    // From either end.
+    caller.ok("change", json!({ "id": c, "makes_possible": [a, b] }));
+    assert_eq!(caller.get(&b)["depends_on"], json!([a, c]));
+    caller.ok(
+        "change",
+        json!({ "id": c, "remove": [b], "reason": "not so" }),
     );
-    assert_eq!(made["linked"].as_array().unwrap().len(), 2);
-    let again = caller.ok("link", json!({ "id": ids[0], "depends_on": ids[2] }));
-    assert_eq!(again["linked"], json!([]));
-    assert_eq!(again["were_linked_already"].as_array().unwrap().len(), 1);
-    assert_eq!(caller.titles(json!({ "depends_on": ids[2] })), ["b", "a"]);
-    let gone = caller.ok(
-        "unlink",
-        json!({ "id": [ids[0], ids[1]], "depends_on": ids[2], "reason": "not so" }),
-    );
-    assert_eq!(gone["unlinked"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        caller.titles(json!({ "depends_on": ids[2] })),
-        Vec::<String>::new()
-    );
-    let last =
-        caller.ok("history", json!({ "id": ids[1], "what": "depends_on" }))["changes"][0].clone();
+    caller.ok("change", json!({ "id": b, "remove": [a] }));
+    assert_eq!(caller.get(&b)["depends_on"], json!([]));
+    let history = caller.history(&b);
+    let last = &history[history.len() - 2];
     assert_eq!(
         (&last["old"], &last["reason"]),
-        (&json!(ids[2]), &json!("not so"))
+        (&json!(c), &json!("not so"))
     );
 }
 
@@ -188,10 +183,10 @@ fn an_epic_that_waits_holds_up_all_that_stands_in_it() {
     let caller = Caller::new();
     let (now, later) = (epic(&caller), epic(&caller));
     let inner = caller.make("epic", "inner", &later);
-    caller.ok("link", json!({ "id": later, "depends_on": now }));
+    caller.ok("change", json!({ "id": later, "depends_on": [now] }));
     let first = caller.make("task", "first", &now);
     let second = caller.make("task", "second", &inner);
-    assert_eq!(caller.titles(json!({ "ready": true })), ["first"]);
+    assert_eq!(caller.next(), ["first"]);
     assert_eq!(caller.get(&second)["blocked_by"], json!([now]));
     assert!(
         caller
@@ -200,18 +195,24 @@ fn an_epic_that_waits_holds_up_all_that_stands_in_it() {
     );
     // The last task of an epic finishes it, and that lets the next one start.
     let done = caller.complete(&first);
-    assert_eq!(done["finished_with_it"][0]["id"], json!(now));
-    assert_eq!(done["can_start_now"], json!([second]));
+    assert!(
+        done.contains(&format!("Finished with it: {now} e (completed)")),
+        "{done}"
+    );
+    assert!(
+        done.contains(&format!("Can start now: {second} second")),
+        "{done}"
+    );
     caller.ok("claim", json!({ "id": second }));
 }
 
 #[test]
-fn what_can_start_comes_by_the_nearest_stage_and_then_by_urgency() {
+fn what_can_start_comes_by_urgency_and_then_by_the_nearest_stage() {
     let caller = Caller::new();
     let stage = |name: &str| caller.make("epic", name, "Alpha");
     let (one, two, three, other) = (stage("one"), stage("two"), stage("three"), stage("other"));
-    caller.ok("link", json!({ "id": two, "depends_on": one }));
-    caller.ok("link", json!({ "id": three, "depends_on": two }));
+    caller.ok("change", json!({ "id": two, "depends_on": [one] }));
+    caller.ok("change", json!({ "id": three, "depends_on": [two] }));
     let task = |title: &str, place: &str, priority: i64, waiting: &[&str]| {
         caller.make_with(
             "task",
@@ -220,62 +221,31 @@ fn what_can_start_comes_by_the_nearest_stage_and_then_by_urgency() {
             json!({ "priority": priority, "makes_possible": waiting }),
         )
     };
-    task("serves nothing", &other, 0, &[]);
-    task("for three", &other, 0, &[&three]);
-    task("for two", &other, 1, &[&two]);
-    task("one, later", &one, 4, &[]);
-    task("one, now", &one, 2, &[]);
-    let through = task("for one, through another", &other, 4, &[]);
+    task("in no stage, later", &other, 2, &[]);
+    task("for three", &other, 2, &[&three]);
+    task("for two", &other, 2, &[&two]);
+    task("for one", &one, 2, &[]);
+    task("for one as well", &one, 2, &[]);
+    task("hardly matters", &one, 4, &[]);
+    task("something is broken", &other, 0, &[]);
+    let through = task("holds up what is urgent", &other, 4, &[]);
     caller.make_with(
         "task",
         "waits",
         &one,
-        json!({ "priority": 1, "depends_on": through }),
+        json!({ "priority": 1, "depends_on": [through] }),
     );
     assert_eq!(
-        caller.titles(json!({ "ready": true })),
+        caller.next(),
         [
-            "for one, through another",
-            "one, now",
-            "one, later",
+            "something is broken",
+            "holds up what is urgent",
+            "for one",
+            "for one as well",
             "for two",
             "for three",
-            "serves nothing"
+            "in no stage, later",
+            "hardly matters",
         ]
-    );
-}
-
-#[test]
-fn scan_follows_the_links_as_far_as_asked() {
-    let caller = Caller::new();
-    let e = epic(&caller);
-    let a = caller.make("task", "a", &e);
-    let b = caller.make_with("task", "b", &e, json!({ "depends_on": a }));
-    let c = caller.make_with("task", "c", &e, json!({ "depends_on": b }));
-    let titles = |answer: &Value, key: &str| -> Vec<String> {
-        let found = answer[key].as_array().unwrap().iter();
-        found
-            .map(|item| item["title"].as_str().unwrap().to_string())
-            .collect()
-    };
-    let one = caller.ok("scan", json!({ "id": c, "before": 1, "above": -1 }));
-    assert_eq!(
-        (titles(&one, "before"), titles(&one, "above")),
-        (vec!["b".into()], vec!["e".into()])
-    );
-    assert_eq!(
-        titles(
-            &caller.ok("scan", json!({ "id": c, "before": -1 })),
-            "before"
-        ),
-        ["b", "a"]
-    );
-    assert_eq!(
-        titles(&caller.ok("scan", json!({ "id": a, "after": -1 })), "after"),
-        ["b", "c"]
-    );
-    assert_eq!(
-        titles(&caller.ok("scan", json!({ "id": e, "below": -1 })), "below"),
-        ["a", "b", "c"]
     );
 }

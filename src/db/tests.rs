@@ -5,7 +5,7 @@ use super::{Database, rows, run};
 use crate::config::Config;
 use crate::store::Store;
 use crate::tools;
-use crate::types::Author;
+use crate::types::{Author, Item};
 use rusqlite::ffi;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -15,8 +15,8 @@ use std::time::Duration;
 
 /// Every index of the tables, with one of the questions it is there for. An index that is not here is one too many; one
 /// that no question uses is as good as taken away.
-const INDEXES: [&str; 21] = [
-    "sqlite_autoindex_authors_1", // the number of who makes a change; the authors of a conversation
+const INDEXES: [&str; 18] = [
+    "sqlite_autoindex_authors_1", // the number of who makes a change; all of a conversation
     "sqlite_autoindex_projects_1", // a project by its name
     "sqlite_autoindex_projects_2", // whether a prefix is taken
     "sqlite_autoindex_items_1",   // an item by its short id
@@ -32,11 +32,8 @@ const INDEXES: [&str; 21] = [
     "sqlite_autoindex_memories_2", // the memories of a project
     "memories_memory",            // what names a memory
     "sqlite_autoindex_comments_1", // the comments of an item
-    "comments_author",            // the newest comments of an author
-    "comments_answers",           // whether a question is answered
     "history_item",               // the changes of an item; the reason of its state
-    "history_project",            // the changes of a project
-    "history_author",             // the changes of an author
+    "history_author",             // what an author made
 ];
 
 fn agent() -> Author {
@@ -47,129 +44,87 @@ fn agent() -> Author {
     }
 }
 
-fn ask(db: &Database, tool: &str, args: Value) -> Value {
-    let answer = tools::run(db, Some(&agent()), tool, &args);
+fn ask(db: &Database, tool: &str, args: Value) -> String {
+    let caller = tools::Caller {
+        author: Ok(agent()),
+        project: None,
+    };
+    let answer = tools::run(db, &caller, tool, &args);
     answer.unwrap_or_else(|e| panic!("{tool}({args}) was refused: {e}"))
 }
 
-/// A store with something in it, after every tool was called in every way that asks something else. Three questions
-/// are left out, because they have to look at everything: what lacks something, a part of an id that is none, and the
-/// changes of one sort or time in the whole store.
+/// The newest item.
+fn newest(db: &Database) -> Item {
+    let number = db
+        .conn
+        .query_row("SELECT MAX(number) FROM items", [], |row| row.get(0));
+    db.item(number.unwrap()).unwrap()
+}
+
+/// A store with something in it, after every tool was called in every way that asks something else. One question is
+/// left out, because it has to look at everything: a part of an id that is none.
 fn asked() -> Database {
+    let hash = "0123456789abcdef0123456789abcdef01234567";
     let db = Database::open_in_memory(Arc::new(Config::default())).unwrap();
-    let id = |made: Value| made["id"].as_str().unwrap().to_string();
     ask(
         &db,
-        "create_project",
-        json!({ "name": "Alpha", "prefix": "al", "memories": ["m"] }),
+        "add",
+        json!({ "kind": "project", "title": "Alpha", "prefix": "al", "memories": ["m"] }),
     );
+    let add = |args: Value| {
+        ask(&db, "add", args);
+        newest(&db).id
+    };
     let epic = |title: &str| {
-        id(ask(
-            &db,
-            "create",
+        add(
             json!({ "kind": "epic", "title": title, "priority": 1, "belongs_to": "Alpha", "purpose": "p",
-                "memories": ["m"] }),
-        ))
+            "memories": ["m"] }),
+        )
     };
     let (first, second, third) = (epic("first"), epic("second"), epic("third"));
     let task = |title: &str| {
-        id(ask(
-            &db,
-            "create",
+        add(
             json!({ "kind": "task", "title": title, "priority": 2, "belongs_to": first, "description": "d",
-                "design": "d", "acceptance": "a", "makes_possible": second }),
-        ))
+            "design": "d", "acceptance": "a", "makes_possible": [second] }),
+        )
     };
     let (one, other) = (task("one"), task("other"));
-    ask(&db, "link", json!({ "id": other, "depends_on": one }));
-    ask(
-        &db,
-        "comment",
-        json!({ "id": one, "text": "why?", "question": true }),
-    );
-    ask(
-        &db,
-        "comment",
-        json!({ "id": one, "text": "so", "answers": 1 }),
-    );
+    let change = |args: Value| ask(&db, "change", args);
+    change(json!({ "id": other, "depends_on": [one] }));
+    ask(&db, "next", json!({}));
+    ask(&db, "comment", json!({ "id": one, "text": "why?" }));
     ask(&db, "claim", json!({ "id": one }));
+    ask(&db, "next", json!({}));
+    ask(&db, "claim", json!({ "id": one, "give_back": "so far" }));
+    change(
+        json!({ "id": one, "title": "new", "priority": 1, "belongs_to": third, "reason": "why", "memories": ["n"] }),
+    );
+    change(json!({ "id": one, "old": "a", "new": "b", "remove": ["n"], "belongs_to": first }));
     ask(
         &db,
-        "update",
-        json!({ "id": one, "title": "new", "priority": 1, "belongs_to": third, "reason": "why",
-        "memories": ["m"] }),
+        "complete",
+        json!({ "id": one, "implementation": "i", "commits": [hash] }),
     );
-    ask(
-        &db,
-        "update",
-        json!({ "id": one, "belongs_to": first, "state": "completed", "implementation": "i",
-        "commits": "c" }),
-    );
-    ask(&db, "unlink", json!({ "id": other, "depends_on": one }));
-    ask(
-        &db,
-        "update",
-        json!({ "id": other, "state": "closed", "reason": "why" }),
-    );
-    ask(&db, "update", json!({ "id": other, "state": "open" }));
-    ask(
-        &db,
-        "update_project",
-        json!({ "project": "Alpha", "name": "Beta", "memories": ["n"] }),
-    );
-    ask(
-        &db,
-        "update_project",
-        json!({ "project": "Beta", "memories": [] }),
-    );
-    ask(
-        &db,
-        "update_project",
-        json!({ "project": "Beta", "memories": ["n"] }),
-    );
-    let long_id = ask(&db, "get", json!({ "id": one }))["long_id"].clone();
-    ask(&db, "get", json!({ "id": long_id }));
+    change(json!({ "id": other, "remove": [one] }));
+    ask(&db, "close", json!({ "id": other, "reason": "why" }));
+    change(json!({ "id": other, "state": "open" }));
+    change(json!({ "id": "Alpha", "title": "Beta", "memories": ["n"] }));
+    change(json!({ "id": "Beta", "remove": ["m", "n"] }));
+    change(json!({ "id": "Beta", "memories": ["n"] }));
+    ask(&db, "read", json!({ "id": "Beta" }));
+    ask(&db, "read", json!({ "id": one, "old_texts": true }));
+    ask(&db, "read", json!({ "id": db.find(&one).unwrap().long_id }));
     for more in [
         json!({}),
-        json!({ "state": "open" }),
-        json!({ "state": ["open", "claimed"], "kind": "task" }),
-        json!({ "state": "open", "kind": ["task", "bug"] }),
-        json!({ "ready": true }),
-        json!({ "ready": true, "belongs_to": first, "recursive": true }),
-        json!({ "blocked": true }),
-        json!({ "claimed": true }),
-        json!({ "belongs_to": first }),
-        json!({ "belongs_to": first, "recursive": true, "state": "open" }),
-        json!({ "belongs_to": "Beta" }),
-        json!({ "belongs_to": "Beta", "recursive": true }),
-        json!({ "depends_on": one }),
-        json!({ "memory": "m" }),
-        json!({ "memory": ["m", "n"], "project": "Beta" }),
+        json!({ "state": ["open"] }),
+        json!({ "state": ["open", "claimed"], "kind": ["task"] }),
+        json!({ "state": ["open"], "kind": ["task", "bug"] }),
+        json!({ "memory": ["m"] }),
+        json!({ "memory": ["m", "n"], "project": "Beta", "state": ["open"] }),
+        json!({ "questions": ["why", "new"], "state": ["completed"] }),
     ] {
-        ask(&db, "list", more);
+        ask(&db, "find", more);
     }
-    for more in [
-        json!({ "id": one }),
-        json!({ "id": one, "what": "state" }),
-        json!({ "project": "Beta" }),
-        json!({ "conversation": "c" }),
-        json!({ "model": "m" }),
-    ] {
-        ask(&db, "history", more);
-    }
-    ask(
-        &db,
-        "scan",
-        json!({ "id": one, "before": -1, "after": -1, "above": -1, "below": -1 }),
-    );
-    ask(&db, "summary", json!({}));
-    ask(&db, "projects", json!({}));
-    ask(&db, "activity", json!({}));
-    ask(
-        &db,
-        "search",
-        json!({ "query": "why", "state": "completed" }),
-    );
     db
 }
 
@@ -224,7 +179,7 @@ fn every_question_finds_its_rows_by_an_index() {
             }
             // The names that stand for lists the statement makes itself, and the two tables that stay small.
             let small = [
-                "above", "below", "later", "waited", "waiting", "authors", "projects",
+                "above", "below", "later", "own", "waited", "waiting", "authors", "projects",
             ];
             let of_list = step.contains("VIRTUAL TABLE") || step == "SCAN CONSTANT ROW";
             let reads_whole = words[0] == "SCAN" && !small.contains(&words[1]) && !of_list;
@@ -260,7 +215,7 @@ fn the_tables_refuse_what_cannot_be() {
     let before = db.export().unwrap().tables;
     let item = "INSERT INTO items (id, long_id, kind, state, priority, title, project, place, holder) VALUES";
     let author = "INSERT INTO authors (person, runner, model, conversation) VALUES";
-    let comment = "INSERT INTO comments (at, author, item, text, question, answers) VALUES";
+    let comment = "INSERT INTO comments (at, author, item, text) VALUES";
     let history = "INSERT INTO history (at, what, author, project, item) VALUES";
     for (what, sql) in [
         ("an author without a name", format!("{author} ('', '', '', '')")),
@@ -294,13 +249,9 @@ fn the_tables_refuse_what_cannot_be() {
         ("a memory without an id", "INSERT INTO memories (item, memory) VALUES (1, '')".into()),
         ("a memory of an item twice", "INSERT INTO memories (item, memory) VALUES (1, 'm')".into()),
         ("a memory of a project twice", "INSERT INTO memories (project, memory) VALUES (1, 'n')".into()),
-        ("a comment on nothing", format!("{comment} (1, 1, 99, 't', 0, NULL)")),
-        ("a comment by nobody", format!("{comment} (1, 99, 3, 't', 0, NULL)")),
-        ("an empty comment", format!("{comment} (1, 1, 3, '', 0, NULL)")),
-        ("half a question", format!("{comment} (1, 1, 3, 't', 2, NULL)")),
-        ("an answer to nothing", format!("{comment} (1, 1, 3, 't', 0, 99)")),
-        ("an answer to a question about another item", format!("{comment} (1, 1, 3, 't', 0, 1)")),
-        ("an answer to itself", "UPDATE comments SET answers = number WHERE number = 1".into()),
+        ("a comment on nothing", format!("{comment} (1, 1, 99, 't')")),
+        ("a comment by nobody", format!("{comment} (1, 99, 3, 't')")),
+        ("an empty comment", format!("{comment} (1, 1, 3, '')")),
         ("a change of nothing", format!("{history} (1, 'title', 1, NULL, NULL)")),
         ("a change in no project", format!("{history} (1, 'title', 1, 9, NULL)")),
         ("a change of an item of another project", format!("{history} (1, 'title', 1, 2, 1)")),
@@ -308,7 +259,6 @@ fn the_tables_refuse_what_cannot_be() {
         ("the end of an author", "DELETE FROM authors WHERE number = 1".into()),
         ("the end of a project", "DELETE FROM projects WHERE number = 1".into()),
         ("the end of an item", "DELETE FROM items WHERE number = 1".into()),
-        ("the end of a question", "DELETE FROM comments WHERE number = 1".into()),
     ] {
         let told = run(&db.conn, &sql, []).err().map(|e| e.to_string());
         let told = told.unwrap_or_else(|| panic!("{what} was let in: {sql}"));
@@ -375,4 +325,36 @@ async fn a_question_ends_when_nobody_waits_for_it() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn a_store_or_an_export_of_another_version_is_refused_and_left_as_it_is() {
+    let config = Arc::new(Config::default());
+    let path = path("version");
+    let store = Database::open(&path, config.clone()).unwrap();
+    store.create_project(&agent(), "Alpha", "al", &[]).unwrap();
+    let mut export = store.export().unwrap();
+    let older = super::SCHEMA_VERSION - 1;
+    run(&store.conn, &format!("PRAGMA user_version = {older}"), []).unwrap();
+    drop(store);
+    let told = Database::open(&path, config.clone()).err().unwrap();
+    assert!(
+        told.to_string()
+            .contains(&format!("tables of version {older}")),
+        "{told}"
+    );
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let left: (i64, i64) = conn
+        .query_row(
+            "SELECT (SELECT user_version FROM pragma_user_version), (SELECT COUNT(*) FROM projects)",
+            [],
+            super::pair,
+        )
+        .unwrap();
+    assert_eq!(left, (older, 1));
+
+    export.schema_version = older;
+    let empty = Database::open_in_memory(config).unwrap();
+    assert!(empty.import(&export).is_err());
+    assert!(empty.projects().unwrap().is_empty());
 }

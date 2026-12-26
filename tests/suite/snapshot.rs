@@ -1,6 +1,6 @@
 //! The whole store out into an export and into a new store.
 
-use crate::common::{Caller, agent};
+use crate::common::{Caller, HASH};
 use pensum::db::Snapshot;
 use pensum::types::Author;
 use serde_json::{Value, json};
@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 fn full() -> Caller {
     let caller = Caller::new();
     caller.ok(
-        "update_project",
-        json!({ "project": "Alpha", "memories": ["m-project"] }),
+        "change",
+        json!({ "id": "Alpha", "memories": ["m-project"] }),
     );
     let epic = caller.make_with(
         "epic",
@@ -19,39 +19,29 @@ fn full() -> Caller {
         json!({ "purpose": "p", "memories": ["m-epic"] }),
     );
     let kinds = caller.db.config().kinds.clone();
-    for kind in ["task", "bug"] {
-        let fields: serde_json::Map<String, Value> = kinds[kind]
-            .fields
-            .keys()
-            .map(|field| (field.clone(), json!(format!("{field}-text"))))
-            .collect();
-        caller.make_with(kind, kind, &epic, Value::Object(fields));
-    }
-    let ids: Vec<Value> = caller.ok("list", json!({ "ready": true }))["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|i| i["id"].clone())
-        .collect();
-    caller.ok("link", json!({ "id": ids[0], "depends_on": ids[1] }));
+    let ids = ["task", "bug", "research"].map(|kind| {
+        let id = caller.make(kind, kind, &epic);
+        for (field, definition) in &kinds[kind].fields {
+            let text = if definition.list {
+                json!([HASH])
+            } else {
+                json!(format!("{field}-text"))
+            };
+            caller.ok("change", json!({ "id": id, field.as_str(): text }));
+        }
+        id
+    });
+    caller.ok("change", json!({ "id": ids[0], "depends_on": [ids[1]] }));
     caller.ok("claim", json!({ "id": ids[1] }));
-    caller.ok(
-        "comment",
-        json!({ "id": ids[0], "text": "why?", "question": true }),
-    );
     let kim = Author::Person {
         person: "Kim".into(),
     };
     caller
-        .call_as(
-            &kim,
-            "comment",
-            json!({ "id": ids[0], "text": "so", "answers": 1 }),
-        )
+        .call_as(&kim, "comment", json!({ "id": ids[0], "text": "why?" }))
         .unwrap();
     // An epic made later that holds an earlier one.
     let later = caller.make("epic", "later", "Alpha");
-    caller.ok("update", json!({ "id": epic, "belongs_to": later }));
+    caller.ok("change", json!({ "id": epic, "belongs_to": later }));
     caller
 }
 
@@ -70,13 +60,9 @@ fn an_export_fills_a_new_store_with_the_same() {
     let new = empty();
     new.db.import(&snapshot).unwrap();
     assert_eq!(text(&new.db.export().unwrap()), text(&snapshot));
-    for item in old.ok("list", json!({}))["items"].as_array().unwrap() {
-        let id = item["id"].as_str().unwrap();
-        assert_eq!(new.get(id), old.get(id));
-    }
-    for query in ["purpose:p", "\"design-text\"", "why"] {
-        let query = json!({ "query": query });
-        assert_eq!(new.ok("search", query.clone()), old.ok("search", query));
+    for title in old.titles(json!({})) {
+        let args = json!({ "questions": [title] });
+        assert_eq!(new.ok("find", args.clone()), old.ok("find", args));
     }
     // And work goes on in it.
     new.make("epic", "more", "Alpha");
@@ -142,6 +128,12 @@ fn an_export_that_breaks_a_rule_is_refused_whole() {
         ),
         (broken("fields", "field", json!("colour"), any), "'colour'"),
         (
+            broken("fields", "text", json!("abc1234"), |row| {
+                row["field"] == "commits"
+            }),
+            "'abc1234' is not the full hash",
+        ),
+        (
             broken("needs", "colour", json!("red"), any),
             "no column 'colour'",
         ),
@@ -152,38 +144,4 @@ fn an_export_that_breaks_a_rule_is_refused_whole() {
     ] {
         assert!(told.contains(why), "{told}");
     }
-}
-
-#[test]
-fn an_export_goes_through_a_file() {
-    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("exports-{}", std::process::id()));
-    let settings = format!("gates: []\nexport_dir: '{}'\n", folder.display());
-    let old = Caller::with(&settings);
-    old.ok("create_project", json!({ "name": "Alpha", "prefix": "al" }));
-    old.make("epic", "e", "Alpha");
-    let name = format!("n{}", pensum::db::now_ms());
-    let rows = old.ok("export", json!({ "name": name }))["rows"].clone();
-    assert_eq!(rows["items"], 1);
-    assert!(
-        old.refused("export", json!({ "name": name }))
-            .contains("there already")
-    );
-    assert!(
-        old.refused("export", json!({ "name": "../x" }))
-            .contains("only letters")
-    );
-    let new = Caller::with(&settings);
-    assert_eq!(new.ok("import", json!({ "name": name }))["rows"], rows);
-    assert_eq!(new.titles(json!({})), ["e"]);
-    assert!(
-        new.refused("import", json!({ "name": "none" }))
-            .contains("There is no")
-    );
-    let author = agent("m", "c");
-    assert!(
-        new.call_as(&author, "import", json!({ "name": name }))
-            .unwrap_err()
-            .contains("not empty")
-    );
 }
