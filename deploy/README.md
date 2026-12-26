@@ -4,7 +4,7 @@ The scripts run on the Docker host, in Linux. No container mounts a folder of th
 
 | File | What it does |
 |---|---|
-| `build.sh COMMIT` | Builds the image `pensum:<first 12 characters of the commit>` from the files of that commit |
+| `build.sh COMMIT` | Fetches that commit from the remote, runs its tests, and builds the image `pensum:<first 12 characters of the commit>` |
 | `run.sh IMAGE [VOLUME]` | Starts the container `pensum`, reached at `http://127.0.0.1:8770/mcp` from this machine only |
 | `backup.sh` | Backs up the store while the server works, checks the backup, and keeps the ten newest |
 | `verify.sh BACKUP` | Starts a server of its own on a backup and asks it; `backup.sh` calls it |
@@ -23,7 +23,7 @@ Write two different secrets into `token.txt` and `read-only-token.txt` in a fold
 with `openssl rand -hex 32`. Then:
 
 ```
-sh build.sh HEAD
+sh build.sh <a commit that was pushed, all 40 characters>
 PENSUM_CREDENTIALS=<that folder> sh run.sh pensum:<tag>
 ```
 
