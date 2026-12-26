@@ -24,6 +24,10 @@ CREATE TABLE tasks (
     deleted_by TEXT,
     deleted_reason TEXT
 );
+-- The tasks that are not deleted. Every question about tasks reads from here; only what writes them, and the export,
+-- goes to the table itself.
+CREATE VIEW live_tasks AS SELECT * FROM tasks WHERE deleted_at IS NULL;
+
 CREATE INDEX idx_tasks_worker_status ON tasks(worker_id, status);
 CREATE INDEX idx_tasks_status ON tasks(status);
 

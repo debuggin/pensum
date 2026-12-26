@@ -97,7 +97,8 @@ fn reaches(conn: &Connection, from: &str, to: &str, types: &[&str]) -> Result<bo
 pub(super) fn parent_of(conn: &Connection, task_id: &str) -> Result<Option<String>> {
     Ok(conn
         .query_row(
-            "SELECT from_task_id FROM dependencies WHERE to_task_id = ?1 AND dep_type = 'contains'",
+            "SELECT parent.id FROM dependencies d JOIN live_tasks parent ON d.from_task_id = parent.id
+             WHERE d.to_task_id = ?1 AND d.dep_type = 'contains'",
             params![task_id],
             text,
         )
@@ -113,7 +114,7 @@ pub(super) fn unsatisfied_start_blockers(
 ) -> Result<Vec<String>> {
     rows(
         conn,
-        "SELECT blocker.id FROM dependencies d JOIN tasks blocker ON d.from_task_id = blocker.id
+        "SELECT blocker.id FROM dependencies d JOIN live_tasks blocker ON d.from_task_id = blocker.id
          WHERE d.to_task_id = ?1 AND d.dep_type IN (SELECT value FROM json_each(?2))
          AND blocker.status IN (SELECT value FROM json_each(?3))",
         params![
@@ -134,7 +135,7 @@ pub(super) fn newly_unblocked(
 ) -> Result<Vec<String>> {
     let waiting: Vec<String> = rows(
         conn,
-        "SELECT t.id FROM dependencies d JOIN tasks t ON d.to_task_id = t.id
+        "SELECT t.id FROM dependencies d JOIN live_tasks t ON d.to_task_id = t.id
          WHERE d.from_task_id = ?1 AND d.dep_type IN (SELECT value FROM json_each(?2))
          AND t.status = ?3 AND t.worker_id IS NULL",
         params![
@@ -225,7 +226,7 @@ impl Database {
         self.with_conn(|conn| {
             rows(
                 conn,
-                "SELECT t.* FROM tasks t JOIN dependencies d ON t.id = d.to_task_id
+                "SELECT t.* FROM live_tasks t JOIN dependencies d ON t.id = d.to_task_id
                  WHERE d.from_task_id = ?1 AND d.dep_type = 'contains' ORDER BY t.created_at",
                 params![parent_id],
                 parse_task_row,
@@ -238,8 +239,8 @@ impl Database {
         self.with_conn(|conn| {
             rows(
                 conn,
-                "SELECT from_task_id FROM dependencies
-                 WHERE to_task_id = ?1 AND dep_type IN (SELECT value FROM json_each(?2))",
+                "SELECT blocker.id FROM dependencies d JOIN live_tasks blocker ON d.from_task_id = blocker.id
+                 WHERE d.to_task_id = ?1 AND d.dep_type IN (SELECT value FROM json_each(?2))",
                 params![task_id, json_list(&deps.start_blocking_types())],
                 text,
             )
@@ -285,7 +286,8 @@ impl Database {
         };
         self.new_tasks(
             "t.worker_id IS NULL
-             AND t.id NOT IN (SELECT from_task_id FROM dependencies WHERE dep_type = 'contains')
+             AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN live_tasks child ON d.to_task_id = child.id
+                 WHERE d.from_task_id = t.id AND d.dep_type = 'contains')
              AND NOT EXISTS",
             states,
             deps,
@@ -302,8 +304,8 @@ impl Database {
         order: &str,
     ) -> Result<Vec<Task>> {
         let sql = format!(
-            "SELECT t.* FROM tasks t WHERE t.status = ?1 AND t.deleted_at IS NULL AND {condition} (
-                 SELECT 1 FROM dependencies d JOIN tasks blocker ON d.from_task_id = blocker.id
+            "SELECT t.* FROM live_tasks t WHERE t.status = ?1 AND {condition} (
+                 SELECT 1 FROM dependencies d JOIN live_tasks blocker ON d.from_task_id = blocker.id
                  WHERE d.to_task_id = t.id AND d.dep_type IN (SELECT value FROM json_each(?2))
                  AND blocker.status IN (SELECT value FROM json_each(?3)))
              ORDER BY {order}"
@@ -350,8 +352,10 @@ impl Database {
                 let mut next = Vec::new();
                 for id in &level {
                     for id in rows(conn, &sql, params![id, types], text)? {
-                        if seen.insert(id.clone()) {
-                            found.extend(find_task(conn, &id)?);
+                        if seen.insert(id.clone())
+                            && let Some(task) = find_task(conn, &id)?
+                        {
+                            found.push(task);
                             next.push(id);
                         }
                     }

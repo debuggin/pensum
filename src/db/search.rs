@@ -63,7 +63,7 @@ impl Database {
                 "SELECT t.id, t.title, t.description, t.status, bm25(tasks_fts),
                      snippet(tasks_fts, 1, '<mark>', '</mark>', '...', 32),
                      snippet(tasks_fts, 2, '<mark>', '</mark>', '...', 64)
-                 FROM tasks_fts JOIN tasks t ON tasks_fts.task_id = t.id
+                 FROM tasks_fts JOIN live_tasks t ON tasks_fts.task_id = t.id
                  WHERE tasks_fts MATCH ?1 AND (?2 IS NULL OR t.status = ?2)
                  ORDER BY bm25(tasks_fts) LIMIT ?3 OFFSET ?4",
                 params![query, status, limit, offset],
@@ -98,7 +98,7 @@ impl Database {
                 }
                 let task = conn
                     .query_row(
-                        "SELECT id, title, description, status, ?3, title, description FROM tasks
+                        "SELECT id, title, description, status, ?3, title, description FROM live_tasks
                          WHERE id = ?1 AND (?2 IS NULL OR status = ?2)",
                         params![task_id, status, ATTACHMENT_ONLY],
                         parse_result_row,

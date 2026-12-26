@@ -38,7 +38,7 @@ pub(super) fn claim_count(
     states: &StatesConfig,
 ) -> Result<i32> {
     Ok(conn.query_row(
-        "SELECT COUNT(*) FROM tasks WHERE worker_id = ?1 AND status IN (SELECT value FROM json_each(?2))",
+        "SELECT COUNT(*) FROM live_tasks WHERE worker_id = ?1 AND status IN (SELECT value FROM json_each(?2))",
         params![worker_id, json_list(&states.timed_state_names())],
         |row| row.get(0),
     )?)

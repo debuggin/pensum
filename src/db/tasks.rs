@@ -99,7 +99,7 @@ pub(super) fn parse_task_row(row: &Row) -> rusqlite::Result<Task> {
 
 pub(super) fn find_task(conn: &Connection, task_id: &str) -> Result<Option<Task>> {
     Ok(conn
-        .prepare_cached("SELECT * FROM tasks WHERE id = ?1")?
+        .prepare_cached("SELECT * FROM live_tasks WHERE id = ?1")?
         .query_row(params![task_id], parse_task_row)
         .optional()?)
 }
@@ -232,7 +232,8 @@ impl Database {
                 bail!("Task is claimed by worker '{owner}'. Use force=true to override.");
             }
             let has_children: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM dependencies WHERE from_task_id = ?1 AND dep_type = 'contains')",
+                "SELECT EXISTS(SELECT 1 FROM dependencies d JOIN live_tasks child ON d.to_task_id = child.id
+                 WHERE d.from_task_id = ?1 AND d.dep_type = 'contains')",
                 params![task_id],
                 |row| row.get(0),
             )?;
@@ -255,7 +256,8 @@ impl Database {
                          SELECT ?1 UNION
                          SELECT d.to_task_id FROM dependencies d JOIN tree ON d.from_task_id = tree.id
                          WHERE d.dep_type = 'contains')
-                     UPDATE tasks SET deleted_at = ?2, deleted_by = ?3, deleted_reason = ?4, updated_at = ?2
+                     UPDATE tasks SET deleted_at = ?2, deleted_by = ?3, deleted_reason = ?4, updated_at = ?2,
+                         worker_id = NULL, claimed_at = NULL
                      WHERE id IN (SELECT id FROM tree) AND deleted_at IS NULL",
                     params![task_id, now_ms(), worker_id, reason],
                 )?;
@@ -278,7 +280,7 @@ impl Database {
         tags_all: Option<Vec<String>>,
         query: ListTasksQuery<'_>,
     ) -> Result<Vec<Task>> {
-        let mut sql = String::from("SELECT t.* FROM tasks t WHERE t.deleted_at IS NULL");
+        let mut sql = String::from("SELECT t.* FROM live_tasks t WHERE TRUE");
         let mut values: Vec<Box<dyn ToSql>> = Vec::new();
         let mut filter = |condition: &str, value: Box<dyn ToSql>| {
             sql.push_str(" AND ");
@@ -313,7 +315,8 @@ impl Database {
             );
         }
         if let Some(None) = query.parent_id {
-            sql.push_str(" AND t.id NOT IN (SELECT to_task_id FROM dependencies WHERE dep_type = 'contains')");
+            sql.push_str(" AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN live_tasks parent ON d.from_task_id = parent.id
+                 WHERE d.to_task_id = t.id AND d.dep_type = 'contains')");
         }
         sql.push_str(&format!(
             " ORDER BY {} LIMIT {} OFFSET {}",
@@ -336,8 +339,8 @@ impl Database {
         self.with_conn(|conn| {
             rows(
                 conn,
-                "SELECT * FROM tasks WHERE worker_id IS NOT NULL AND (?1 IS NULL OR worker_id = ?1)
-                 AND deleted_at IS NULL ORDER BY claimed_at",
+                "SELECT * FROM live_tasks WHERE worker_id IS NOT NULL AND (?1 IS NULL OR worker_id = ?1)
+                 ORDER BY claimed_at",
                 params![worker_id],
                 parse_task_row,
             )
@@ -362,7 +365,7 @@ impl Database {
                      SELECT ?1 UNION
                      SELECT d.to_task_id FROM dependencies d JOIN tree ON d.from_task_id = tree.id
                      WHERE d.dep_type = 'contains')
-                 SELECT status, COUNT(*) FROM tasks
+                 SELECT status, COUNT(*) FROM live_tasks
                  WHERE (?1 IS NULL OR id IN (SELECT id FROM tree)) GROUP BY status",
                 params![parent],
                 |row| Ok((row.get(0)?, row.get(1)?)),
@@ -539,7 +542,7 @@ fn complete_parents(
             break;
         }
         let unfinished: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM dependencies d JOIN tasks child ON d.to_task_id = child.id
+            "SELECT EXISTS(SELECT 1 FROM dependencies d JOIN live_tasks child ON d.to_task_id = child.id
              WHERE d.from_task_id = ?1 AND d.dep_type = 'contains'
              AND child.status IN (SELECT value FROM json_each(?2)))",
             params![parent_id, json_list(&states.blocking_states)],
