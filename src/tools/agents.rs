@@ -303,11 +303,6 @@ pub fn connect(opts: ConnectOptions<'_>, args: Value) -> Result<Value> {
         }
     });
 
-    // Hint about available MCP resources so agents discover them
-    response["hints"] = json!({
-        "resources": "MCP resources are available for live data. Use config://current for active configuration, query://tasks/ready for claimable tasks, docs://skills/list for skill documentation."
-    });
-
     if !path_notes.is_empty() {
         response["path_warnings"] = json!(path_notes);
     }

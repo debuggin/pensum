@@ -17,7 +17,6 @@ pub mod agents;
 pub mod attachments;
 pub mod deps;
 pub mod locks;
-pub mod schema;
 pub mod search;
 pub mod state_transitions;
 pub mod stats;

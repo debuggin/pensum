@@ -28,9 +28,6 @@ heck = "0.5"
 chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2"
 anyhow = "1"
-base64 = "0.22"
-regex-lite = "0.1"
-urlencoding = "2"
 
 # Logging
 tracing = "0.1"

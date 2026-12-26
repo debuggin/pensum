@@ -13,18 +13,12 @@ use pensum::config::{
 use pensum::db::Database;
 use pensum::error::ToolError;
 use pensum::format::OutputFormat;
-use pensum::logging::{LogLevelFilter, Logger};
-use pensum::resources::ResourceHandler;
-use pensum::subscriptions::{MutationKind, SubscriptionManager};
-use pensum::tools::{ToolContext, ToolHandler};
+use pensum::tools::ToolHandler;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     model::{
-        CallToolRequestParams, CallToolResult, Content, InitializeResult,
-        ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
-        ReadResourceRequestParams, ReadResourceResult, ResourceContents,
-        ResourceUpdatedNotificationParam, ServerCapabilities, SubscribeRequestParams,
-        UnsubscribeRequestParams,
+        CallToolRequestParams, CallToolResult, Content, InitializeResult, ListToolsResult,
+        PaginatedRequestParams, ServerCapabilities,
     },
     service::RequestContext,
     transport::io::stdio,
@@ -34,19 +28,6 @@ use std::sync::Arc;
 use tracing::{Level, debug, info, warn};
 use tracing_subscriber::FmtSubscriber;
 
-/// Auto-discover the docs directory.
-///
-/// Looks for a `docs/` directory in the current working directory.
-/// Returns `None` if no docs directory is found.
-fn discover_docs_dir() -> Option<std::path::PathBuf> {
-    let docs_path = std::path::PathBuf::from("docs");
-    if docs_path.exists() && docs_path.is_dir() {
-        Some(docs_path)
-    } else {
-        None
-    }
-}
-
 /// MCP server handler.
 ///
 /// Uses `ArcSwap` for `tool_handler` and `resource_handler` so that the config
@@ -55,13 +36,7 @@ fn discover_docs_dir() -> Option<std::path::PathBuf> {
 #[derive(Clone)]
 struct PensumServer {
     tool_handler: Arc<ArcSwap<ToolHandler>>,
-    resource_handler: Arc<ArcSwap<ResourceHandler>>,
     prompts: Arc<ArcSwap<Prompts>>,
-    /// Atomic level filter for logging (client can adjust via logging/setLevel).
-    level_filter: Arc<LogLevelFilter>,
-    /// Tracks which resource URIs the client has subscribed to for update
-    /// notifications, enabling interrupt-style coordination instead of polling.
-    subscriptions: Arc<SubscriptionManager>,
 }
 
 impl PensumServer {
@@ -69,40 +44,26 @@ impl PensumServer {
     fn new(
         db: Arc<Database>,
         media_dir: std::path::PathBuf,
-        skills_dir: std::path::PathBuf,
         server_paths: Arc<ServerPaths>,
         prompts: Arc<Prompts>,
         app_config: AppConfig,
         default_format: OutputFormat,
         default_page_size: i32,
         path_mapper: Arc<pensum::paths::PathMapper>,
-        level_filter: Arc<LogLevelFilter>,
     ) -> Self {
         let tool_handler = Arc::new(ToolHandler::new(
-            Arc::clone(&db),
+            db,
             media_dir,
-            skills_dir.clone(),
             server_paths,
             Arc::clone(&prompts),
-            app_config.clone(),
+            app_config,
             default_format,
             default_page_size,
             path_mapper,
         ));
-        // Auto-discover docs directory
-        let docs_dir = discover_docs_dir();
-        let mut resource_handler = ResourceHandler::new(db, app_config).with_skills_dir(skills_dir);
-        if let Some(ref dir) = docs_dir {
-            resource_handler = resource_handler.with_docs_dir(dir.clone());
-        }
-        let resource_handler = Arc::new(resource_handler);
-
         Self {
             tool_handler: Arc::new(ArcSwap::from(tool_handler)),
-            resource_handler: Arc::new(ArcSwap::from(resource_handler)),
             prompts: Arc::new(ArcSwap::from(prompts)),
-            level_filter,
-            subscriptions: Arc::new(SubscriptionManager::new()),
         }
     }
 }
@@ -110,9 +71,7 @@ impl PensumServer {
 /// Default server instructions when no prompts.yaml is present.
 const DEFAULT_INSTRUCTIONS: &str = "\
 Tasks for multi-agent coordination. Start: connect() \u{2192} list_tasks(ready=true) \u{2192} claim() \u{2192} work \u{2192} update(state=\"completed\").
-Use get_skill(\"basics\") for full documentation. \
-Use resources (config://, docs://, query://) for live configuration and documentation \u{2014} \
-e.g. config://current for active settings, query://tasks/ready for claimable tasks, docs://skills/list for available skills.";
+";
 
 impl ServerHandler for PensumServer {
     fn get_info(&self) -> InitializeResult {
@@ -131,55 +90,10 @@ impl ServerHandler for PensumServer {
             },
             capabilities: ServerCapabilities {
                 tools: Some(rmcp::model::ToolsCapability::default()),
-                resources: Some(rmcp::model::ResourcesCapability {
-                    subscribe: Some(Default::default()),
-                    list_changed: None,
-                }),
-                logging: Some(Default::default()),
                 ..Default::default()
             },
             instructions: Some(instructions),
         }
-    }
-
-    async fn set_level(
-        &self,
-        request: rmcp::model::SetLevelRequestParams,
-        _context: RequestContext<RoleServer>,
-    ) -> std::result::Result<(), ErrorData> {
-        self.level_filter.set(request.level);
-        tracing::info!(level = ?request.level, "Logging level updated via MCP");
-        Ok(())
-    }
-
-    async fn subscribe(
-        &self,
-        request: SubscribeRequestParams,
-        _context: RequestContext<RoleServer>,
-    ) -> std::result::Result<(), ErrorData> {
-        let uri = request.uri;
-        let is_new = self.subscriptions.subscribe(&uri);
-        if is_new {
-            info!(uri = %uri, "Client subscribed to resource");
-        } else {
-            debug!(uri = %uri, "Client re-subscribed to resource (already subscribed)");
-        }
-        Ok(())
-    }
-
-    async fn unsubscribe(
-        &self,
-        request: UnsubscribeRequestParams,
-        _context: RequestContext<RoleServer>,
-    ) -> std::result::Result<(), ErrorData> {
-        let uri = request.uri;
-        let was_present = self.subscriptions.unsubscribe(&uri);
-        if was_present {
-            info!(uri = %uri, "Client unsubscribed from resource");
-        } else {
-            debug!(uri = %uri, "Client unsubscribed from resource (was not subscribed)");
-        }
-        Ok(())
     }
 
     async fn list_tools(
@@ -198,44 +112,17 @@ impl ServerHandler for PensumServer {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        context: RequestContext<RoleServer>,
+        _context: RequestContext<RoleServer>,
     ) -> std::result::Result<CallToolResult, ErrorData> {
         let tool_name = request.name.clone();
         let start = std::time::Instant::now();
 
-        // Create logger for this request
-        let logger = Logger::new()
-            .with_peer(context.peer.clone())
-            .with_level_filter(Arc::clone(&self.level_filter))
-            .with_name(format!("tool:{}", tool_name));
-        let tool_ctx = ToolContext::new(logger);
-
         let handler = self.tool_handler.load();
         let args = Value::Object(request.arguments.unwrap_or_default());
-        match handler.call_tool(&tool_name, args, &tool_ctx).await {
+        match handler.call_tool(&tool_name, args).await {
             Ok(result) => {
                 let elapsed = start.elapsed();
                 debug!(tool = %tool_name, duration_ms = elapsed.as_millis() as u64, "Tool call succeeded");
-
-                // Notify subscribed resources about mutations from this tool call.
-                // Only send notifications if the client has any active subscriptions
-                // to avoid unnecessary work.
-                if self.subscriptions.has_subscriptions() {
-                    let mutations = mutations_for_tool(&tool_name);
-                    if !mutations.is_empty() {
-                        let affected = self.subscriptions.affected_subscriptions(&mutations);
-                        if !affected.is_empty() {
-                            let peer = context.peer.clone();
-                            tokio::spawn(async move {
-                                for uri in affected {
-                                    debug!(uri = %uri, tool = %tool_name, "Sending resource updated notification");
-                                    let param = ResourceUpdatedNotificationParam { uri };
-                                    let _ = peer.notify_resource_updated(param).await;
-                                }
-                            });
-                        }
-                    }
-                }
 
                 Ok(CallToolResult {
                     content: vec![Content::text(result.into_string())],
@@ -282,97 +169,6 @@ impl ServerHandler for PensumServer {
                 })
             }
         }
-    }
-
-    async fn list_resources(
-        &self,
-        _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
-    ) -> std::result::Result<ListResourcesResult, ErrorData> {
-        let handler = self.resource_handler.load();
-        Ok(ListResourcesResult {
-            resources: handler.get_resources(),
-            next_cursor: None,
-            meta: None,
-        })
-    }
-
-    async fn list_resource_templates(
-        &self,
-        _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
-    ) -> std::result::Result<ListResourceTemplatesResult, ErrorData> {
-        let handler = self.resource_handler.load();
-        Ok(ListResourceTemplatesResult {
-            resource_templates: handler.get_resource_templates(),
-            next_cursor: None,
-            meta: None,
-        })
-    }
-
-    async fn read_resource(
-        &self,
-        request: ReadResourceRequestParams,
-        _context: RequestContext<RoleServer>,
-    ) -> std::result::Result<ReadResourceResult, ErrorData> {
-        let handler = self.resource_handler.load();
-        let uri_string = request.uri.to_string();
-        match handler.read_resource(&uri_string).await {
-            Ok(result) => Ok(ReadResourceResult {
-                contents: vec![ResourceContents::text(
-                    serde_json::to_string_pretty(&result).unwrap_or_default(),
-                    request.uri,
-                )],
-            }),
-            Err(e) => {
-                warn!(
-                    resource_uri = %uri_string,
-                    error = %e,
-                    "Resource read failed"
-                );
-                Err(ErrorData::resource_not_found(
-                    format!("Unknown resource: {}", uri_string),
-                    Some(json!({ "error": e.to_string() })),
-                ))
-            }
-        }
-    }
-}
-
-/// Map a tool name to the mutation categories it causes.
-/// Used to determine which subscribed resource URIs need notifications
-/// after a successful tool call.
-fn mutations_for_tool(tool_name: &str) -> Vec<MutationKind> {
-    match tool_name {
-        // Task mutations
-        "create" | "create_tree" | "delete" | "rename" | "scan" => {
-            vec![MutationKind::TaskChanged]
-        }
-        // Update can change status, which affects claimed/ready/blocked views
-        "update" => vec![MutationKind::TaskChanged],
-        // Claiming changes task status and agent claims
-        "claim" => vec![MutationKind::TaskChanged, MutationKind::AgentChanged],
-        // Dependency mutations affect ready/blocked status
-        "link" | "unlink" | "relink" => {
-            vec![MutationKind::DependencyChanged, MutationKind::TaskChanged]
-        }
-        // File coordination
-        "mark_file" | "unmark_file" => vec![MutationKind::FileMarkChanged],
-        // Agent lifecycle
-        "connect" | "disconnect" | "cleanup_stale" => vec![MutationKind::AgentChanged],
-        // Attachments
-        "attach" | "detach" => vec![MutationKind::AttachmentChanged],
-        // Tracking tools update agent state
-        "thinking" | "log_metrics" => vec![MutationKind::AgentChanged],
-        // Read-only tools cause no mutations
-        "get" | "list_tasks" | "list_agents" | "list_marks" | "mark_updates" | "attachments"
-        | "get_schema" | "search" | "query" | "check_gates" | "task_history" | "get_metrics"
-        | "project_history" | "list_workflows" | "get_prompts" | "give_feedback"
-        | "list_feedback" => vec![],
-        // Skills tools are read-only
-        name if name.starts_with("get_skill") || name.starts_with("list_skills") => vec![],
-        // Unknown tools -- conservatively notify nothing
-        _ => vec![],
     }
 }
 
@@ -480,7 +276,7 @@ fn load_workflows_with_cache(loader: &ConfigLoader) -> WorkflowsConfig {
 }
 
 /// Rebuild config from disk using a fresh ConfigLoader, then rebuild the
-/// ToolHandler and ResourceHandler and swap them into the server atomically.
+/// ToolHandler and swap them into the server atomically.
 ///
 /// Immutable state (db, server_paths, path_mapper, level_filter, media/skills dirs)
 /// is carried over from the original server construction since those are not
@@ -559,27 +355,16 @@ fn reload_config(server: &PensumServer, reload_ctx: &ReloadContext) {
     let new_tool_handler = Arc::new(ToolHandler::new(
         Arc::clone(&reload_ctx.db),
         reload_ctx.media_dir.clone(),
-        reload_ctx.skills_dir.clone(),
         Arc::clone(&reload_ctx.server_paths),
         Arc::clone(&prompts),
-        app_config.clone(),
+        app_config,
         reload_ctx.default_format,
         reload_ctx.default_page_size,
         Arc::clone(&reload_ctx.path_mapper),
     ));
 
-    // Build new ResourceHandler
-    let docs_dir = discover_docs_dir();
-    let mut new_resource_handler = ResourceHandler::new(Arc::clone(&reload_ctx.db), app_config)
-        .with_skills_dir(reload_ctx.skills_dir.clone());
-    if let Some(ref dir) = docs_dir {
-        new_resource_handler = new_resource_handler.with_docs_dir(dir.clone());
-    }
-    let new_resource_handler = Arc::new(new_resource_handler);
-
     // Atomically swap in the new handlers
     server.tool_handler.store(new_tool_handler);
-    server.resource_handler.store(new_resource_handler);
     server.prompts.store(prompts);
 
     info!("Configuration reloaded successfully");
@@ -591,7 +376,6 @@ fn reload_config(server: &PensumServer, reload_ctx: &ReloadContext) {
 struct ReloadContext {
     db: Arc<Database>,
     media_dir: std::path::PathBuf,
-    skills_dir: std::path::PathBuf,
     server_paths: Arc<ServerPaths>,
     path_mapper: Arc<pensum::paths::PathMapper>,
     default_format: OutputFormat,
@@ -691,27 +475,21 @@ async fn run_server(
             .map_err(|e| anyhow::anyhow!("Failed to create path mapper from config: {}", e))?,
     );
 
-    // Create level filter for unified logging (defaults to Debug - logs everything)
-    let level_filter = Arc::new(LogLevelFilter::default());
-
     let server = PensumServer::new(
         Arc::clone(&db),
         config.server.media_dir.clone(),
-        config.server.skills_dir.clone(),
         Arc::clone(&server_paths),
         prompts,
         app_config,
         config.server.default_format,
         config.server.default_page_size,
         Arc::clone(&path_mapper),
-        level_filter,
     );
 
     // Build the reload context with immutable state needed for config hot-reload
     let reload_ctx = ReloadContext {
         db: Arc::clone(&db),
         media_dir: config.server.media_dir.clone(),
-        skills_dir: config.server.skills_dir.clone(),
         server_paths: Arc::clone(&server_paths),
         path_mapper,
         default_format: config.server.default_format,

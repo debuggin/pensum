@@ -4,21 +4,14 @@ pub mod advisories;
 pub mod agents;
 pub mod attachments;
 pub mod claiming;
-pub mod context;
 pub mod deps;
-pub mod feedback;
 pub mod files;
 pub mod gates;
 pub mod prompts_tool;
-pub mod query;
-pub mod schema;
 pub mod search;
-pub mod skills;
 pub mod tasks;
 pub mod tracking;
 pub mod workflows;
-
-pub use context::ToolContext;
 
 use crate::config::{AppConfig, Prompts, ServerPaths, workflows::WorkflowsConfig};
 use crate::db::Database;
@@ -34,7 +27,6 @@ use std::sync::Arc;
 pub struct ToolHandler {
     pub db: Arc<Database>,
     pub media_dir: PathBuf,
-    pub skills_dir: PathBuf,
     pub server_paths: Arc<ServerPaths>,
     pub prompts: Arc<Prompts>,
     /// Consolidated application configuration.
@@ -49,7 +41,6 @@ impl ToolHandler {
     pub fn new(
         db: Arc<Database>,
         media_dir: PathBuf,
-        skills_dir: PathBuf,
         server_paths: Arc<ServerPaths>,
         prompts: Arc<Prompts>,
         config: AppConfig,
@@ -60,7 +51,6 @@ impl ToolHandler {
         Self {
             db,
             media_dir,
-            skills_dir,
             server_paths,
             prompts,
             config,
@@ -147,17 +137,8 @@ impl ToolHandler {
         // Attachment tools
         tools.extend(attachments::get_tools(&self.prompts));
 
-        // Skill tools (no prompts needed, always available)
-        tools.extend(skills::get_tools());
-
-        // Schema introspection tools
-        tools.extend(schema::get_tools());
-
         // Search tools
         tools.extend(search::get_tools(&self.prompts));
-
-        // Query tools (read-only SQL)
-        tools.extend(query::get_tools());
 
         // Gate checking tools
         tools.extend(gates::get_tools(&self.prompts));
@@ -171,22 +152,11 @@ impl ToolHandler {
         // Prompt query tools
         tools.extend(prompts_tool::get_tools());
 
-        // Feedback tools (conditionally enabled)
-        if self.config.feedback.enabled {
-            tools.extend(feedback::get_tools());
-        }
-
         tools
     }
 
     /// Call a tool by name.
-    #[allow(unused_variables)]
-    pub async fn call_tool(
-        &self,
-        name: &str,
-        arguments: Value,
-        ctx: &ToolContext,
-    ) -> Result<ToolResult> {
+    pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<ToolResult> {
         // Helper to wrap JSON results
         let json = |r: Result<Value>| r.map(ToolResult::Json);
 
@@ -358,19 +328,8 @@ impl ToolHandler {
             }
             "detach" => json(attachments::detach(&self.db, &self.media_dir, arguments)),
 
-            // Skill tools
-            name if skills::is_skill_tool(name) => {
-                json(skills::call_tool(&self.skills_dir, name, &arguments))
-            }
-
-            // Schema introspection tools
-            "get_schema" => json(schema::get_schema(&self.db, arguments)),
-
             // Search tools
             "search" => json(search::search(&self.db, self.default_page_size, arguments)),
-
-            // Query tools (read-only SQL)
-            "query" => query::query(&self.db, self.default_format, arguments),
 
             // Gate checking tools
             "check_gates" => {
@@ -406,32 +365,6 @@ impl ToolHandler {
 
             // Workflow discovery tools (no connection required)
             "list_workflows" => json(workflows::list_workflows(&self.config.workflows)),
-
-            // Feedback tools (gated by config)
-            "give_feedback" | "list_feedback" if !self.config.feedback.enabled => {
-                Err(ToolError::unknown_tool(name).into())
-            }
-            "give_feedback" => {
-                let db_dir = self
-                    .server_paths
-                    .db_path
-                    .parent()
-                    .unwrap_or(std::path::Path::new("."));
-                json(feedback::give_feedback(
-                    db_dir,
-                    &self.config.feedback,
-                    Some(&self.db),
-                    arguments,
-                ))
-            }
-            "list_feedback" => {
-                let db_dir = self
-                    .server_paths
-                    .db_path
-                    .parent()
-                    .unwrap_or(std::path::Path::new("."));
-                json(feedback::list_feedback(db_dir))
-            }
 
             _ => Err(ToolError::unknown_tool(name).into()),
         }
