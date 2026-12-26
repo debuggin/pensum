@@ -11,9 +11,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Default port for the web dashboard.
-pub const DEFAULT_UI_PORT: u16 = 31994;
-
 /// Default number of words for generated IDs.
 pub const DEFAULT_ID_WORDS: u8 = 2;
 
@@ -102,78 +99,6 @@ impl IdCase {
             IdCase::CamelCase | IdCase::PascalCase | IdCase::Lowercase | IdCase::Uppercase => None,
         }
     }
-}
-
-/// UI mode for the server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UiMode {
-    /// No UI, MCP server only (default)
-    #[default]
-    None,
-    /// Enable web dashboard UI
-    Web,
-}
-
-/// UI configuration for the web dashboard.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UiConfig {
-    /// UI mode: none (MCP only) or web (enable dashboard).
-    #[serde(default)]
-    pub mode: UiMode,
-
-    /// Port for the web dashboard (default: 31994).
-    #[serde(default = "default_ui_port")]
-    pub port: u16,
-
-    /// Initial retry delay in milliseconds when dashboard fails to start (default: 15000).
-    #[serde(default = "default_retry_initial_ms")]
-    pub retry_initial_ms: u64,
-
-    /// Jitter range in milliseconds for retry delay (default: 5000, meaning ±5s).
-    #[serde(default = "default_retry_jitter_ms")]
-    pub retry_jitter_ms: u64,
-
-    /// Maximum retry interval in milliseconds (default: 240000 = 4 minutes).
-    #[serde(default = "default_retry_max_ms")]
-    pub retry_max_ms: u64,
-
-    /// Exponential backoff multiplier (default: 2.0).
-    #[serde(default = "default_retry_multiplier")]
-    pub retry_multiplier: f64,
-}
-
-impl Default for UiConfig {
-    fn default() -> Self {
-        Self {
-            mode: UiMode::default(),
-            port: default_ui_port(),
-            retry_initial_ms: default_retry_initial_ms(),
-            retry_jitter_ms: default_retry_jitter_ms(),
-            retry_max_ms: default_retry_max_ms(),
-            retry_multiplier: default_retry_multiplier(),
-        }
-    }
-}
-
-fn default_ui_port() -> u16 {
-    DEFAULT_UI_PORT
-}
-
-fn default_retry_initial_ms() -> u64 {
-    15_000 // 15 seconds
-}
-
-fn default_retry_jitter_ms() -> u64 {
-    5_000 // ±5 seconds
-}
-
-fn default_retry_max_ms() -> u64 {
-    240_000 // 4 minutes
-}
-
-fn default_retry_multiplier() -> f64 {
-    2.0
 }
 
 /// Auto-advance configuration for automatically transitioning tasks when dependencies are satisfied.
@@ -645,10 +570,6 @@ pub struct ServerConfig {
     #[serde(default = "default_log_dir")]
     pub log_dir: PathBuf,
 
-    /// UI configuration for the web dashboard.
-    #[serde(default)]
-    pub ui: UiConfig,
-
     /// Default workflow name (e.g., "swarm" to use workflow-swarm.yaml).
     /// If set, this workflow is used as the default for workers that don't specify one.
     /// The named workflow is also cached under both its name and "default".
@@ -671,7 +592,6 @@ impl Default for ServerConfig {
             default_format: OutputFormat::default(),
             skills_dir: default_skills_dir(),
             log_dir: default_log_dir(),
-            ui: UiConfig::default(),
             default_workflow: None,
             default_page_size: default_page_size(),
         }

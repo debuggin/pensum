@@ -5,24 +5,13 @@
 
 use anyhow::Result;
 use arc_swap::ArcSwap;
-use clap::Parser;
-use pensum::cli::diff::DiffArgs;
-use pensum::cli::diff::DiffFormat;
-use pensum::cli::export::ExportArgs;
-use pensum::cli::import::ImportArgs;
-use pensum::cli::{Cli, Command, UiMode as CliUiMode, migrate};
 use pensum::config::{
-    AppConfig, Config, ConfigLoader, PhasesConfig, Prompts, ServerPaths, StatesConfig, UiMode,
+    AppConfig, Config, ConfigLoader, PhasesConfig, Prompts, ServerPaths, StatesConfig,
     watcher::{WatchPaths, WatcherConfig, start_config_watcher},
     workflows::WorkflowsConfig,
 };
-use pensum::dashboard;
 use pensum::db::Database;
-use pensum::db::export::ExportOptions;
-use pensum::db::import::ImportMode;
 use pensum::error::ToolError;
-use pensum::export::diff::{diff_snapshot_vs_database, diff_snapshots};
-use pensum::export::{CURRENT_SCHEMA_VERSION, Snapshot};
 use pensum::format::OutputFormat;
 use pensum::logging::{LogLevelFilter, Logger};
 use pensum::resources::ResourceHandler;
@@ -41,8 +30,6 @@ use rmcp::{
     transport::io::stdio,
 };
 use serde_json::{Value, json};
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::sync::Arc;
 use tracing::{Level, debug, info, warn};
 use tracing_subscriber::FmtSubscriber;
@@ -389,182 +376,24 @@ fn mutations_for_tool(tool_name: &str) -> Vec<MutationKind> {
     }
 }
 
-/// Convert CLI UiMode to config UiMode
-fn cli_ui_mode_to_config(cli_mode: CliUiMode) -> UiMode {
-    match cli_mode {
-        CliUiMode::None => UiMode::None,
-        CliUiMode::Web => UiMode::Web,
-    }
-}
-
 #[tokio::main]
 async fn main() -> Result<()> {
-    let cli = Cli::parse();
+    // Standard output carries the protocol, so the log goes to standard error.
+    tracing::subscriber::set_global_default(
+        FmtSubscriber::builder()
+            .with_max_level(Level::INFO)
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .finish(),
+    )?;
 
-    // Initialize logging based on --log option
-    let level = if cli.verbose {
-        Level::DEBUG
-    } else {
-        Level::INFO
-    };
-    match cli.log.as_str() {
-        "0" | "off" => {
-            // No logging
-        }
-        "1" | "stdout" => {
-            let subscriber = FmtSubscriber::builder()
-                .with_max_level(level)
-                .with_writer(std::io::stdout)
-                .finish();
-            tracing::subscriber::set_global_default(subscriber)?;
-        }
-        "2" | "stderr" => {
-            let subscriber = FmtSubscriber::builder()
-                .with_max_level(level)
-                .with_writer(std::io::stderr)
-                .finish();
-            tracing::subscriber::set_global_default(subscriber)?;
-        }
-        filename => {
-            // Log to file (append mode)
-            let file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(filename)?;
-            let subscriber = FmtSubscriber::builder()
-                .with_max_level(level)
-                .with_writer(file)
-                .with_ansi(false)
-                .finish();
-            tracing::subscriber::set_global_default(subscriber)?;
-        }
-    }
-
-    // Load configuration using the new ConfigLoader with tier merging
-    // If explicit config path given, set it as env var for ConfigLoader to pick up
-    // SAFETY: This is safe at program startup before any other threads are spawned
-    if let Some(config_path) = &cli.config {
-        // Use unsafe block for set_var which is required in Rust 2024 edition
-        unsafe {
-            std::env::set_var("PENSUM_CONFIG_PATH", config_path);
-        }
-    }
-    let mut loader = ConfigLoader::load()?;
-
-    // Track if using deprecated paths
-    if loader.is_using_deprecated() {
-        eprintln!(
-            "Warning: Using deprecated config directory '.pensum/'. \
-             Run 'pensum migrate' to move to 'pensum/'."
-        );
-    }
-
+    let loader = ConfigLoader::load()?;
     let config_path_used = loader
         .config_path()
         .map(|p| p.to_string_lossy().to_string());
-
-    // Get mutable reference to apply CLI overrides
-    let config = loader.config_mut();
-
-    // Override paths from CLI arguments
-    if let Some(db_path) = &cli.database {
-        config.server.db_path = db_path.into();
-    }
-    if let Some(media_dir) = &cli.media_dir {
-        config.server.media_dir = media_dir.into();
-    }
-    if let Some(log_dir) = &cli.log_dir {
-        config.server.log_dir = log_dir.into();
-    }
-
-    // Override UI settings from CLI arguments
-    if let Some(ui_mode) = cli.ui {
-        config.server.ui.mode = cli_ui_mode_to_config(ui_mode);
-    }
-    if let Some(ui_port) = cli.ui_port {
-        config.server.ui.port = ui_port;
-    }
-
-    // Handle subcommands
-    match cli.command {
-        Some(Command::Export(args)) => {
-            run_export(config, args)?;
-        }
-        Some(Command::Import(args)) => {
-            run_import(config, args)?;
-        }
-        Some(Command::Diff(args)) => {
-            run_diff(config, args)?;
-        }
-        Some(Command::Migrate(args)) => {
-            // Run migration command
-            migrate::run_migrate(&args)?;
-        }
-        Some(Command::Agent(agent_args)) => {
-            // Run agent CLI command - it loads its own config internally
-            // The agent module handles its own exit codes internally
-            use pensum::cli::agent;
-            agent::run_agent_command_and_exit(agent_args);
-        }
-        Some(Command::Serve) => {
-            // Explicit 'serve' subcommand - start MCP server
-            let prompts = loader.load_prompts();
-            let workflows = load_workflows_with_cache(&loader);
-            let config = loader.into_config();
-            run_server(config, prompts, workflows, config_path_used).await?;
-        }
-        None => {
-            // No subcommand given - check for --stdio flag
-            if cli.stdio {
-                // Start MCP server on stdio
-                let prompts = loader.load_prompts();
-                let workflows = load_workflows_with_cache(&loader);
-                let config = loader.into_config();
-                run_server(config, prompts, workflows, config_path_used).await?;
-            } else {
-                // No subcommand and no --stdio flag: print helpful usage info
-                print_usage_info();
-            }
-        }
-    }
-
-    Ok(())
-}
-
-/// Print usage information when the executable is run without arguments.
-fn print_usage_info() {
-    let version = env!("CARGO_PKG_VERSION");
-    eprintln!(
-        r#"pensum v{version} - Pensum Server
-
-This is an MCP (Model Context Protocol) server for multi-agent task coordination.
-It provides tools for creating, managing, and tracking tasks across multiple agents.
-
-USAGE:
-    pensum --stdio         Start the MCP server on stdio (for MCP clients)
-    pensum serve           Same as --stdio (explicit subcommand)
-    pensum agent <CMD>     CLI commands for background workers
-    pensum export [FILE]   Export database to JSON
-    pensum import <FILE>   Import from JSON export
-    pensum --help          Show full help
-
-EXAMPLES:
-    # Configure in Claude Code or other MCP clients:
-    pensum --stdio
-
-    # CLI access for scripts and background agents:
-    pensum agent connect --tags build,test
-    pensum agent list-tasks --ready
-    pensum agent claim <task-id>
-    pensum agent update <task-id> --status completed
-    pensum agent disconnect
-
-    # Interactive mode for debugging:
-    pensum agent interactive
-
-For more information, visit: 
-"#
-    );
+    let prompts = loader.load_prompts();
+    let workflows = load_workflows_with_cache(&loader);
+    run_server(loader.into_config(), prompts, workflows, config_path_used).await
 }
 
 /// Load workflows config and pre-load named workflow configs into cache.
@@ -799,11 +628,6 @@ async fn run_server(
     info!("Database: {:?}", config.server.db_path);
     info!("Media dir: {:?}", config.server.media_dir);
     info!("Log dir: {:?}", config.server.log_dir);
-    info!("UI mode: {:?}", config.server.ui.mode);
-    if config.server.ui.mode == UiMode::Web {
-        info!("UI port: {}", config.server.ui.port);
-    }
-
     // Open database
     let db = Database::open(&config.server.db_path)?;
 
@@ -896,24 +720,6 @@ async fn run_server(
 
     // Start config file watcher for hot-reload
     start_config_file_watcher(&server, reload_ctx, &config);
-
-    // Start the HTTP dashboard server only when UI mode is explicitly set to Web.
-    // When mode is "none", skip the dashboard entirely (bug fix: dashboard was
-    // previously starting regardless of the ui.mode config setting).
-    let _dashboard_handle = match config.server.ui.mode {
-        UiMode::Web => {
-            info!("Starting web dashboard on port {}", config.server.ui.port);
-            Some(dashboard::start_server_with_retry(
-                Arc::clone(&db),
-                &config.server.ui,
-                Arc::clone(&states_config),
-            ))
-        }
-        UiMode::None => {
-            info!("Web dashboard disabled (ui.mode = \"none\")");
-            None
-        }
-    };
 
     // Run the stdio server
     info!("Server ready, listening on stdio");
@@ -1011,353 +817,4 @@ fn start_config_file_watcher(server: &PensumServer, reload_ctx: ReloadContext, c
             );
         }
     }
-}
-
-/// Run the export command
-fn run_export(config: &Config, args: ExportArgs) -> Result<()> {
-    // Open database
-    let db = Database::open(&config.server.db_path)?;
-
-    // Build export options from CLI args
-    let options = ExportOptions {
-        exclude_deleted: args.exclude_deleted,
-        tables: args.tables_to_export(),
-    };
-
-    // Export tables
-    let export_tables = db.export_tables(&options)?;
-
-    // Build snapshot
-    let mut snapshot = Snapshot::new();
-
-    // Convert ExportTables to Snapshot tables format
-    if let Some(tasks) = export_tables.tasks {
-        snapshot.tables.insert(
-            "tasks".to_string(),
-            tasks
-                .into_iter()
-                .map(|t| serde_json::to_value(t).unwrap())
-                .collect(),
-        );
-    }
-    if let Some(deps) = export_tables.dependencies {
-        snapshot.tables.insert(
-            "dependencies".to_string(),
-            deps.into_iter()
-                .map(|d| serde_json::to_value(d).unwrap())
-                .collect(),
-        );
-    }
-    if let Some(attachments) = export_tables.attachments {
-        snapshot.tables.insert(
-            "attachments".to_string(),
-            attachments
-                .into_iter()
-                .map(|a| serde_json::to_value(a).unwrap())
-                .collect(),
-        );
-    }
-    if let Some(tags) = export_tables.task_tags {
-        snapshot.tables.insert(
-            "task_tags".to_string(),
-            tags.into_iter()
-                .map(|t| serde_json::to_value(t).unwrap())
-                .collect(),
-        );
-    }
-    if let Some(tags) = export_tables.task_needed_tags {
-        snapshot.tables.insert(
-            "task_needed_tags".to_string(),
-            tags.into_iter()
-                .map(|t| serde_json::to_value(t).unwrap())
-                .collect(),
-        );
-    }
-    if let Some(tags) = export_tables.task_wanted_tags {
-        snapshot.tables.insert(
-            "task_wanted_tags".to_string(),
-            tags.into_iter()
-                .map(|t| serde_json::to_value(t).unwrap())
-                .collect(),
-        );
-    }
-    if let Some(sequence) = export_tables.task_sequence {
-        snapshot.tables.insert(
-            "task_sequence".to_string(),
-            sequence
-                .into_iter()
-                .map(|s| serde_json::to_value(s).unwrap())
-                .collect(),
-        );
-    }
-
-    // Serialize to JSON
-    let json_output = snapshot.to_json_pretty()?;
-    let json_bytes = json_output.as_bytes();
-
-    // Determine if we should compress
-    let should_compress = args.should_compress(Some(json_bytes.len() as u64));
-
-    // Write output
-    if let Some(ref path) = args.output {
-        if should_compress {
-            // Write gzipped
-            use flate2::Compression;
-            use flate2::write::GzEncoder;
-
-            let file = std::fs::File::create(path)?;
-            let mut encoder = GzEncoder::new(file, Compression::default());
-            encoder.write_all(json_bytes)?;
-            encoder.finish()?;
-            eprintln!("Exported to {} (gzipped)", path.display());
-        } else {
-            // Write plain JSON
-            std::fs::write(path, &json_output)?;
-            eprintln!("Exported to {}", path.display());
-        }
-    } else {
-        // Write to stdout
-        if should_compress {
-            use flate2::Compression;
-            use flate2::write::GzEncoder;
-
-            let stdout = std::io::stdout();
-            let mut encoder = GzEncoder::new(stdout.lock(), Compression::default());
-            encoder.write_all(json_bytes)?;
-            let _ = encoder.finish()?;
-        } else {
-            print!("{}", json_output);
-        }
-    }
-
-    Ok(())
-}
-
-/// Run the import command
-fn run_import(config: &Config, args: ImportArgs) -> Result<()> {
-    use pensum::db::import::{ImportOptions, remap_snapshot};
-
-    // Load snapshot from file
-    let mut snapshot = Snapshot::from_file(&args.file)?;
-
-    // Check schema compatibility
-    if !snapshot.is_schema_compatible() {
-        eprintln!(
-            "Warning: Snapshot schema version {} differs from current version {}",
-            snapshot.schema_version, CURRENT_SCHEMA_VERSION
-        );
-    }
-
-    // Apply ID remapping if requested
-    let remap_result = if args.remap_ids {
-        let ids_config = config.ids.clone();
-        let (remapped, id_map) = remap_snapshot(&snapshot, &ids_config)?;
-        snapshot = remapped;
-        eprintln!("Remapped {} task IDs to fresh IDs", id_map.len());
-        Some(id_map)
-    } else {
-        None
-    };
-
-    // Open database
-    let db = Database::open(&config.server.db_path)?;
-
-    // Determine import options
-    let mut options = if args.merge {
-        ImportOptions::merge()
-    } else {
-        ImportOptions::replace()
-    };
-    if args.remap_ids {
-        options.remap_ids = true;
-    }
-    if let Some(ref parent) = args.parent {
-        options.parent_id = Some(parent.clone());
-    }
-
-    if args.dry_run {
-        // Dry run - just validate and report
-        let result = db.preview_import(&snapshot, &options);
-        println!("Dry run results:");
-        println!("  Mode: {:?}", result.mode);
-        if args.remap_ids {
-            println!("  ID remapping: enabled");
-        }
-        println!("  Database is empty: {}", result.database_is_empty);
-        println!("  Would succeed: {}", result.would_succeed);
-        if let Some(reason) = &result.failure_reason {
-            println!("  Failure reason: {}", reason);
-        }
-        println!("  Would insert:");
-        for (table, count) in &result.would_insert {
-            println!("    {}: {}", table, count);
-        }
-        if !result.would_skip.is_empty() {
-            println!("  Would skip:");
-            for (table, count) in &result.would_skip {
-                println!("    {}: {}", table, count);
-            }
-        }
-        if !result.would_delete.is_empty() {
-            println!("  Would delete:");
-            for (table, count) in &result.would_delete {
-                println!("    {}: {}", table, count);
-            }
-        }
-        if !result.warnings.is_empty() {
-            println!("  Warnings:");
-            for warning in &result.warnings {
-                println!("    - {}", warning);
-            }
-        }
-        if let Some(ref id_map) = remap_result {
-            println!("  ID remapping ({} tasks):", id_map.len());
-            let mut entries: Vec<_> = id_map.iter().collect();
-            entries.sort_by_key(|(old, _)| (*old).clone());
-            for (old_id, new_id) in &entries {
-                println!("    {} -> {}", old_id, new_id);
-            }
-        }
-        return Ok(());
-    }
-
-    // Check if database has existing data and we're in replace mode without force
-    // When remap_ids is active, the IDs are fresh so merge is the natural mode,
-    // but if they chose replace mode, still check.
-    if options.mode == ImportMode::Replace && !args.force && !args.remap_ids {
-        let preview = db.preview_import(&snapshot, &options);
-        if !preview.database_is_empty {
-            anyhow::bail!(
-                "Database contains existing data. Use --force to replace, or --merge to add."
-            );
-        }
-    }
-
-    // Perform import
-    let mut result = db.import_snapshot(&snapshot, &options)?;
-
-    // Attach the remap table to the result
-    if let Some(id_map) = remap_result {
-        result.id_remap = Some(id_map);
-    }
-
-    println!("Import complete:");
-    println!("  Mode: {:?}", options.mode);
-    if args.remap_ids {
-        println!("  ID remapping: enabled");
-    }
-    println!("  Rows imported:");
-    for (table, count) in &result.rows_imported {
-        println!("    {}: {}", table, count);
-    }
-    if !result.rows_skipped.is_empty() {
-        println!("  Rows skipped:");
-        for (table, count) in &result.rows_skipped {
-            println!("    {}: {}", table, count);
-        }
-    }
-    if !result.rows_deleted.is_empty() {
-        println!("  Rows deleted:");
-        for (table, count) in &result.rows_deleted {
-            println!("    {}: {}", table, count);
-        }
-    }
-    println!("  FTS indexes rebuilt: {}", result.fts_rebuilt);
-    if !result.warnings.is_empty() {
-        println!("  Warnings:");
-        for warning in &result.warnings {
-            println!("    - {}", warning);
-        }
-    }
-    if let Some(ref id_map) = result.id_remap {
-        println!("  ID remapping ({} tasks):", id_map.len());
-        let mut entries: Vec<_> = id_map.iter().collect();
-        entries.sort_by_key(|(old, _)| (*old).clone());
-        for (old_id, new_id) in &entries {
-            println!("    {} -> {}", old_id, new_id);
-        }
-    }
-    if !result.parent_linked_roots.is_empty() {
-        println!(
-            "  Parent linking: {} root(s) attached to '{}'",
-            result.parent_linked_roots.len(),
-            args.parent.as_deref().unwrap_or("?")
-        );
-        for root_id in &result.parent_linked_roots {
-            println!("    -> {}", root_id);
-        }
-    }
-
-    Ok(())
-}
-
-/// Run the diff command
-fn run_diff(config: &Config, args: DiffArgs) -> Result<()> {
-    // Load source snapshot
-    let source = Snapshot::from_file(&args.source)?;
-
-    let diff = if let Some(ref target_path) = args.target {
-        // Two-file diff
-        let target = Snapshot::from_file(target_path)?;
-        let mut d = diff_snapshots(&source, &target);
-        d.source_label = args.source.display().to_string();
-        d.target_label = target_path.display().to_string();
-        d
-    } else {
-        // Diff against database
-        let db = Database::open(&config.server.db_path)?;
-        let mut d = diff_snapshot_vs_database(&source, &db)?;
-        d.source_label = args.source.display().to_string();
-        d.target_label = "database".to_string();
-        d
-    };
-
-    // Filter tables if requested
-    let filtered_tables: std::collections::BTreeMap<_, _> = diff
-        .tables
-        .into_iter()
-        .filter(|(name, _)| args.should_include_table(name))
-        .collect();
-
-    let diff = pensum::export::diff::SnapshotDiff {
-        source_label: diff.source_label,
-        target_label: diff.target_label,
-        tables: filtered_tables,
-    };
-
-    // Output based on format
-    match args.format {
-        DiffFormat::Text => {
-            if args.summary_only {
-                println!("Diff: {} -> {}", diff.source_label, diff.target_label);
-                if diff.is_empty() {
-                    println!("No differences found.");
-                } else {
-                    for (table, added, removed, modified) in diff.summary() {
-                        println!("  {}: +{} -{} ~{}", table, added, removed, modified);
-                    }
-                    println!("Total: {} changes", diff.total_changes());
-                }
-            } else {
-                print!("{}", diff);
-            }
-        }
-        DiffFormat::Json => {
-            let json = serde_json::to_string_pretty(&diff)?;
-            println!("{}", json);
-        }
-        DiffFormat::Summary => {
-            println!("Diff: {} -> {}", diff.source_label, diff.target_label);
-            if diff.is_empty() {
-                println!("No differences found.");
-            } else {
-                for (table, added, removed, modified) in diff.summary() {
-                    println!("  {}: +{} -{} ~{}", table, added, removed, modified);
-                }
-                println!("Total: {} changes", diff.total_changes());
-            }
-        }
-    }
-
-    Ok(())
 }

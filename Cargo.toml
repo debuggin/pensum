@@ -4,9 +4,8 @@ version = "0.5.0"
 edition = "2024"
 description = "MCP server for agent task workflows with phases, prompts, gates, and multi-agent coordination"
 license = "Apache-2.0"
-readme = "README.md"
 keywords = ["mcp", "agent-workflow", "multi-agent", "ai", "task-management"]
-categories = ["development-tools", "command-line-utilities"]
+categories = ["development-tools"]
 
 [dependencies]
 # MCP protocol
@@ -32,14 +31,10 @@ anyhow = "1"
 base64 = "0.22"
 regex-lite = "0.1"
 urlencoding = "2"
-flate2 = "1"
 
 # Logging
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-
-# CLI
-clap = { version = "4", features = ["derive"] }
 
 # Config
 serde_yaml = "0.9"
@@ -48,9 +43,6 @@ dirs = "6"
 # Async traits
 async-trait = "0.1"
 
-# HTTP server for web dashboard
-axum = "0.8"
-tower-http = { version = "0.6", features = ["cors", "trace"] }
 notify-debouncer-mini = "0.7.0"
 notify = "8.2.0"
 arc-swap = "1"

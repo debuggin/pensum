@@ -12,21 +12,16 @@
 //! - `src/tools/tasks.rs:650` - `serde_json::to_value().unwrap()` could panic
 //! - `src/tools/tracking.rs:34,215,338` - various unwraps on date/option handling
 //! - `src/tools/attachments.rs:247,250` - `content.unwrap()` assumes content is Some
-//! - `src/db/migrations.rs:323,556` - `expect()` on migration path validation
 
 pub mod agents;
 pub mod attachments;
-pub mod dashboard;
 pub mod deps;
-pub mod export;
-pub mod import;
 pub mod locks;
 pub mod schema;
 pub mod search;
 pub mod state_transitions;
 pub mod stats;
 pub mod tasks;
-pub mod template;
 
 pub use deps::AddDependencyResult;
 pub use search::{AttachmentMatch, SearchResult};
