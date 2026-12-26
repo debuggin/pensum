@@ -11,8 +11,6 @@ pub enum ErrorCode {
     MissingRequiredField,
     InvalidFieldValue,
     InvalidState,
-    InvalidPath,
-    InvalidPrefix,
 
     // Not found errors
     AgentNotFound,
@@ -23,7 +21,6 @@ pub enum ErrorCode {
     // Conflict errors
     AlreadyClaimed,
     AlreadyExists,
-    LockConflict,
     DependencyCycle,
     TagMismatch,
     NotOwner,
@@ -213,21 +210,6 @@ impl ToolError {
         )
     }
 
-    pub fn lock_conflict(resource: &str, held_by: &str) -> Self {
-        Self::new(
-            ErrorCode::LockConflict,
-            format!(
-                "Lock '{}' is exclusively held by agent '{}'",
-                resource, held_by
-            ),
-        )
-        .with_field("file")
-        .with_details(format!("held_by: {}", held_by))
-        .with_suggestion(
-            "Wait for the lock to be released, or coordinate with the holding agent".to_string(),
-        )
-    }
-
     pub fn already_claimed(task_id: &str, owner: &str) -> Self {
         Self::new(
             ErrorCode::AlreadyClaimed,
@@ -269,7 +251,7 @@ impl ToolError {
         )
         .with_blocked_by(blockers.to_vec())
         .with_suggestion(
-            "Wait for blocking tasks to complete. Meanwhile: (1) call list_tasks(ready=true) to find unblocked work, (2) use scan(task=<id>, direction=\"before\") to inspect the dependency chain, (3) call thinking() regularly to maintain heartbeat while waiting."
+            "Wait for blocking tasks to complete. Meanwhile: (1) call list_tasks(ready=true) to find unblocked work, (2) use scan(task=<id>, direction=\"before\") to inspect the dependency chain."
                 .to_string(),
         )
     }
@@ -300,34 +282,6 @@ impl ToolError {
         ))
         .with_suggestion(
             "Attach the required artifacts, then retry the transition. For warn-level gates, you can use update(..., force=true, reason=\"...\") to proceed.".to_string(),
-        )
-    }
-
-    pub fn invalid_path(path: &str, reason: &str) -> Self {
-        Self::new(
-            ErrorCode::InvalidPath,
-            format!("Invalid path '{}': {}", path, reason),
-        )
-    }
-
-    pub fn prefix_not_lowercase(prefix: &str) -> Self {
-        Self::new(
-            ErrorCode::InvalidPrefix,
-            format!("Path prefix '{}' must be lowercase", prefix),
-        )
-    }
-
-    pub fn unknown_prefix(prefix: &str) -> Self {
-        Self::new(
-            ErrorCode::InvalidPrefix,
-            format!("Unknown path prefix: {}", prefix),
-        )
-    }
-
-    pub fn sandbox_escape(path: &str, root: &str) -> Self {
-        Self::new(
-            ErrorCode::InvalidPath,
-            format!("Path '{}' escapes sandbox root '{}'", path, root),
         )
     }
 

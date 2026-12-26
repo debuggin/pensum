@@ -5,7 +5,6 @@ pub mod agents;
 pub mod attachments;
 pub mod claiming;
 pub mod deps;
-pub mod files;
 pub mod gates;
 pub mod prompts_tool;
 pub mod search;
@@ -33,7 +32,6 @@ pub struct ToolHandler {
     pub config: AppConfig,
     pub default_format: OutputFormat,
     pub default_page_size: i32,
-    pub path_mapper: Arc<crate::paths::PathMapper>,
 }
 
 impl ToolHandler {
@@ -46,7 +44,6 @@ impl ToolHandler {
         config: AppConfig,
         default_format: OutputFormat,
         default_page_size: i32,
-        path_mapper: Arc<crate::paths::PathMapper>,
     ) -> Self {
         Self {
             db,
@@ -56,7 +53,6 @@ impl ToolHandler {
             config,
             default_format,
             default_page_size,
-            path_mapper,
         }
     }
 
@@ -130,9 +126,6 @@ impl ToolHandler {
 
         // Claiming tools (with dynamic state schema)
         tools.extend(claiming::get_tools(&self.prompts, &self.config.states));
-
-        // File coordination tools
-        tools.extend(files::get_tools(&self.prompts));
 
         // Attachment tools
         tools.extend(attachments::get_tools(&self.prompts));
@@ -213,11 +206,6 @@ impl ToolHandler {
                 self.default_format,
                 arguments,
             ),
-            "cleanup_stale" => json(agents::cleanup_stale(
-                &self.db,
-                &self.config.states,
-                arguments,
-            )),
             "add_overlay" => json(agents::add_overlay(&self.db, &self.config, arguments)),
             "remove_overlay" => json(agents::remove_overlay(&self.db, &self.config, arguments)),
 
@@ -265,7 +253,6 @@ impl ToolHandler {
                 ))
             }
             "delete" => json(tasks::delete(&self.db, arguments)),
-            "rename" => json(tasks::rename(&self.db, arguments)),
             "scan" => tasks::scan(&self.db, self.default_format, arguments),
             "status_summary" => json(tasks::status_summary(
                 &self.db,
@@ -274,15 +261,12 @@ impl ToolHandler {
             )),
 
             // Tracking tools
-            "thinking" => json(tracking::thinking(&self.db, &self.config.states, arguments)),
             "task_history" => tracking::task_history(
                 &self.db,
                 &self.config.states,
                 self.default_format,
                 arguments,
             ),
-            "log_metrics" => json(tracking::log_metrics(&self.db, arguments)),
-            "get_metrics" => json(tracking::get_metrics(&self.db, arguments)),
             "project_history" => {
                 tracking::project_history(&self.db, self.default_format, arguments)
             }
@@ -306,14 +290,6 @@ impl ToolHandler {
                     &workflow,
                     arguments,
                 ))
-            }
-
-            // File coordination tools
-            "mark_file" => json(files::mark_file(&self.db, arguments)),
-            "unmark_file" => json(files::unmark_file(&self.db, arguments)),
-            "list_marks" => files::list_marks(&self.db, self.default_format, arguments),
-            "mark_updates" => {
-                json(files::mark_updates_async(std::sync::Arc::clone(&self.db), arguments).await)
             }
 
             // Attachment tools
@@ -410,11 +386,6 @@ pub fn get_i32(args: &Value, key: &str) -> Option<i32> {
 /// Helper to get an i64 from arguments.
 pub fn get_i64(args: &Value, key: &str) -> Option<i64> {
     args.get(key).and_then(|v| v.as_i64())
-}
-
-/// Helper to get an f64 from arguments.
-pub fn get_f64(args: &Value, key: &str) -> Option<f64> {
-    args.get(key).and_then(|v| v.as_f64())
 }
 
 /// Helper to get a bool from arguments.

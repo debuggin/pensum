@@ -1,8 +1,6 @@
 //! Live status and tracking tools.
 
-use super::{
-    get_f64, get_i64, get_string, get_string_array, get_string_or_array, make_tool_with_prompts,
-};
+use super::{get_i64, get_string, get_string_array, make_tool_with_prompts};
 use crate::config::{Prompts, StatesConfig};
 use crate::db::Database;
 use crate::error::ToolError;
@@ -41,27 +39,6 @@ pub fn get_tools(prompts: &Prompts, states_config: &StatesConfig) -> Vec<Tool> {
 
     vec![
         make_tool_with_prompts(
-            "thinking",
-            "Broadcast real-time status updates (what you're doing right now). Also refreshes heartbeat. Call frequently during work to show live progress.",
-            json!({
-                "agent": {
-                    "type": "string",
-                    "description": "Agent ID"
-                },
-                "thought": {
-                    "type": "string",
-                    "description": "What the agent is currently doing"
-                },
-                "tasks": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Specific task IDs to update (default: all claimed tasks)"
-                }
-            }),
-            vec!["agent", "thought"],
-            prompts,
-        ),
-        make_tool_with_prompts(
             "task_history",
             "Get the status transition history for a task, including automatic time tracking data and aggregate statistics.",
             json!({
@@ -76,31 +53,6 @@ pub fn get_tools(prompts: &Prompts, states_config: &StatesConfig) -> Vec<Tool> {
                 }
             }),
             vec!["task"],
-            prompts,
-        ),
-        make_tool_with_prompts(
-            "log_metrics",
-            "Log metrics and cost for a task. Values are aggregated (added to existing).",
-            json!({
-                "agent": {
-                    "type": "string",
-                    "description": "Agent ID"
-                },
-                "task": {
-                    "type": "string",
-                    "description": "Task ID"
-                },
-                "cost_usd": {
-                    "type": "number",
-                    "description": "Cost in USD to add"
-                },
-                "values": {
-                    "type": "array",
-                    "items": { "type": "integer" },
-                    "description": "Array of up to 8 integer metric values [metric_0..metric_7] to aggregate"
-                }
-            }),
-            vec!["agent", "task"],
             prompts,
         ),
         make_tool_with_prompts(
@@ -128,43 +80,7 @@ pub fn get_tools(prompts: &Prompts, states_config: &StatesConfig) -> Vec<Tool> {
             vec![],
             prompts,
         ),
-        make_tool_with_prompts(
-            "get_metrics",
-            "Get metrics and cost for one or more tasks. Returns cost_usd and metrics array, aggregated across all tasks if multiple provided.",
-            json!({
-                "task": {
-                    "oneOf": [
-                        { "type": "string", "description": "Single task ID" },
-                        { "type": "array", "items": { "type": "string" }, "description": "Array of task IDs" }
-                    ],
-                    "description": "Task ID or array of task IDs to get metrics for"
-                }
-            }),
-            vec!["task"],
-            prompts,
-        ),
     ]
-}
-
-pub fn thinking(
-    db: &Database,
-    states_config: &crate::config::StatesConfig,
-    args: Value,
-) -> Result<Value> {
-    let agent_id = get_string(&args, "agent").ok_or_else(|| ToolError::missing_field("agent"))?;
-    let thought =
-        get_string(&args, "thought").ok_or_else(|| ToolError::missing_field("thought"))?;
-    let task_ids = get_string_or_array(&args, "tasks");
-
-    // Also refresh heartbeat since updating thought implies activity
-    let _ = db.heartbeat(&agent_id, states_config);
-
-    let updated = db.set_thought(&agent_id, Some(thought), task_ids)?;
-
-    Ok(json!({
-        "success": true,
-        "updated_count": updated
-    }))
 }
 
 pub fn task_history(
@@ -292,27 +208,6 @@ pub fn task_history(
             "time_per_agent_ms": time_per_agent
         }))),
     }
-}
-
-pub fn log_metrics(db: &Database, args: Value) -> Result<Value> {
-    let task_id = get_string(&args, "task").ok_or_else(|| ToolError::missing_field("task"))?;
-
-    let cost_usd = get_f64(&args, "cost_usd");
-
-    // Parse values array
-    let values: Vec<i64> = args
-        .get("values")
-        .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|v| v.as_i64()).collect())
-        .unwrap_or_default();
-
-    let task = db.log_metrics(&task_id, cost_usd, &values)?;
-
-    Ok(json!({
-        "success": true,
-        "cost_usd": task.cost_usd,
-        "metrics": task.metrics
-    }))
 }
 
 /// Parse a timestamp from either ISO 8601 string or milliseconds.
@@ -481,53 +376,4 @@ pub fn project_history(
             "time_by_agent_ms": stats.time_by_agent_ms
         }))),
     }
-}
-
-pub fn get_metrics(db: &Database, args: Value) -> Result<Value> {
-    use super::get_string_or_array;
-
-    let task_ids =
-        get_string_or_array(&args, "task").ok_or_else(|| ToolError::missing_field("task"))?;
-
-    if task_ids.is_empty() {
-        return Err(ToolError::missing_field("task").into());
-    }
-
-    // Get metrics for all specified tasks
-    let mut total_cost_usd: f64 = 0.0;
-    let mut total_metrics: [i64; 8] = [0; 8];
-    let mut found_count = 0;
-
-    for task_id in &task_ids {
-        if let Some(task) = db.get_task(task_id)? {
-            total_cost_usd += task.cost_usd;
-            for (total, task_metric) in total_metrics.iter_mut().zip(task.metrics.iter()) {
-                *total += task_metric;
-            }
-            found_count += 1;
-        }
-    }
-
-    if found_count == 0 {
-        return Err(anyhow::anyhow!("No tasks found with the provided IDs"));
-    }
-
-    let response = if task_ids.len() == 1 {
-        // Single task - return flat response
-        json!({
-            "task": task_ids[0],
-            "cost_usd": total_cost_usd,
-            "metrics": total_metrics
-        })
-    } else {
-        // Multiple tasks - return aggregated response
-        json!({
-            "tasks": task_ids,
-            "task_count": found_count,
-            "cost_usd": total_cost_usd,
-            "metrics": total_metrics
-        })
-    };
-
-    Ok(response)
 }

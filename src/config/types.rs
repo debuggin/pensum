@@ -499,9 +499,6 @@ pub struct Config {
     pub server: ServerConfig,
 
     #[serde(default)]
-    pub paths: PathsConfig,
-
-    #[serde(default)]
     pub states: StatesConfig,
 
     #[serde(default)]
@@ -614,10 +611,6 @@ fn default_log_dir() -> PathBuf {
     PathBuf::from("pensum/logs")
 }
 
-fn default_paths_root() -> String {
-    ".".to_string()
-}
-
 fn default_claim_limit() -> i32 {
     5
 }
@@ -628,50 +621,6 @@ fn default_stale_timeout() -> i64 {
 
 fn default_page_size() -> i32 {
     50
-}
-
-/// Path handling configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PathsConfig {
-    /// Root directory for sandboxing (default: ".")
-    #[serde(default = "default_paths_root")]
-    pub root: String,
-
-    /// Style for representing file paths.
-    #[serde(default)]
-    pub style: PathStyle,
-
-    /// Auto-map single-letter Windows drives (default: false)
-    #[serde(default)]
-    pub map_windows_drives: bool,
-
-    /// Prefix mappings (prefix -> path)
-    /// Values can be: literal path, $ENV_VAR, or ${config.path}
-    #[serde(default)]
-    pub mappings: HashMap<String, String>,
-}
-
-impl Default for PathsConfig {
-    fn default() -> Self {
-        Self {
-            root: default_paths_root(),
-            style: PathStyle::Relative,
-            map_windows_drives: false,
-            mappings: HashMap::new(),
-        }
-    }
-}
-
-/// Path style for file locks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[derive(Default)]
-pub enum PathStyle {
-    /// Relative paths (e.g., src/main.rs)
-    #[default]
-    Relative,
-    /// Project-prefixed paths (e.g., ${project}/src/main.rs)
-    ProjectPrefixed,
 }
 
 /// Task state configuration.

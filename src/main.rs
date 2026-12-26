@@ -49,7 +49,6 @@ impl PensumServer {
         app_config: AppConfig,
         default_format: OutputFormat,
         default_page_size: i32,
-        path_mapper: Arc<pensum::paths::PathMapper>,
     ) -> Self {
         let tool_handler = Arc::new(ToolHandler::new(
             db,
@@ -59,7 +58,6 @@ impl PensumServer {
             app_config,
             default_format,
             default_page_size,
-            path_mapper,
         ));
         Self {
             tool_handler: Arc::new(ArcSwap::from(tool_handler)),
@@ -278,7 +276,7 @@ fn load_workflows_with_cache(loader: &ConfigLoader) -> WorkflowsConfig {
 /// Rebuild config from disk using a fresh ConfigLoader, then rebuild the
 /// ToolHandler and swap them into the server atomically.
 ///
-/// Immutable state (db, server_paths, path_mapper, level_filter, media/skills dirs)
+/// Immutable state (db, server_paths, media dir)
 /// is carried over from the original server construction since those are not
 /// expected to change via config file edits.
 fn reload_config(server: &PensumServer, reload_ctx: &ReloadContext) {
@@ -360,7 +358,6 @@ fn reload_config(server: &PensumServer, reload_ctx: &ReloadContext) {
         app_config,
         reload_ctx.default_format,
         reload_ctx.default_page_size,
-        Arc::clone(&reload_ctx.path_mapper),
     ));
 
     // Atomically swap in the new handlers
@@ -377,7 +374,6 @@ struct ReloadContext {
     db: Arc<Database>,
     media_dir: std::path::PathBuf,
     server_paths: Arc<ServerPaths>,
-    path_mapper: Arc<pensum::paths::PathMapper>,
     default_format: OutputFormat,
     default_page_size: i32,
 }
@@ -415,26 +411,6 @@ async fn run_server(
     // Open database
     let db = Database::open(&config.server.db_path)?;
 
-    // Cleanup stale workers from previous sessions that may have crashed
-    let disconnect_status = states_config.disconnect_state.clone();
-    match db.cleanup_stale_workers(300, &disconnect_status) {
-        Ok(summary) if summary.workers_evicted > 0 => {
-            info!(
-                "Startup cleanup: evicted {} stale worker(s): {} (released {} task(s), {} file(s))",
-                summary.workers_evicted,
-                summary.evicted_worker_ids.join(", "),
-                summary.tasks_released,
-                summary.files_released
-            );
-        }
-        Ok(_) => {
-            debug!("Startup cleanup: no stale workers found");
-        }
-        Err(e) => {
-            warn!("Startup cleanup failed: {}", e);
-        }
-    }
-
     let db = Arc::new(db);
 
     info!("Database initialized successfully");
@@ -469,12 +445,6 @@ async fn run_server(
         feedback_config,
     );
 
-    // Create path mapper from config
-    let path_mapper = Arc::new(
-        pensum::paths::PathMapper::from_config(&config.paths, Some(&config))
-            .map_err(|e| anyhow::anyhow!("Failed to create path mapper from config: {}", e))?,
-    );
-
     let server = PensumServer::new(
         Arc::clone(&db),
         config.server.media_dir.clone(),
@@ -483,7 +453,6 @@ async fn run_server(
         app_config,
         config.server.default_format,
         config.server.default_page_size,
-        Arc::clone(&path_mapper),
     );
 
     // Build the reload context with immutable state needed for config hot-reload
@@ -491,7 +460,6 @@ async fn run_server(
         db: Arc::clone(&db),
         media_dir: config.server.media_dir.clone(),
         server_paths: Arc::clone(&server_paths),
-        path_mapper,
         default_format: config.server.default_format,
         default_page_size: config.server.default_page_size,
     };

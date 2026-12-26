@@ -339,26 +339,6 @@ pub fn get_tools(prompts: &Prompts, states_config: &StatesConfig) -> Vec<Tool> {
             prompts,
         ),
         make_tool_with_prompts(
-            "rename",
-            "Change a task's ID. Updates all references (dependencies, attachments, file marks, tags, etc.) atomically.",
-            json!({
-                "worker_id": {
-                    "type": "string",
-                    "description": "Worker ID (for audit)"
-                },
-                "task": {
-                    "type": "string",
-                    "description": "Current task ID"
-                },
-                "new_id": {
-                    "type": "string",
-                    "description": "New task ID"
-                }
-            }),
-            vec!["worker_id", "task", "new_id"],
-            prompts,
-        ),
-        make_tool_with_prompts(
             "scan",
             "Scan the graph of tasks from a starting task in multiple directions. Returns related tasks organized by direction: before (predecessors via blocks/follows), after (successors), above (ancestors via contains), below (descendants). Each direction has depth control: 0=none, N=levels, -1=all.",
             json!({
@@ -1727,21 +1707,6 @@ pub fn delete(db: &Database, args: Value) -> Result<Value> {
     Ok(json!({
         "success": true,
         "soft_deleted": !obliterate
-    }))
-}
-
-pub fn rename(db: &Database, args: Value) -> Result<Value> {
-    let _worker_id =
-        get_string(&args, "worker_id").ok_or_else(|| ToolError::missing_field("worker_id"))?;
-    let task_id = get_string(&args, "task").ok_or_else(|| ToolError::missing_field("task"))?;
-    let new_id = get_string(&args, "new_id").ok_or_else(|| ToolError::missing_field("new_id"))?;
-
-    db.rename_task(&task_id, &new_id)?;
-
-    Ok(json!({
-        "success": true,
-        "old_id": task_id,
-        "new_id": new_id
     }))
 }
 

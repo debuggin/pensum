@@ -73,7 +73,7 @@ pub fn get_tools(prompts: &Prompts) -> Vec<Tool> {
         ),
         make_tool_with_prompts(
             "disconnect",
-            "Disconnect a worker, releasing all claims and locks.",
+            "Disconnect a worker, releasing all its claims.",
             json!({
                 "worker_id": {
                     "type": "string",
@@ -90,16 +90,12 @@ pub fn get_tools(prompts: &Prompts) -> Vec<Tool> {
         ),
         make_tool_with_prompts(
             "list_agents",
-            "List all connected workers with their current status, claim counts, and what they're working on. Automatically evicts stale workers (no heartbeat within timeout).",
+            "List all connected workers with their current status, claim counts, and what they're working on.",
             json!({
                 "tags": {
                     "type": "array",
                     "items": { "type": "string" },
                     "description": "Filter workers that have ALL of these capability/affinity tags"
-                },
-                "file": {
-                    "type": "string",
-                    "description": "Filter workers that have claimed this file"
                 },
                 "task": {
                     "type": "string",
@@ -108,31 +104,6 @@ pub fn get_tools(prompts: &Prompts) -> Vec<Tool> {
                 "depth": {
                     "type": "integer",
                     "description": "Task relationship depth (-3 to 3). Negative: ancestors, positive: descendants. Used with 'task' filter."
-                },
-                "stale_timeout": {
-                    "type": "integer",
-                    "description": "Seconds without heartbeat before a worker is considered stale and evicted. Set to 0 to disable auto-cleanup. Default: 300 (5 minutes)."
-                }
-            }),
-            vec![],
-            prompts,
-        ),
-        make_tool_with_prompts(
-            "cleanup_stale",
-            "Evict stale workers that haven't sent a heartbeat within the timeout period. Releases their task claims and file locks. If worker_id is provided, force-expire that specific worker regardless of staleness.",
-            json!({
-                "worker_id": {
-                    "type": "string",
-                    "description": "If provided, force-expire this specific worker regardless of staleness. When omitted, expire all stale workers based on timeout."
-                },
-                "timeout": {
-                    "type": "integer",
-                    "description": "Seconds without heartbeat before a worker is considered stale. Default: 300 (5 minutes). Ignored when worker_id is provided."
-                },
-                "final_status": {
-                    "type": "string",
-                    "enum": ["pending", "completed", "cancelled", "failed"],
-                    "description": "Status to set released tasks to (default: config disconnect_status, typically 'pending'). Must be an untimed status."
                 }
             }),
             vec![],
@@ -246,16 +217,12 @@ pub fn connect(opts: ConnectOptions<'_>, args: Value) -> Result<Value> {
         }
     }
 
-    // Run stale worker cleanup before registering (catches orphaned workers from crashed sessions)
-    let disconnect_status = states_config.disconnect_state.clone();
-    let _ = db.cleanup_stale_workers(300, &disconnect_status);
-
     // If force-reconnecting, expire the old worker first to release its claimed tasks
     if force
         && let Some(ref wid) = worker_id
         && db.get_worker(wid)?.is_some()
     {
-        let _ = db.expire_worker(wid, &disconnect_status);
+        let _ = db.unregister_worker(wid, &states_config.disconnect_state);
     }
 
     let overlays = get_string_array(&args, "overlays").unwrap_or_default();
@@ -369,16 +336,12 @@ pub fn disconnect(db: &Database, states_config: &StatesConfig, args: Value) -> R
         .into());
     }
 
-    // Release worker locks before unregistering (close claim_sequence records)
-    let _ = db.release_worker_locks(&worker_id);
-
     // Unregister and get summary
     let summary = db.unregister_worker(&worker_id, &final_status)?;
 
     Ok(json!({
         "success": true,
         "tasks_released": summary.tasks_released,
-        "files_released": summary.files_released,
         "final_status": summary.final_status
     }))
 }
@@ -391,54 +354,20 @@ pub fn list_agents(
 ) -> Result<ToolResult> {
     // Extract filter parameters
     let tags = get_string_array(&args, "tags");
-    let file = get_string(&args, "file");
     let task = get_string(&args, "task");
     let depth = get_i32(&args, "depth").unwrap_or(0).clamp(-3, 3);
 
-    // Auto-cleanup stale workers (default 5 minutes, 0 to disable)
-    let stale_timeout = get_i32(&args, "stale_timeout").unwrap_or(300);
-    let cleanup_summary = if stale_timeout > 0 {
-        let final_status = states_config.disconnect_state.clone();
-        db.cleanup_stale_workers(stale_timeout as i64, &final_status)
-            .ok()
-    } else {
-        None
-    };
-
     // Get workers with filters
-    let workers = db.list_workers_filtered(
-        tags.as_ref(),
-        file.as_deref(),
-        task.as_deref(),
-        depth,
-        states_config,
-    )?;
-
-    // Get current time for heartbeat age calculation
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
+    let workers = db.list_workers_filtered(tags.as_ref(), task.as_deref(), depth, states_config)?;
 
     match format {
         OutputFormat::Markdown => {
             let mut output = String::new();
-            if let Some(ref summary) = cleanup_summary
-                && summary.workers_evicted > 0
-            {
-                output.push_str(&format!(
-                    "**Evicted {} stale worker(s)**: {} (released {} task(s), {} file(s))\n\n",
-                    summary.workers_evicted,
-                    summary.evicted_worker_ids.join(", "),
-                    summary.tasks_released,
-                    summary.files_released
-                ));
-            }
             output.push_str(&format_workers_markdown(&workers));
             Ok(ToolResult::Raw(output))
         }
         OutputFormat::Json => {
-            let mut result = json!({
+            let result = json!({
                 "workers": workers.iter().map(|w| json!({
                     "id": w.id,
                     "tags": w.tags,
@@ -447,69 +376,13 @@ pub fn list_agents(
                     "current_thought": w.current_thought,
                     "registered_at": crate::types::ms_to_iso(w.registered_at),
                     "last_heartbeat": crate::types::ms_to_iso(w.last_heartbeat),
-                    "heartbeat_age_ms": now - w.last_heartbeat,
                     "workflow": w.workflow
                 })).collect::<Vec<_>>()
             });
 
-            if let Some(summary) = cleanup_summary
-                && summary.workers_evicted > 0
-            {
-                result["cleanup"] = json!({
-                    "workers_evicted": summary.workers_evicted,
-                    "evicted_worker_ids": summary.evicted_worker_ids,
-                    "tasks_released": summary.tasks_released,
-                    "files_released": summary.files_released
-                });
-            }
-
             Ok(ToolResult::Json(result))
         }
     }
-}
-
-pub fn cleanup_stale(db: &Database, states_config: &StatesConfig, args: Value) -> Result<Value> {
-    // Get final_status from args or fall back to config
-    let final_status =
-        get_string(&args, "final_status").unwrap_or_else(|| states_config.disconnect_state.clone());
-
-    // Validate final_status is untimed
-    if states_config.is_timed_state(&final_status) {
-        return Err(ToolError::invalid_value(
-            "final_status",
-            &format!(
-                "must be an untimed status, got '{}'. Valid statuses: {:?}",
-                final_status,
-                states_config.untimed_state_names()
-            ),
-        )
-        .into());
-    }
-
-    // If worker_id is provided, force-expire that specific worker regardless of staleness
-    if let Some(worker_id) = get_string(&args, "worker_id") {
-        let summary = db.expire_worker(&worker_id, &final_status)?;
-
-        return Ok(json!({
-            "workers_evicted": 1,
-            "evicted_worker_ids": [worker_id],
-            "tasks_released": summary.tasks_released,
-            "files_released": summary.files_released,
-            "final_status": summary.final_status
-        }));
-    }
-
-    // Default: expire all stale workers based on timeout (default 5 minutes)
-    let timeout = get_i32(&args, "timeout").unwrap_or(300) as i64;
-    let summary = db.cleanup_stale_workers(timeout, &final_status)?;
-
-    Ok(json!({
-        "workers_evicted": summary.workers_evicted,
-        "evicted_worker_ids": summary.evicted_worker_ids,
-        "tasks_released": summary.tasks_released,
-        "files_released": summary.files_released,
-        "final_status": summary.final_status
-    }))
 }
 
 pub fn add_overlay(db: &Database, config: &AppConfig, args: Value) -> Result<Value> {

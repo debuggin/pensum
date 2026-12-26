@@ -13,6 +13,7 @@ use crate::types::{
 use anyhow::{Result, anyhow};
 use petname::{Generator, Petnames};
 use rusqlite::{Connection, Row, params};
+use std::collections::HashMap;
 
 /// Result type for `update_task_unified`:
 /// (updated_task, unblocked_task_ids, auto_advanced_task_ids, auto_completed_parents)
@@ -456,126 +457,6 @@ impl Database {
         })
     }
 
-    /// Rename a task's ID, updating all references atomically.
-    ///
-    /// Disables foreign key enforcement, updates every table that references
-    /// `tasks.id` inside a transaction, then re-enables and verifies FK
-    /// integrity.
-    pub fn rename_task(&self, old_id: &str, new_id: &str) -> Result<()> {
-        // Validate new_id
-        if new_id.is_empty() {
-            return Err(anyhow!("new_id must not be empty"));
-        }
-        if new_id.len() > 64 {
-            return Err(anyhow!("new_id must not exceed 64 characters"));
-        }
-
-        self.with_conn_mut(|conn| {
-            // Pre-check: old_id must exist
-            let exists: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ?1)",
-                params![old_id],
-                |row| row.get(0),
-            )?;
-            if !exists {
-                return Err(anyhow!("Task '{}' not found", old_id));
-            }
-
-            // Pre-check: new_id must not already exist
-            let conflict: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ?1)",
-                params![new_id],
-                |row| row.get(0),
-            )?;
-            if conflict {
-                return Err(anyhow!("Task '{}' already exists", new_id));
-            }
-
-            // Disable FK enforcement for the duration of the update
-            conn.execute_batch("PRAGMA foreign_keys = OFF")?;
-
-            let result = (|| -> Result<()> {
-                let tx = conn.transaction()?;
-
-                // Primary table — triggers tasks_fts_update
-                tx.execute(
-                    "UPDATE tasks SET id = ?1 WHERE id = ?2",
-                    params![new_id, old_id],
-                )?;
-
-                // Attachments — triggers attachments_fts_update per row
-                tx.execute(
-                    "UPDATE attachments SET task_id = ?1 WHERE task_id = ?2",
-                    params![new_id, old_id],
-                )?;
-
-                // Dependencies (both columns)
-                tx.execute(
-                    "UPDATE dependencies SET from_task_id = ?1 WHERE from_task_id = ?2",
-                    params![new_id, old_id],
-                )?;
-                tx.execute(
-                    "UPDATE dependencies SET to_task_id = ?1 WHERE to_task_id = ?2",
-                    params![new_id, old_id],
-                )?;
-
-                // File locks
-                tx.execute(
-                    "UPDATE file_locks SET task_id = ?1 WHERE task_id = ?2",
-                    params![new_id, old_id],
-                )?;
-
-                // Tag junction tables
-                tx.execute(
-                    "UPDATE task_tags SET task_id = ?1 WHERE task_id = ?2",
-                    params![new_id, old_id],
-                )?;
-                tx.execute(
-                    "UPDATE task_needed_tags SET task_id = ?1 WHERE task_id = ?2",
-                    params![new_id, old_id],
-                )?;
-                tx.execute(
-                    "UPDATE task_wanted_tags SET task_id = ?1 WHERE task_id = ?2",
-                    params![new_id, old_id],
-                )?;
-
-                // Sequence table
-                tx.execute(
-                    "UPDATE task_sequence SET task_id = ?1 WHERE task_id = ?2",
-                    params![new_id, old_id],
-                )?;
-
-                tx.commit()?;
-                Ok(())
-            })();
-
-            // Re-enable FK enforcement regardless of success
-            conn.execute_batch("PRAGMA foreign_keys = ON")?;
-
-            // Propagate any error from the transaction
-            result?;
-
-            // Verify FK integrity
-            let mut stmt = conn.prepare("PRAGMA foreign_key_check")?;
-            let violations: Vec<String> = stmt
-                .query_map([], |row| {
-                    let table: String = row.get(0)?;
-                    Ok(table)
-                })?
-                .filter_map(|r| r.ok())
-                .collect();
-
-            if !violations.is_empty() {
-                return Err(anyhow!(
-                    "Foreign key violations after rename in tables: {:?}",
-                    violations
-                ));
-            }
-
-            Ok(())
-        })
-    }
-
     /// Get a task with all its children (tree).
     pub fn get_task_tree(&self, task_id: &str) -> Result<Option<TaskTree>> {
         let task = self.get_task(task_id)?;
@@ -740,7 +621,7 @@ skipping directly to a terminal state is not permitted.",
     /// Update a task with unified claim/release logic.
     /// - Transition to timed state = CLAIM (set owner, validate tags, check limit)
     /// - Transition from timed to non-timed = RELEASE (clear owner)
-    /// - Transition to terminal = COMPLETE (check children, release file locks)
+    /// - Transition to terminal = COMPLETE
     /// - With assignee = ASSIGN (set owner to assignee, transition to 'assigned' state)
     /// - Only the owner can update a claimed task (unless force=true)
     ///
@@ -947,12 +828,6 @@ skipping directly to a terminal state is not permitted.",
                 // Set ownership
                 new_owner = Some(agent_id.to_string());
                 new_claimed_at = Some(now);
-
-                // Refresh agent heartbeat
-                tx.execute(
-                    "UPDATE workers SET last_heartbeat = ?1 WHERE id = ?2",
-                    params![now, agent_id],
-                )?;
             }
 
             // RELEASE: Transitioning to non-timed state (but not terminal)
@@ -979,11 +854,6 @@ skipping directly to a terminal state is not permitted.",
                 new_owner = None;
                 new_claimed_at = None;
 
-                // Release file locks associated with this task (for auto-cleanup)
-                tx.execute(
-                    "DELETE FROM file_locks WHERE task_id = ?1",
-                    params![task_id],
-                )?;
             }
 
             // Handle timestamps
@@ -1162,8 +1032,7 @@ skipping directly to a terminal state is not permitted.",
             if obliterate {
                 // Hard delete - permanently remove from database
                 if cascade {
-                    // Collect all descendant IDs via recursive CTE, then clean up
-                    // file_locks (FK without ON DELETE CASCADE) and delete tasks
+                    // Collect all descendant IDs via recursive CTE, then delete them
                     let mut stmt = tx.prepare(
                         "WITH RECURSIVE descendants AS (
                             SELECT ?1 AS id
@@ -1184,15 +1053,11 @@ skipping directly to a terminal state is not permitted.",
                             .map(|(i, _)| format!("?{}", i + 1))
                             .collect::<Vec<_>>()
                             .join(",");
-                        let sql_locks = format!(
-                            "DELETE FROM file_locks WHERE task_id IN ({})", placeholders
-                        );
                         let sql_tasks = format!(
                             "DELETE FROM tasks WHERE id IN ({})", placeholders
                         );
                         let params: Vec<&dyn rusqlite::types::ToSql> =
                             ids.iter().map(|id| id as &dyn rusqlite::types::ToSql).collect();
-                        tx.execute(&sql_locks, params.as_slice())?;
                         tx.execute(&sql_tasks, params.as_slice())?;
                     }
                 } else {
@@ -1207,8 +1072,6 @@ skipping directly to a terminal state is not permitted.",
                         return Err(anyhow!("Task has children; use cascade=true to delete"));
                     }
 
-                    // Clean up file_locks first (FK without ON DELETE CASCADE)
-                    tx.execute("DELETE FROM file_locks WHERE task_id = ?1", params![task_id])?;
                     tx.execute("DELETE FROM tasks WHERE id = ?1", params![task_id])?;
                 }
             } else {
@@ -1324,119 +1187,6 @@ skipping directly to a terminal state is not permitted.",
         })
     }
 
-    /// Set the current thought for tasks owned by an agent.
-    pub fn set_thought(
-        &self,
-        agent_id: &str,
-        thought: Option<String>,
-        task_ids: Option<Vec<String>>,
-    ) -> Result<i32> {
-        let now = now_ms();
-
-        self.with_conn(|conn| {
-            let updated = if let Some(ids) = task_ids {
-                let placeholders: Vec<String> = ids.iter().map(|_| "?".to_string()).collect();
-                let sql = format!(
-                    "UPDATE tasks SET current_thought = ?, updated_at = ?
-                     WHERE worker_id = ? AND id IN ({})",
-                    placeholders.join(", ")
-                );
-
-                let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-                params_vec.push(Box::new(thought.clone()));
-                params_vec.push(Box::new(now));
-                params_vec.push(Box::new(agent_id.to_string()));
-                for id in &ids {
-                    params_vec.push(Box::new(id.clone()));
-                }
-
-                let params_refs: Vec<&dyn rusqlite::ToSql> =
-                    params_vec.iter().map(|b| b.as_ref()).collect();
-                conn.execute(&sql, params_refs.as_slice())?
-            } else {
-                conn.execute(
-                    "UPDATE tasks SET current_thought = ?, updated_at = ? WHERE worker_id = ?",
-                    params![thought, now, agent_id],
-                )?
-            };
-
-            Ok(updated as i32)
-        })
-    }
-
-    /// Log time for a task.
-    pub fn log_time(&self, task_id: &str, duration_ms: i64) -> Result<i64> {
-        let now = now_ms();
-
-        self.with_conn(|conn| {
-            conn.execute(
-                "UPDATE tasks SET time_actual_ms = COALESCE(time_actual_ms, 0) + ?1, updated_at = ?2
-                 WHERE id = ?3",
-                params![duration_ms, now, task_id],
-            )?;
-
-            let total: i64 = conn.query_row(
-                "SELECT COALESCE(time_actual_ms, 0) FROM tasks WHERE id = ?1",
-                params![task_id],
-                |row| row.get(0),
-            )?;
-
-            Ok(total)
-        })
-    }
-
-    /// Log metrics and cost for a task.
-    /// Values in the metrics array are aggregated (added) to existing values.
-    pub fn log_metrics(
-        &self,
-        task_id: &str,
-        cost_usd: Option<f64>,
-        values: &[i64],
-    ) -> Result<Task> {
-        let now = now_ms();
-
-        self.with_conn(|conn| {
-            let task =
-                get_task_internal(conn, task_id)?.ok_or_else(|| anyhow!("Task not found"))?;
-
-            // Aggregate metrics (add new values to existing)
-            let mut new_metrics = task.metrics;
-            for (i, &val) in values.iter().take(8).enumerate() {
-                new_metrics[i] += val;
-            }
-
-            let new_cost_usd = task.cost_usd + cost_usd.unwrap_or(0.0);
-
-            conn.execute(
-                "UPDATE tasks SET
-                    metric_0 = ?1, metric_1 = ?2, metric_2 = ?3, metric_3 = ?4,
-                    metric_4 = ?5, metric_5 = ?6, metric_6 = ?7, metric_7 = ?8,
-                    cost_usd = ?9, updated_at = ?10
-                WHERE id = ?11",
-                params![
-                    new_metrics[0],
-                    new_metrics[1],
-                    new_metrics[2],
-                    new_metrics[3],
-                    new_metrics[4],
-                    new_metrics[5],
-                    new_metrics[6],
-                    new_metrics[7],
-                    new_cost_usd,
-                    now,
-                    task_id,
-                ],
-            )?;
-
-            Ok(Task {
-                cost_usd: new_cost_usd,
-                metrics: new_metrics,
-                updated_at: now,
-                ..task
-            })
-        })
-    }
-
     /// Claim a task for an agent.
     /// Uses the first timed state (typically "working") as the claiming state.
     pub fn claim_task(
@@ -1523,12 +1273,6 @@ Tasks must transition through a timed state (e.g. working) for time tracking.",
                 Some(agent_id),
                 None,
                 states_config,
-            )?;
-
-            // Refresh agent heartbeat
-            conn.execute(
-                "UPDATE workers SET last_heartbeat = ?1 WHERE id = ?2",
-                params![now, agent_id],
             )?;
 
             Ok(Task {
@@ -1671,12 +1415,6 @@ Tasks must transition through a timed state (e.g. working) for time tracking.",
                 states_config,
             )?;
 
-            // Refresh agent heartbeat
-            conn.execute(
-                "UPDATE workers SET last_heartbeat = ?1 WHERE id = ?2",
-                params![now, agent_id],
-            )?;
-
             Ok(Task {
                 worker_id: Some(agent_id.to_string()),
                 claimed_at: Some(now),
@@ -1748,28 +1486,7 @@ skipping directly to a terminal state is not permitted.",
         })
     }
 
-    /// Force release stale claims.
-    pub fn force_release_stale(
-        &self,
-        timeout_seconds: i64,
-        states_config: &StatesConfig,
-    ) -> Result<i32> {
-        let now = now_ms();
-        let cutoff = now - (timeout_seconds * 1000);
-        let release_status = &states_config.initial;
-
-        self.with_conn(|conn| {
-            let updated = conn.execute(
-                "UPDATE tasks SET worker_id = NULL, claimed_at = NULL, status = ?1, updated_at = ?2
-                 WHERE claimed_at < ?3 AND worker_id IS NOT NULL",
-                params![release_status, now, cutoff],
-            )?;
-
-            Ok(updated as i32)
-        })
-    }
-
-    /// Complete a task and release file locks held by the agent.
+    /// Complete a task.
     /// Uses "completed" state by default, which should be a terminal state.
     /// Checks that all children (via 'contains' dependencies) are complete.
     pub fn complete_task(
@@ -1857,18 +1574,6 @@ Tasks must transition through a timed state (e.g. working) for time tracking.",
                 params![complete_status, now, now, task_id],
             )?;
 
-            // Release file locks associated with this task (for auto-cleanup)
-            tx.execute(
-                "DELETE FROM file_locks WHERE task_id = ?1",
-                params![task_id],
-            )?;
-
-            // Refresh agent heartbeat
-            tx.execute(
-                "UPDATE workers SET last_heartbeat = ?1 WHERE id = ?2",
-                params![now, agent_id],
-            )?;
-
             tx.commit()?;
 
             Ok(Task {
@@ -1895,20 +1600,6 @@ Tasks must transition through a timed state (e.g. working) for time tracking.",
         })
     }
 
-    /// Get tasks by status.
-    #[allow(dead_code)]
-    pub fn get_tasks_by_status(&self, status: &str) -> Result<Vec<Task>> {
-        self.with_conn(|conn| {
-            let mut stmt =
-                conn.prepare("SELECT * FROM tasks WHERE status = ?1 ORDER BY created_at")?;
-            let tasks = stmt
-                .query_map(params![status], parse_task_row)?
-                .filter_map(|r| r.ok())
-                .collect();
-            Ok(tasks)
-        })
-    }
-
     /// Get claimed tasks. Excludes soft-deleted tasks.
     pub fn get_claimed_tasks(&self, agent_id: Option<&str>) -> Result<Vec<Task>> {
         self.with_conn(|conn| {
@@ -1928,6 +1619,64 @@ Tasks must transition through a timed state (e.g. working) for time tracking.",
             };
 
             Ok(tasks)
+        })
+    }
+
+    /// Get a lightweight status summary: task counts grouped by state.
+    /// When `parent` is provided, counts only descendants of that task.
+    pub fn get_status_summary(
+        &self,
+        parent: Option<&str>,
+        states_config: &StatesConfig,
+    ) -> Result<(HashMap<String, i64>, i64)> {
+        self.with_conn(|conn| {
+            let (sql, param): (&str, Option<String>) = match parent {
+                Some(pid) => (
+                    "WITH RECURSIVE descendants AS (
+                        SELECT id FROM tasks WHERE id = ?1
+                        UNION ALL
+                        SELECT dep.to_task_id FROM dependencies dep
+                        INNER JOIN descendants d ON dep.from_task_id = d.id
+                        WHERE dep.dep_type = 'contains'
+                    )
+                    SELECT status, COUNT(*) as cnt FROM tasks
+                    WHERE id IN (SELECT id FROM descendants) GROUP BY status",
+                    Some(pid.to_string()),
+                ),
+                None => (
+                    "SELECT status, COUNT(*) as cnt FROM tasks GROUP BY status",
+                    None,
+                ),
+            };
+
+            let mut counts: HashMap<String, i64> = HashMap::new();
+
+            // Initialize all defined states to 0
+            for state in states_config.state_names() {
+                counts.insert(state.to_string(), 0);
+            }
+
+            let mut stmt = conn.prepare(sql)?;
+            let rows: Vec<(String, i64)> = if let Some(ref p) = param {
+                stmt.query_map(params![p], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })?
+                .filter_map(|r| r.ok())
+                .collect()
+            } else {
+                stmt.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })?
+                .filter_map(|r| r.ok())
+                .collect()
+            };
+
+            for (status, count) in rows {
+                counts.insert(status, count);
+            }
+
+            let total: i64 = counts.values().sum();
+            Ok((counts, total))
         })
     }
 }
@@ -2037,12 +1786,6 @@ fn propagate_auto_rollup(
     conn.execute(
         "UPDATE tasks SET status = ?1, completed_at = ?2, updated_at = ?2, worker_id = NULL, claimed_at = NULL WHERE id = ?3",
         params![completed_state, now, &parent_id],
-    )?;
-
-    // Release file locks for the parent
-    conn.execute(
-        "DELETE FROM file_locks WHERE task_id = ?1",
-        params![&parent_id],
     )?;
 
     record_state_transition(

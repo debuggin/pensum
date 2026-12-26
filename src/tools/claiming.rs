@@ -4,7 +4,7 @@
 //! a task to the first timed state. For releasing tasks, use `update` with
 //! a non-timed state (ownership clears automatically).
 
-use super::{get_bool, get_string, get_string_or_array, make_tool_with_prompts};
+use super::{get_bool, get_string, make_tool_with_prompts};
 use crate::config::{AppConfig, Prompts, StatesConfig};
 use crate::db::Database;
 use crate::error::ToolError;
@@ -29,13 +29,6 @@ pub fn get_tools(prompts: &Prompts, _states_config: &StatesConfig) -> Vec<Tool> 
             "force": {
                 "type": "boolean",
                 "description": "Force claim even if owned by another agent (default: false)"
-            },
-            "files": {
-                "oneOf": [
-                    { "type": "string" },
-                    { "type": "array", "items": { "type": "string" } }
-                ],
-                "description": "File paths to mark as being worked on (auto-marks with task ID for cleanup on completion)"
             }
         }),
         vec!["worker_id", "task"],
@@ -111,25 +104,6 @@ pub fn claim(
             }
             return Err(e);
         }
-    };
-
-    // Auto-mark files if provided
-    let files_marked: Vec<String> = if let Some(file_paths) = get_string_or_array(&args, "files") {
-        let mut marked = Vec::new();
-        for path in file_paths {
-            let normalized = super::files::normalize_file_path(&path);
-            // Advisory mark with task_id for auto-cleanup on task completion
-            let _warning = db.lock_file(
-                normalized.clone(),
-                &worker_id,
-                None,                  // no reason
-                Some(task_id.clone()), // associate with task
-            )?;
-            marked.push(normalized);
-        }
-        marked
-    } else {
-        Vec::new()
     };
 
     // Pre-fetch worker info for context-sensitive prompts (must outlive ctx)
@@ -236,17 +210,7 @@ pub fn claim(
         }
     }
 
-    // Check for file contention: warn if files marked for this task overlap
-    // with files marked by other currently-active tasks/workers.
-    // This is advisory -- it does not block the claim.
-    let file_contention = db.find_file_contention(&task.id, &worker_id);
-
     if let Value::Object(ref mut map) = response {
-        // Add files_marked if any files were auto-marked
-        if !files_marked.is_empty() {
-            map.insert("files_marked".to_string(), json!(files_marked));
-        }
-
         // Add prompts if any (with source attribution)
         if !transition_prompt_list.is_empty() {
             let prompt_objects: Vec<Value> = transition_prompt_list
@@ -265,23 +229,6 @@ pub fn claim(
         );
         if !advisory_hints.is_empty() {
             map.insert("advisory_hints".to_string(), json!(advisory_hints));
-        }
-
-        // Include file contention warnings if any overlapping marks found
-        if let Ok(ref contentions) = file_contention
-            && !contentions.is_empty()
-        {
-            let contention_entries: Vec<Value> = contentions
-                .iter()
-                .map(|(file_path, other_task_id, other_worker_id)| {
-                    json!({
-                        "file": file_path,
-                        "other_task": other_task_id,
-                        "other_worker": other_worker_id
-                    })
-                })
-                .collect();
-            map.insert("file_contention".to_string(), json!(contention_entries));
         }
     }
 

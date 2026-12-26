@@ -2,7 +2,6 @@
 
 use chrono::SecondsFormat;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::collections::HashMap;
 
 /// Convert epoch milliseconds to ISO 8601 string (e.g., "2025-03-01T14:00:00Z").
 pub fn ms_to_iso(ms: i64) -> String {
@@ -336,41 +335,6 @@ pub struct Dependency {
     pub dep_type: String,
 }
 
-/// An advisory file lock.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FileLock {
-    pub file_path: String,
-    pub worker_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    #[serde(with = "timestamp_serde")]
-    pub locked_at: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub task_id: Option<String>,
-}
-
-/// A claim event for file coordination tracking.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ClaimEvent {
-    pub id: i64,
-    pub file_path: String,
-    pub worker_id: String,
-    pub event: ClaimEventType,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    #[serde(with = "timestamp_serde")]
-    pub timestamp: i64,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        default,
-        with = "timestamp_opt_serde"
-    )]
-    pub end_timestamp: Option<i64>,
-    /// For release events: the ID of the corresponding claim event.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub claim_id: Option<i64>,
-}
-
 /// A unified task sequence event for tracking status and phase changes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskSequenceEvent {
@@ -398,54 +362,6 @@ pub struct TaskSequenceEvent {
     /// Used to normalize time_actual_ms for parallel work.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub concurrency: Option<i32>,
-}
-
-/// Legacy alias for backward compatibility in exports.
-/// A task state transition event for time tracking.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TaskStateEvent {
-    pub id: i64,
-    pub task_id: String,
-    pub worker_id: Option<String>,
-    pub event: String,
-    pub reason: Option<String>,
-    #[serde(with = "timestamp_serde")]
-    pub timestamp: i64,
-    #[serde(default, with = "timestamp_opt_serde")]
-    pub end_timestamp: Option<i64>,
-}
-
-/// Type of claim event.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ClaimEventType {
-    Claimed,
-    Released,
-}
-
-impl ClaimEventType {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            ClaimEventType::Claimed => "claimed",
-            ClaimEventType::Released => "released",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "claimed" => Some(ClaimEventType::Claimed),
-            "released" => Some(ClaimEventType::Released),
-            _ => None,
-        }
-    }
-}
-
-/// Result of polling claim updates.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ClaimUpdates {
-    pub new_claims: Vec<ClaimEvent>,
-    pub dropped_claims: Vec<ClaimEvent>,
-    pub sequence: i64,
 }
 
 /// An attachment on a task.
@@ -481,31 +397,6 @@ pub struct AttachmentMeta {
     pub file_path: Option<String>,
     #[serde(with = "timestamp_serde")]
     pub created_at: i64,
-}
-
-/// Aggregate statistics.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Stats {
-    pub total_tasks: i64,
-    /// Task counts by state (dynamic based on config).
-    pub tasks_by_status: HashMap<String, i64>,
-    #[serde(skip_serializing_if = "is_zero")]
-    pub total_points: i64,
-    #[serde(skip_serializing_if = "is_zero")]
-    pub completed_points: i64,
-    #[serde(skip_serializing_if = "is_zero")]
-    pub total_time_estimate_ms: i64,
-    #[serde(skip_serializing_if = "is_zero")]
-    pub total_time_actual_ms: i64,
-    #[serde(skip_serializing_if = "is_zero")]
-    pub total_cost_usd: f64,
-    /// Aggregated metrics [metric_0..metric_7]
-    #[serde(
-        with = "metrics_serde",
-        skip_serializing_if = "metrics_serde::is_empty",
-        default
-    )]
-    pub total_metrics: [i64; 8],
 }
 
 /// Compact task representation for list views.
@@ -549,68 +440,6 @@ pub struct ScanResult {
 pub struct DisconnectSummary {
     /// Number of tasks that were released.
     pub tasks_released: i32,
-    /// Number of file locks that were released.
-    pub files_released: i32,
     /// The final status applied to released tasks.
     pub final_status: String,
-}
-
-/// Summary of stale worker cleanup operation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CleanupSummary {
-    /// Number of stale workers evicted.
-    pub workers_evicted: i32,
-    /// Total number of tasks released across all evicted workers.
-    pub tasks_released: i32,
-    /// Total number of file locks released across all evicted workers.
-    pub files_released: i32,
-    /// The final status applied to released tasks.
-    pub final_status: String,
-    /// IDs of evicted workers.
-    pub evicted_worker_ids: Vec<String>,
-}
-
-/// A task tag row for export/import.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TaskTagRow {
-    pub task_id: String,
-    pub tag: String,
-}
-
-/// A task needed tag row for export/import.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TaskNeededTagRow {
-    pub task_id: String,
-    pub tag: String,
-}
-
-/// A task wanted tag row for export/import.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TaskWantedTagRow {
-    pub task_id: String,
-    pub tag: String,
-}
-
-/// Exported tables container for database export.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct ExportTables {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tasks: Option<Vec<Task>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dependencies: Option<Vec<Dependency>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub attachments: Option<Vec<Attachment>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub task_tags: Option<Vec<TaskTagRow>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub task_needed_tags: Option<Vec<TaskNeededTagRow>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub task_wanted_tags: Option<Vec<TaskWantedTagRow>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub task_sequence: Option<Vec<TaskSequenceEvent>>,
-}
-
-#[cfg(test)]
-mod tests {
-    // Priority tests removed - Priority is now a type alias for i32
 }

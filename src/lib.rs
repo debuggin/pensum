@@ -7,7 +7,6 @@ pub mod db;
 pub mod error;
 pub mod format;
 pub mod gates;
-pub mod paths;
 pub mod prompts;
 pub mod tools;
 pub mod types;
