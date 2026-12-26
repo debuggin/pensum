@@ -92,7 +92,7 @@ pub fn disconnect(db: &Database, states: &StatesConfig, args: Value) -> Result<V
         )
         .into());
     }
-    let released = db.unregister_worker(&worker_id, &final_status, states)?;
+    let released = db.unregister_worker(&worker_id, &final_status)?;
     Ok(json!({ "released": released, "final_status": final_status }))
 }
 

@@ -8,13 +8,13 @@ pub mod search;
 pub mod tasks;
 
 use anyhow::Result;
+use anyhow::bail;
 use rusqlite::{Connection, Params, Row};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-mod embedded {
-    refinery::embed_migrations!("migrations");
-}
+/// The version of the tables in `schema.sql`. A store of another version is refused.
+pub const SCHEMA_VERSION: i64 = 1;
 
 /// A handle to the store; clones share one connection.
 #[derive(Clone)]
@@ -35,9 +35,24 @@ impl Database {
         Self::with_connection(Connection::open_in_memory()?)
     }
 
-    fn with_connection(mut conn: Connection) -> Result<Self> {
+    fn with_connection(conn: Connection) -> Result<Self> {
         conn.execute_batch("PRAGMA foreign_keys=ON;")?;
-        embedded::migrations::runner().run(&mut conn)?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let empty: bool = conn.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)",
+            [],
+            |row| row.get(0),
+        )?;
+        if empty {
+            conn.execute_batch(&format!(
+                "BEGIN; {} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;",
+                include_str!("schema.sql")
+            ))?;
+        } else if version != SCHEMA_VERSION {
+            bail!(
+                "this store has tables of version {version}; this program works with version {SCHEMA_VERSION}"
+            );
+        }
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })

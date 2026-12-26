@@ -4,7 +4,6 @@ use super::{Database, json_list, now_ms, rows};
 use crate::config::StatesConfig;
 use crate::types::TaskSequenceEvent;
 use anyhow::Result;
-use rusqlite::OptionalExtension;
 use rusqlite::{Connection, Row, params};
 
 /// Closes the entry of the state a task leaves and opens one for the state it goes to.
@@ -14,25 +13,12 @@ pub(super) fn record_state_transition(
     status: &str,
     worker_id: Option<&str>,
     reason: Option<&str>,
-    states: &StatesConfig,
 ) -> Result<()> {
     let now = now_ms();
-    let left: Option<(String, i64)> = conn
-        .query_row(
-            "UPDATE task_sequence SET end_timestamp = ?1 WHERE task_id = ?2 AND end_timestamp IS NULL
-             RETURNING status, timestamp",
-            params![now, task_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    if let Some((status, since)) = left
-        && states.is_timed_state(&status)
-    {
-        conn.execute(
-            "UPDATE tasks SET time_actual_ms = COALESCE(time_actual_ms, 0) + ?1 WHERE id = ?2",
-            params![now - since, task_id],
-        )?;
-    }
+    conn.execute(
+        "UPDATE task_sequence SET end_timestamp = ?1 WHERE task_id = ?2 AND end_timestamp IS NULL",
+        params![now, task_id],
+    )?;
     conn.execute(
         "INSERT INTO task_sequence (task_id, worker_id, status, reason, timestamp) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![task_id, worker_id, status, reason, now],

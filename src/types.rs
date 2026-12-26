@@ -22,10 +22,6 @@ pub type Priority = i32;
 
 pub const PRIORITY_DEFAULT: Priority = 5;
 
-pub fn parse_priority(s: &str) -> Priority {
-    clamp_priority(s.parse().unwrap_or(PRIORITY_DEFAULT))
-}
-
 pub fn clamp_priority(p: Priority) -> Priority {
     p.clamp(0, 10)
 }
@@ -57,12 +53,6 @@ pub struct Task {
     pub claimed_at: Option<i64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub points: Option<i32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub time_estimate_ms: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub time_actual_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "iso_opt")]
     pub started_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "iso_opt")]
@@ -84,8 +74,6 @@ pub struct TaskTreeInput {
     pub title: Option<String>,
     pub description: Option<String>,
     pub priority: Option<Priority>,
-    pub points: Option<i32>,
-    pub time_estimate_ms: Option<i64>,
     #[serde(default)]
     pub tags: Vec<String>,
     /// Tasks this one waits for: from earlier in the same tree, or from the store.

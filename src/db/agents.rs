@@ -45,12 +45,7 @@ pub(super) fn claim_count(
 }
 
 /// Lets go of all tasks a worker holds and puts them in a state.
-fn release_tasks(
-    conn: &Connection,
-    worker_id: &str,
-    status: &str,
-    states: &StatesConfig,
-) -> Result<Vec<String>> {
+fn release_tasks(conn: &Connection, worker_id: &str, status: &str) -> Result<Vec<String>> {
     let released: Vec<String> = rows(
         conn,
         "UPDATE tasks SET worker_id = NULL, claimed_at = NULL, status = ?2, updated_at = ?3
@@ -65,7 +60,6 @@ fn release_tasks(
             status,
             Some(worker_id),
             Some("the worker disconnected"),
-            states,
         )?;
     }
     Ok(released)
@@ -110,11 +104,11 @@ impl Database {
                         worker.id
                     );
                 }
-                release_tasks(&tx, &worker.id, &states.disconnect_state, states)?;
+                release_tasks(&tx, &worker.id, &states.disconnect_state)?;
                 tx.execute("DELETE FROM workers WHERE id = ?1", params![worker.id])?;
             }
             tx.execute(
-                "INSERT INTO workers (id, tags, max_claims, registered_at, last_heartbeat) VALUES (?1, '[]', ?2, ?3, ?3)",
+                "INSERT INTO workers (id, max_claims, registered_at) VALUES (?1, ?2, ?3)",
                 params![worker.id, worker.max_claims, worker.registered_at],
             )?;
             tx.commit()?;
@@ -127,16 +121,11 @@ impl Database {
     }
 
     /// Takes a worker out and lets go of its tasks. Returns their ids.
-    pub fn unregister_worker(
-        &self,
-        worker_id: &str,
-        final_status: &str,
-        states: &StatesConfig,
-    ) -> Result<Vec<String>> {
+    pub fn unregister_worker(&self, worker_id: &str, final_status: &str) -> Result<Vec<String>> {
         self.with_conn_mut(|conn| {
             let tx = conn.transaction()?;
             require_worker(&tx, worker_id)?;
-            let released = release_tasks(&tx, worker_id, final_status, states)?;
+            let released = release_tasks(&tx, worker_id, final_status)?;
             tx.execute("DELETE FROM workers WHERE id = ?1", params![worker_id])?;
             tx.commit()?;
             Ok(released)

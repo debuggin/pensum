@@ -5,7 +5,6 @@ use super::history::record_state_transition;
 use super::{Database, json_list, now_ms, rows};
 use crate::config::{DependenciesConfig, StatesConfig};
 use crate::error::ToolError;
-use crate::types::parse_priority;
 use crate::types::{PRIORITY_DEFAULT, Priority, Task, TaskTreeInput, clamp_priority};
 use anyhow::{Result, anyhow, bail};
 use petname::{Generator, Petnames};
@@ -22,8 +21,6 @@ pub struct NewTask {
     /// Becomes a `contains` link from the parent.
     pub parent: Option<String>,
     pub priority: Option<Priority>,
-    pub points: Option<i32>,
-    pub time_estimate_ms: Option<i64>,
     pub tags: Vec<String>,
 }
 
@@ -36,8 +33,6 @@ pub struct TaskChange {
     pub description: Option<Option<String>>,
     pub status: Option<String>,
     pub priority: Option<Priority>,
-    pub points: Option<Option<i32>>,
-    pub time_estimate_ms: Option<i64>,
     pub tags: Option<Vec<String>>,
     /// Kept in the history with the change of state.
     pub reason: Option<String>,
@@ -71,7 +66,7 @@ pub(super) fn new_id() -> Result<String> {
 /// The ORDER BY expression for a list: the newest first unless something else is asked for.
 pub(super) fn order_clause(sort_by: Option<&str>, sort_order: Option<&str>) -> String {
     let field = match sort_by {
-        Some("priority") => "CAST(t.priority AS INTEGER)",
+        Some("priority") => "t.priority",
         Some("updated_at") => "t.updated_at",
         _ => "t.created_at",
     };
@@ -89,15 +84,12 @@ pub(super) fn parse_task_row(row: &Row) -> rusqlite::Result<Task> {
         title: row.get("title")?,
         description: row.get("description")?,
         status: row.get("status")?,
-        priority: parse_priority(&row.get::<_, String>("priority")?),
+        priority: row.get("priority")?,
         worker_id: row.get("worker_id")?,
         claimed_at: row.get("claimed_at")?,
         tags: serde_json::from_str(&tags).map_err(|e| {
             rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, e.into())
         })?,
-        points: row.get("points")?,
-        time_estimate_ms: row.get("time_estimate_ms")?,
-        time_actual_ms: row.get("time_actual_ms")?,
         started_at: row.get("started_at")?,
         completed_at: row.get("completed_at")?,
         created_at: row.get("created_at")?,
@@ -116,18 +108,6 @@ fn require_task(conn: &Connection, task_id: &str) -> Result<Task> {
     find_task(conn, task_id)?.ok_or_else(|| ToolError::task_not_found(task_id).into())
 }
 
-/// Keeps the table behind the search by tag in step with the task.
-fn sync_task_tags(conn: &Connection, task_id: &str, tags: &[String]) -> Result<()> {
-    conn.execute("DELETE FROM task_tags WHERE task_id = ?1", params![task_id])?;
-    for tag in tags {
-        conn.execute(
-            "INSERT OR IGNORE INTO task_tags (task_id, tag) VALUES (?1, ?2)",
-            params![task_id, tag],
-        )?;
-    }
-    Ok(())
-}
-
 fn insert_task(conn: &Connection, new: NewTask, states: &StatesConfig) -> Result<Task> {
     let now = now_ms();
     let task = Task {
@@ -142,31 +122,25 @@ fn insert_task(conn: &Connection, new: NewTask, states: &StatesConfig) -> Result
         worker_id: None,
         claimed_at: None,
         tags: new.tags,
-        points: new.points,
-        time_estimate_ms: new.time_estimate_ms,
-        time_actual_ms: None,
         started_at: None,
         completed_at: None,
         created_at: now,
         updated_at: now,
     };
     conn.execute(
-        "INSERT INTO tasks (id, title, description, status, priority, tags, points, time_estimate_ms, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+        "INSERT INTO tasks (id, title, description, status, priority, tags, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
         params![
             task.id,
             task.title,
             task.description,
             task.status,
-            task.priority.to_string(),
+            task.priority,
             serde_json::to_string(&task.tags)?,
-            task.points,
-            task.time_estimate_ms,
             now,
         ],
     )?;
-    sync_task_tags(conn, &task.id, &task.tags)?;
-    record_state_transition(conn, &task.id, &task.status, None, None, states)?;
+    record_state_transition(conn, &task.id, &task.status, None, None)?;
     if let Some(parent) = &new.parent {
         link(conn, parent, &task.id, "contains")?;
     }
@@ -464,8 +438,6 @@ fn change_task(
         title: change.title.unwrap_or(task.title),
         description: change.description.unwrap_or(task.description),
         priority: clamp_priority(change.priority.unwrap_or(task.priority)),
-        points: change.points.unwrap_or(task.points),
-        time_estimate_ms: change.time_estimate_ms.or(task.time_estimate_ms),
         tags: change.tags.unwrap_or(task.tags),
         started_at: task
             .started_at
@@ -482,14 +454,13 @@ fn change_task(
     };
     tx.execute(
         "UPDATE tasks SET title = ?1, description = ?2, status = ?3, priority = ?4, tags = ?5, worker_id = ?6,
-             claimed_at = ?7, started_at = ?8, completed_at = ?9, updated_at = ?10,
-             points = ?12, time_estimate_ms = ?13
+             claimed_at = ?7, started_at = ?8, completed_at = ?9, updated_at = ?10
          WHERE id = ?11",
         params![
             task.title,
             task.description,
             status,
-            task.priority.to_string(),
+            task.priority,
             serde_json::to_string(&task.tags)?,
             task.worker_id,
             task.claimed_at,
@@ -497,11 +468,8 @@ fn change_task(
             task.completed_at,
             now,
             task_id,
-            task.points,
-            task.time_estimate_ms,
         ],
     )?;
-    sync_task_tags(tx, task_id, &task.tags)?;
 
     let was_blocking = states.is_blocking_state(&task.status);
     task.status = status;
@@ -514,7 +482,6 @@ fn change_task(
         &task.status,
         task.worker_id.as_deref(),
         change.reason.as_deref(),
-        states,
     )?;
     if states.is_blocking_state(&task.status) {
         return Ok((task, vec![], vec![]));
@@ -603,7 +570,6 @@ fn complete_parents(
                 status,
                 Some(worker_id),
                 Some("all children are done"),
-                states,
             )?;
         }
         let now = now_ms();
@@ -642,8 +608,6 @@ fn insert_tree(
                 description: node.description,
                 parent: None,
                 priority: node.priority,
-                points: node.points,
-                time_estimate_ms: node.time_estimate_ms,
                 tags: node.tags,
             };
             insert_task(tx, new, states)?.id

@@ -260,8 +260,7 @@ mod agent_tests {
             .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
 
-        db.unregister_worker(&agent.id, "pending", &default_states_config())
-            .unwrap();
+        db.unregister_worker(&agent.id, "pending").unwrap();
 
         let found = db.get_worker(&agent.id).unwrap();
         assert!(found.is_none());

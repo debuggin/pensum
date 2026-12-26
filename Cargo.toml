@@ -11,7 +11,6 @@ categories = ["development-tools"]
 anyhow = "1"
 chrono = "0.4"
 petname = "2"
-refinery = { version = "0.9", features = ["rusqlite"] }
 rmcp = { version = "0.14", features = ["server", "transport-io"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

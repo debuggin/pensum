@@ -31,8 +31,6 @@ pub fn get_tools(states: &StatesConfig) -> Vec<Tool> {
                 "description": text("What is to be done"),
                 "parent": text("The task it belongs to"),
                 "priority": priority(),
-                "points": number("Story points / complexity estimate"),
-                "time_estimate_ms": number("Estimated duration in milliseconds"),
                 "tags": texts("Words to find it by")
             }),
             &[],
@@ -50,8 +48,6 @@ pub fn get_tools(states: &StatesConfig) -> Vec<Tool> {
                         "title": text("A short title (default: the first line of the description)"),
                         "description": text("What is to be done"),
                         "priority": priority(),
-                        "points": number("Story points / complexity estimate"),
-                        "time_estimate_ms": number("Estimated duration in milliseconds"),
                         "tags": texts("Words to find it by"),
                         "blocked_by": texts("Tasks it waits for: from earlier in this tree, or existing ones"),
                         "children": { "type": "array", "description": "Tasks of the same form that belong to it" }
@@ -106,8 +102,6 @@ pub fn get_tools(states: &StatesConfig) -> Vec<Tool> {
                 "title": text("The new title"),
                 "description": text("The new description"),
                 "priority": number("How urgent it is, 0 to 10; 10 is the most urgent"),
-                "points": number("New points estimate"),
-                "time_estimate_ms": number("Estimated duration in milliseconds"),
                 "tags": texts("The new tags; they replace the old ones"),
                 "reason": text("Why; kept in the history with a change of state"),
                 "force": flag("Go over the claim of another worker, over unfinished blockers and over gates that allow it (default: false)"),
@@ -198,8 +192,6 @@ pub fn create(db: &Database, states: &StatesConfig, args: Value) -> Result<Value
         description,
         parent: get_string(&args, "parent"),
         priority: get_i32(&args, "priority"),
-        points: get_i32(&args, "points"),
-        time_estimate_ms: args.get("time_estimate_ms").and_then(Value::as_i64),
         tags: get_strings(&args, "tags").unwrap_or_default(),
     };
     Ok(made(&db.create_task(new, states)?))
@@ -380,8 +372,6 @@ pub fn update(db: &Database, config: &Config, args: Value) -> Result<Value> {
             .map(|d| d.as_str().map(String::from)),
         status,
         priority: get_i32(&args, "priority"),
-        points: args.get("points").map(|p| p.as_i64().map(|p| p as i32)),
-        time_estimate_ms: args.get("time_estimate_ms").and_then(Value::as_i64),
         tags: get_strings(&args, "tags"),
         reason: (!reason.is_empty()).then(|| reason.join("; ")),
         force,
