@@ -1,4 +1,2 @@
-# The files that become part of the program, and the scripts, have the same line ends on every machine.
-* text=auto
-*.yaml text eol=lf
-*.sql text eol=lf
+# Every text file has the same line ends on every machine.
+* text=auto eol=lf
