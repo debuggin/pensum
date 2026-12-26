@@ -86,9 +86,9 @@ fn what_is_wrong_is_refused_with_its_line_and_the_reason() {
             "no way leads from 'completed' to 'open'",
         ),
         (
-            "needs: [makes_possible]",
+            "needs: [symptom]",
             "needs: [holds]",
-            "asks a task for 'holds'",
+            "asks a bug for 'holds'",
         ),
         (
             "needs: [{ every: holds, in: [completed, closed] }, { some",

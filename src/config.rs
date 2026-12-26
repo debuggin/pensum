@@ -200,8 +200,8 @@ impl Need {
     }
 }
 
-/// What a gate can ask of every kind: the title, the priority, the item's own memories, and the reason given with the
-/// change into the state it is in.
+/// What a gate can ask of every kind: the title, the priority, the memories that hold for the item, and the reason
+/// given with the change into the state it is in.
 pub const TITLE: &str = "title";
 pub const PRIORITY: &str = "priority";
 pub const MEMORIES: &str = "memories";

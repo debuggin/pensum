@@ -89,8 +89,8 @@ impl Caller {
     }
 
     /// Makes an item with all that the built-in gates ask of its kind.
-    pub fn make_whole(&self, kind: &str, title: &str, place: &str, makes_possible: &str) -> String {
-        self.make_with(kind, title, place, whole(kind, makes_possible))
+    pub fn make_whole(&self, kind: &str, title: &str, place: &str) -> String {
+        self.make_with(kind, title, place, whole(kind))
     }
 
     pub fn get(&self, id: &str) -> Value {
@@ -122,13 +122,11 @@ impl Caller {
 }
 
 /// What the built-in gates ask of a new item beside its title, priority and place.
-pub fn whole(kind: &str, makes_possible: &str) -> Value {
+pub fn whole(kind: &str) -> Value {
     match kind {
         "epic" => json!({ "purpose": "p", "memories": ["m"] }),
-        "bug" => json!({ "symptom": "s", "makes_possible": makes_possible }),
-        _ => {
-            json!({ "description": "d", "design": "e", "acceptance": "a", "makes_possible": makes_possible })
-        }
+        "bug" => json!({ "symptom": "s" }),
+        _ => json!({ "description": "d", "design": "e", "acceptance": "a" }),
     }
 }
 

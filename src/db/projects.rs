@@ -120,6 +120,7 @@ impl Database {
             }
             if let Some(memories) = memories {
                 change.set_memories(Of::Project(project.number), memories)?;
+                self.check_heirs(Of::Project(project.number))?;
             }
             self.project_view(by_number(change.conn, project.number)?)
         })

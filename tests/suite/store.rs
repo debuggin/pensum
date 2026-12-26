@@ -119,12 +119,11 @@ async fn changes_written_together_fail_and_succeed_by_themselves() {
 async fn a_bulk_update_changes_what_it_can_and_names_the_rest() {
     let server = server("bulk").await;
     let place = id(&server.ok("create", epic("e")).await);
-    let goal = id(&server.ok("create", epic("goal")).await);
     let mut ids = Vec::new();
     for title in ["a", "b", "c"] {
         let mut args =
             json!({ "kind": "task", "title": title, "priority": 1, "belongs_to": place });
-        let more = whole("task", &goal);
+        let more = whole("task");
         args.as_object_mut()
             .unwrap()
             .extend(more.as_object().unwrap().clone());

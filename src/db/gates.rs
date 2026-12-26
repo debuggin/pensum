@@ -4,13 +4,13 @@
 use super::graph::Direction;
 use super::items::NewItem;
 use super::memories::{Of, named_by};
-use super::{Database, rows};
+use super::{Database, projects, rows};
 use crate::config::{MEMORIES, Need, PRIORITY, REASON, TITLE};
 use crate::error::{ErrorCode, Lack, Missing, ToolError};
 use crate::types::Item;
 use anyhow::Result;
 
-/// How many items a refused import names.
+/// How many items a refusal names at the most; it may be about a whole store.
 const NAMED: usize = 10;
 
 fn is_blank(text: &str) -> bool {
@@ -18,14 +18,19 @@ fn is_blank(text: &str) -> bool {
 }
 
 /// The refusal of a change that would leave these items without what they need.
-pub(super) fn refusal(missing: Vec<Missing>, to_be: &str) -> anyhow::Error {
-    let told: Vec<String> = missing
+pub(super) fn refusal(mut missing: Vec<Missing>, to_be: &str) -> anyhow::Error {
+    let count = missing.len();
+    missing.truncate(NAMED);
+    let mut told: Vec<String> = missing
         .iter()
         .map(|item| {
             let id = item.id.as_deref().unwrap_or("The new item");
             format!("{id} cannot be {to_be}. {item}")
         })
         .collect();
+    if count > NAMED {
+        told.push(format!("So it is with {count} items; these are the first."));
+    }
     ToolError {
         missing,
         ..ToolError::new(ErrorCode::GateNotMet, told.join(" "))
@@ -66,19 +71,43 @@ impl Database {
             [],
             super::items::parse_item,
         )?;
+        self.check_many(&items, |_| true, "taken in")
+    }
+
+    /// Refuses a change that takes the last memory from what stands in this and inherited it. While one holds here, it
+    /// holds for all below as well.
+    pub(super) fn check_heirs(&self, of: Of) -> Result<()> {
+        let (left, number, heirs) = match of {
+            Of::Item(number) => (
+                self.memories(&self.item(number)?)?.is_empty(),
+                number,
+                "WITH RECURSIVE below(n) AS (
+                     SELECT number FROM items WHERE place = ?1
+                     UNION SELECT i.number FROM below JOIN items i ON i.place = below.n)
+                 SELECT * FROM items_shown WHERE number IN (SELECT n FROM below) ORDER BY number",
+            ),
+            Of::Project(number) => (
+                named_by(&self.conn, of)?.is_empty(),
+                number,
+                "SELECT * FROM items_shown WHERE project = ?1 ORDER BY number",
+            ),
+        };
+        if !left {
+            return Ok(());
+        }
+        let heirs = rows(&self.conn, heirs, [number], super::items::parse_item)?;
+        self.check_many(&heirs, |need| need.subject() == MEMORIES, "left so")
+    }
+
+    fn check_many(&self, items: &[Item], asked: impl Fn(&Need) -> bool, to_be: &str) -> Result<()> {
         let mut missing = Vec::new();
-        for item in &items {
-            missing.extend(self.missing(item, false, |_| true)?);
+        for item in items {
+            missing.extend(self.missing(item, false, &asked)?);
         }
         if missing.is_empty() {
             return Ok(());
         }
-        let count = missing.len();
-        missing.truncate(NAMED);
-        let first = refusal(missing, "taken in");
-        Err(first.context(format!(
-            "{count} items lack something that the gates ask for; the first of them"
-        )))
+        Err(refusal(missing, to_be))
     }
 
     /// What the gates ask of an item as it is now, and it does not have.
@@ -125,7 +154,7 @@ impl Database {
             }
             Ok(match name {
                 TITLE | PRIORITY => true,
-                MEMORIES => !named_by(&self.conn, Of::Item(item.number))?.is_empty(),
+                MEMORIES => !self.memories(item)?.is_empty(),
                 REASON => self
                     .reason_of_state(item.number)?
                     .is_some_and(|reason| !is_blank(&reason)),
@@ -235,15 +264,32 @@ impl Database {
         format!("{name}={value}")
     }
 
+    /// Whether what stands in this place, an item or a project, inherits a memory.
+    fn has_memories(&self, place: &str) -> Result<bool> {
+        Ok(match projects::find(&self.conn, place)? {
+            Some(project) => !named_by(&self.conn, Of::Project(project.number))?.is_empty(),
+            // A place that is not there is refused as such, when the rest is given.
+            None => match self.find(place) {
+                Ok(item) => !self.memories(&item)?.is_empty(),
+                Err(e) if e.is::<ToolError>() => true,
+                Err(e) => return Err(e),
+            },
+        })
+    }
+
     /// The priority and the place given for a new item. Refused with all that is missing for it, so that the next call
     /// can give everything.
     pub(super) fn check_given<'a>(&self, new: &'a NewItem) -> Result<(i64, &'a str)> {
         let config = &self.config;
         let (order, place) = (&config.links.order, &config.links.place);
+        let inherits = match &new.place {
+            Some(place) => self.has_memories(place)?,
+            None => false,
+        };
         let has = |name: &str| match name {
             TITLE => !is_blank(&new.title),
             PRIORITY => new.priority.is_some(),
-            MEMORIES => !new.memories.is_empty(),
+            MEMORIES => inherits || !new.memories.is_empty(),
             name if name == place.name => new.place.is_some(),
             name if name == order.name => !new.needs.is_empty(),
             name if name == order.back => !new.needed_by.is_empty(),

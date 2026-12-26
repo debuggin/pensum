@@ -70,13 +70,6 @@ pub(super) fn parse_item(row: &Row) -> rusqlite::Result<Item> {
 }
 
 impl Change<'_> {
-    fn item(&self, number: i64) -> Result<Item> {
-        Ok(self
-            .conn
-            .prepare_cached("SELECT * FROM items_shown WHERE number = ?1")?
-            .query_row([number], parse_item)?)
-    }
-
     fn check_title(&self, title: &str) -> Result<()> {
         if title.trim().is_empty() || title.contains('\n') {
             return Err(ToolError::invalid_value("title", "a title is one line, not empty").into());
@@ -206,7 +199,7 @@ impl Change<'_> {
         let states = &self.config.states;
         let mut settled = Vec::new();
         while let Some(number) = place {
-            let holder = self.item(number)?;
+            let holder = db.item(number)?;
             let held = db.neighbours(number, Direction::Below)?;
             let (to, why) = if held.iter().any(|item| !states.is_finished(&item.state)) {
                 (&states.new, "something that it holds is not finished")
@@ -232,8 +225,8 @@ impl Change<'_> {
                 // From one finished state to the other it goes by way of the first.
                 change.set_state(db, &holder, &states.new, false)?;
             }
-            change.set_state(db, &self.item(number)?, to, false)?;
-            let holder = self.item(number)?;
+            change.set_state(db, &db.item(number)?, to, false)?;
+            let holder = db.item(number)?;
             db.check_gates(&holder, true)?;
             place = holder.place;
             settled.push(holder);
@@ -256,7 +249,7 @@ impl Change<'_> {
         let mut seen = HashSet::new();
         settled.retain(|item| seen.insert(item.number));
         for item in &mut settled {
-            *item = self.item(item.number)?;
+            *item = db.item(item.number)?;
         }
         let (finished_with_it, opened_with_it): (Vec<Item>, Vec<Item>) = settled
             .into_iter()
@@ -332,7 +325,7 @@ impl Database {
                     priority
                 ],
             )?;
-            let item = change.item(change.conn.last_insert_rowid())?;
+            let item = self.item(change.conn.last_insert_rowid())?;
             change.record(item.number, "created", None, Some(&new.kind))?;
             for (field, text) in &new.fields {
                 change.put_field(item.number, field, text)?;
@@ -390,10 +383,20 @@ impl Database {
                 change.set_state(self, &item, state, wanted.force)?;
             }
             let before = item;
-            let item = change.item(before.number)?;
+            let item = self.item(before.number)?;
             self.check_gates(&item, item.state != before.state)?;
+            if wanted.memories.is_some() || wanted.place.is_some() {
+                self.check_heirs(Of::Item(item.number))?;
+            }
             change.follow(self, Some(&before), item)
         })
+    }
+
+    pub(super) fn item(&self, number: i64) -> Result<Item> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT * FROM items_shown WHERE number = ?1")?
+            .query_row([number], parse_item)?)
     }
 
     /// One text of an item.

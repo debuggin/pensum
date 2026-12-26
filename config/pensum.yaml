@@ -74,15 +74,14 @@ priorities:
 # every change, and a change that would leave something missing is refused whole, with `why` and the calls that put it
 # right. Nothing goes round a gate. Whatever stands here, an item always has a title, a priority and its place.
 #
-# `needs` names what must be there: a field of the kind, a link of which there must be at least one, the item's own
-# `memories`, or the `reason` given with the change into the state. Or it asks for the state of what a link leads to:
+# `needs` names what must be there: a field of the kind, a link of which there must be at least one, `memories`, be they
+# its own or those of what it stands in, or the `reason` given with the change into the state. Or it asks for the state of what a link leads to:
 # { every: <link>, in: [<states>] } for all of them, { some: <link>, in: [<states>] } for at least one.
 gates:
   - { kinds: [epic, task, bug], needs: [priority, belongs_to], why: "Without them nobody can tell how much it matters or what it is part of" }
   - { kinds: [epic], needs: [purpose, memories], why: "All that stands in it is done for this purpose and by the principles in these memories" }
   - { kinds: [task], needs: [description, design, acceptance], why: "Who takes it has to know what to do, how, and when it is done, without asking" }
   - { kinds: [bug], needs: [symptom], why: "Without it nobody can find the fault or tell whether it is gone" }
-  - { kinds: [task, bug], needs: [makes_possible], why: "Work that nothing waits for has no place in the order, and nobody sees what it is for" }
   - { state: completed, kinds: [task], needs: [implementation, commits], why: "Without them nobody can tell what was done or whether it works" }
   - { state: completed, kinds: [bug], needs: [defect, failing_before, passing_after, commits], why: "Without the shown cause and both runs nobody can tell that the fault is gone" }
   - { state: completed, kinds: [epic], needs: [{ every: holds, in: [completed, closed] }, { some: holds, in: [completed] }], why: "An epic has no work of its own: it is done, by itself, when all that it holds is finished and something of it was done" }
