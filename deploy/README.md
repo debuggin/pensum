@@ -91,6 +91,10 @@ It keeps nothing: what the agent has in view it reads in the transcript, and the
 wrongly, the agent reads one line with the cause and works on; the cause also goes into `stores_hook.log` in the settings
 folder. `python hooks/test_stores_hook.py` tests it.
 
+`ask` names a settings file that cannot be read: Claude Code passes over such a file, and with `claude -p` says so only in
+its debug log. After an update of Claude Code the hook still needs `agent_id` in what it is told of a subagent's call;
+without it a subagent would pass as main.
+
 When it takes the place of another server, `sh install.sh put <name of that one>` takes the entries of that one out, also
 those in the `.mcp.json` of projects that Claude Code knows. A session that is running sees the change when it starts anew.
 

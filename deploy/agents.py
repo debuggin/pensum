@@ -329,12 +329,20 @@ class Agent:
         self.name, self.program, self.files, self.call = name, program, files, call
 
 
+def read(file, kind):
+    """What a settings file says. Claude Code passes over one it cannot read, and `claude -p` says nothing of it."""
+    try:
+        return kind.read(file.read_text("utf-8"))
+    except ValueError as e:
+        raise Wrong(f"{file} cannot be read: {e}") from e
+
+
 def accounts():
     """The settings folders of Claude Code that somebody has set up, each with its state file."""
     for folder in sorted(HOME.glob(".claude*")):
         state = HOME / ".claude.json" if folder.name == ".claude" else folder / ".claude.json"
         if folder.is_dir() and state.is_file():
-            if json.loads(state.read_text("utf-8")).get("hasCompletedOnboarding"):
+            if read(state, Servers).get("hasCompletedOnboarding"):
                 yield folder, state
             else:
                 print(f"{folder}: not set up by anybody, left as it is")
@@ -364,7 +372,7 @@ def agents(server, replaced):
             files = [(state, Servers(entry)), *hooks("Claude Code", Hooks, folder / "settings.json")]
             files += skills(folder / "skills")
             yield Agent(f"Claude Code ({folder.name})", program, files, lambda ask, f=folder: claude(program, f, ask))
-            for project in json.loads(state.read_text("utf-8")).get("projects", {}) if replaced else []:
+            for project in read(state, Servers).get("projects", {}) if replaced else []:
                 file = Path(project) / ".mcp.json"
                 if file.is_file():
                     projects[os.path.normcase(file.resolve())] = file.resolve()
@@ -581,6 +589,9 @@ def main():
     for agent in found:
         if agent.call:
             try:
+                for file, kind in agent.files:
+                    if file.is_file():
+                        read(file, kind)
                 print(f"{agent.name}: answered: {agent.call(server).strip().splitlines()[0][:160]}", flush=True)
             except Wrong as e:
                 silent += 1
