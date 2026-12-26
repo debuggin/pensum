@@ -66,19 +66,28 @@ pub(super) fn number_of(conn: &Connection, author: &Author) -> Result<i64> {
     Ok(conn.last_insert_rowid())
 }
 
-/// The numbers of the authors asked for, as a list for `json_each`; none when anybody will do.
-pub(super) fn fitting(conn: &Connection, filter: &AuthorFilter) -> Result<Option<String>> {
+/// Adds that `column` is one of the authors asked for, unless anybody will do.
+pub(super) fn only(
+    conn: &Connection,
+    filter: &AuthorFilter,
+    column: &str,
+    asked: &mut super::Conditions,
+) -> Result<()> {
     if filter.is_empty() {
-        return Ok(None);
+        return Ok(());
     }
-    let numbers: Vec<i64> = super::rows(
-        conn,
-        "SELECT number FROM authors WHERE (?1 IS NULL OR person = ?1) AND (?2 IS NULL OR runner = ?2)
-         AND (?3 IS NULL OR model = ?3) AND (?4 IS NULL OR conversation = ?4)",
-        params![filter.person, filter.runner, filter.model, filter.conversation],
-        |row| row.get(0),
-    )?;
-    Ok(Some(super::json_list(numbers)))
+    let mut wanted = super::Conditions::default();
+    wanted.add("conversation = ?", filter.conversation.clone());
+    wanted.add("model = ?", filter.model.clone());
+    wanted.add("runner = ?", filter.runner.clone());
+    wanted.add("person = ?", filter.person.clone());
+    let sql = format!("SELECT number FROM authors WHERE TRUE{}", wanted.sql);
+    let numbers: Vec<i64> = super::rows(conn, &sql, wanted.values(), |row| row.get(0))?;
+    match numbers.as_slice() {
+        [] => asked.always("FALSE"),
+        some => asked.add_any(column, some),
+    }
+    Ok(())
 }
 
 impl Database {

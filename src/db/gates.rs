@@ -1,14 +1,18 @@
 //! The gates: what an item must have to be in its state. They are asked after every change of an item, wherever it
 //! comes from, and before the change is kept; so what is refused is refused whole.
+//!
+//! What a gate asks for is a condition in SQL, one for a single item and for the list of all that lack something.
 
 use super::graph::Direction;
 use super::items::NewItem;
+use super::list::BELOW;
 use super::memories::{Of, named_by};
-use super::{Database, projects, rows};
-use crate::config::{MEMORIES, Need, PRIORITY, REASON, TITLE};
+use super::{Conditions, Database, json_list, projects};
+use crate::config::{Gate, MEMORIES, Need, PRIORITY, REASON, TITLE};
 use crate::error::{ErrorCode, Lack, Missing, ToolError};
 use crate::types::Item;
 use anyhow::Result;
+use rusqlite::ToSql;
 
 /// How many items a refusal names at the most; it may be about a whole store.
 const NAMED: usize = 10;
@@ -17,9 +21,8 @@ fn is_blank(text: &str) -> bool {
     text.trim().is_empty()
 }
 
-/// The refusal of a change that would leave these items without what they need.
-pub(super) fn refusal(mut missing: Vec<Missing>, to_be: &str) -> anyhow::Error {
-    let count = missing.len();
+/// The refusal of a change that would leave so many items without what they need; the first of them are given.
+fn refusal(mut missing: Vec<Missing>, count: usize, to_be: &str) -> anyhow::Error {
     missing.truncate(NAMED);
     let mut told: Vec<String> = missing
         .iter()
@@ -44,7 +47,7 @@ impl Database {
     pub(super) fn check_gates(&self, item: &Item, entered: bool) -> Result<()> {
         let to_be = if entered { &item.state } else { "left so" };
         match self.missing(item, entered, |_| true)? {
-            Some(missing) => Err(refusal(vec![missing], to_be)),
+            Some(missing) => Err(refusal(vec![missing], 1, to_be)),
             None => Ok(()),
         }
     }
@@ -60,54 +63,140 @@ impl Database {
         if missing.is_empty() {
             return Ok(());
         }
-        Err(refusal(missing, "left so"))
+        let count = missing.len();
+        Err(refusal(missing, count, "left so"))
     }
 
     /// Refuses the content of the store if any item in it lacks something.
     pub(super) fn check_all_gates(&self) -> Result<()> {
-        let items = rows(
-            &self.conn,
-            "SELECT * FROM items_shown ORDER BY number",
-            [],
-            super::items::parse_item,
-        )?;
-        self.check_many(&items, |_| true, "taken in")
+        self.check_where(Conditions::default(), |_| true, "taken in")
     }
 
     /// Refuses a change that takes the last memory from what stands in this and inherited it. While one holds here, it
     /// holds for all below as well.
     pub(super) fn check_heirs(&self, of: Of) -> Result<()> {
-        let (left, number, heirs) = match of {
-            Of::Item(number) => (
-                self.memories(&self.item(number)?)?.is_empty(),
-                number,
-                "WITH RECURSIVE below(n) AS (
-                     SELECT number FROM items WHERE place = ?1
-                     UNION SELECT i.number FROM below JOIN items i ON i.place = below.n)
-                 SELECT * FROM items_shown WHERE number IN (SELECT n FROM below) ORDER BY number",
-            ),
-            Of::Project(number) => (
-                named_by(&self.conn, of)?.is_empty(),
-                number,
-                "SELECT * FROM items_shown WHERE project = ?1 ORDER BY number",
-            ),
+        let mut heirs = Conditions::default();
+        let holds = match of {
+            Of::Item(number) => {
+                heirs.add(BELOW, Some(number));
+                !self.memories(&self.item(number)?)?.is_empty()
+            }
+            Of::Project(number) => {
+                heirs.add("i.project = ?", Some(number));
+                !named_by(&self.conn, of)?.is_empty()
+            }
         };
-        if !left {
+        if holds {
             return Ok(());
         }
-        let heirs = rows(&self.conn, heirs, [number], super::items::parse_item)?;
-        self.check_many(&heirs, |need| need.subject() == MEMORIES, "left so")
+        self.check_where(heirs, |need| need.subject() == MEMORIES, "left so")
     }
 
-    fn check_many(&self, items: &[Item], asked: impl Fn(&Need) -> bool, to_be: &str) -> Result<()> {
+    /// Refuses a change if one of the items that fit lacks something of what is asked.
+    fn check_where(
+        &self,
+        mut wanted: Conditions,
+        asked: impl Fn(&Need) -> bool,
+        to_be: &str,
+    ) -> Result<()> {
+        self.only_lacking(&mut wanted, &asked);
+        let numbers = self.numbers(&wanted, "ORDER BY i.number")?;
         let mut missing = Vec::new();
-        for item in items {
-            missing.extend(self.missing(item, false, &asked)?);
+        for number in numbers.iter().take(NAMED) {
+            missing.extend(self.missing(&self.item(*number)?, false, &asked)?);
         }
         if missing.is_empty() {
             return Ok(());
         }
-        Err(refusal(missing, to_be))
+        Err(refusal(missing, numbers.len(), to_be))
+    }
+
+    /// Adds that the item lacks something of what a gate asks for and is asked here.
+    pub(super) fn only_lacking(&self, wanted: &mut Conditions, asked: impl Fn(&Need) -> bool) {
+        let mut lacking = Vec::new();
+        for kind in self.config.kinds.keys() {
+            for state in self.config.states.names() {
+                let gates = self.config.gates_of(kind, state);
+                let needs: Vec<&Need> = gates
+                    .flat_map(|gate| &gate.needs)
+                    .filter(|need| asked(need))
+                    .collect();
+                if needs.is_empty() {
+                    continue;
+                }
+                wanted.values.push(Box::new(kind.clone()));
+                wanted.values.push(Box::new(state.to_string()));
+                let met = needs.iter().map(|need| self.met(need, &mut wanted.values));
+                let met: Vec<String> = met.collect();
+                lacking.push(format!(
+                    "(i.kind = ? AND i.state = ? AND NOT ({}))",
+                    met.join(" AND ")
+                ));
+            }
+        }
+        lacking.push("FALSE".to_string());
+        wanted.always(&format!("({})", lacking.join(" OR ")));
+    }
+
+    /// The condition that an item `i` has what is needed. Its values are added to these.
+    fn met(&self, need: &Need, values: &mut Vec<Box<dyn ToSql>>) -> String {
+        match need {
+            Need::Name(name) => match (self.direction(name), name.as_str()) {
+                // Every item has its place; that of the topmost is the project.
+                (Some(Direction::Above), _) | (_, TITLE | PRIORITY) => "TRUE".to_string(),
+                (Some(Direction::Before), _) => {
+                    "EXISTS(SELECT 1 FROM needs WHERE item = i.number)".to_string()
+                }
+                (Some(Direction::After), _) => {
+                    "EXISTS(SELECT 1 FROM needs WHERE needs = i.number)".to_string()
+                }
+                (Some(Direction::Below), _) => {
+                    "EXISTS(SELECT 1 FROM items WHERE place = i.number)".to_string()
+                }
+                // Its own, those of its project and those of all it stands in hold for it.
+                (_, MEMORIES) => "(EXISTS(SELECT 1 FROM memories WHERE item = i.number)
+                     OR EXISTS(SELECT 1 FROM memories WHERE project = i.project)
+                     OR EXISTS(WITH RECURSIVE above(n) AS (
+                             SELECT i.place
+                             UNION ALL SELECT p.place FROM above JOIN items p ON p.number = above.n)
+                         SELECT 1 FROM above JOIN memories m ON m.item = above.n))"
+                    .to_string(),
+                // The reason of the change into the state it is in, if that is more than blanks.
+                (_, REASON) => "COALESCE((SELECT TRIM(reason, char(9, 10, 13, 32)) FROM history
+                     WHERE item = i.number AND what = 'state' ORDER BY number DESC LIMIT 1), '') <> ''"
+                    .to_string(),
+                (_, field) => {
+                    values.push(Box::new(field.to_string()));
+                    "EXISTS(SELECT 1 FROM fields WHERE item = i.number AND field = ?)".to_string()
+                }
+            },
+            Need::Every { every, states } => {
+                let names = self.config.states.names().into_iter();
+                let others = names.filter(|name| !states.iter().any(|state| state == name));
+                values.push(Box::new(json_list(others)));
+                format!("NOT {}", self.linked_in_states(every))
+            }
+            Need::Some { some, states } => {
+                values.push(Box::new(json_list(states.iter().cloned())));
+                self.linked_in_states(some)
+            }
+        }
+    }
+
+    /// The condition that a link of the item `i` leads to one that is in one of the states in a list.
+    fn linked_in_states(&self, link: &str) -> String {
+        let linked = match self.direction(link) {
+            Some(Direction::Before) => {
+                "needs d JOIN items o ON o.number = d.needs WHERE d.item = i.number"
+            }
+            Some(Direction::After) => {
+                "needs d JOIN items o ON o.number = d.item WHERE d.needs = i.number"
+            }
+            Some(Direction::Above) => "items o WHERE o.number = i.place",
+            Some(Direction::Below) => "items o WHERE o.place = i.number",
+            None => "items o WHERE FALSE",
+        };
+        format!("EXISTS(SELECT 1 FROM {linked} AND o.state IN (SELECT value FROM json_each(?)))")
     }
 
     /// What the gates ask of an item as it is now, and it does not have.
@@ -117,19 +206,45 @@ impl Database {
         entered: bool,
         asked: impl Fn(&Need) -> bool,
     ) -> Result<Option<Missing>> {
+        let gates: Vec<(&Gate, Vec<&Need>)> = self
+            .config
+            .gates_of(&item.kind, &item.state)
+            .map(|gate| (gate, gate.needs.iter().filter(|need| asked(need)).collect()))
+            .collect();
+        let needs: Vec<&Need> = gates.iter().flat_map(|(_, needs)| needs).copied().collect();
+        if needs.is_empty() {
+            return Ok(None);
+        }
+        let mut values = Vec::new();
+        let conditions: Vec<String> = needs
+            .iter()
+            .map(|need| self.met(need, &mut values))
+            .collect();
+        values.push(Box::new(item.number));
+        let sql = format!(
+            "SELECT {} FROM items i WHERE i.number = ?",
+            conditions.join(", ")
+        );
+        let met: Vec<bool> = self
+            .conn
+            .prepare_cached(&sql)?
+            .query_row(rusqlite::params_from_iter(values.iter()), |row| {
+                (0..needs.len()).map(|column| row.get(column)).collect()
+            })?;
+        let mut met = met.into_iter();
         let mut lacks = Vec::new();
         let mut unmet = Vec::new();
-        for gate in self.config.gates_of(&item.kind, &item.state) {
-            let mut needs = Vec::new();
-            for need in gate.needs.iter().filter(|need| asked(need)) {
-                if let Some(lack) = self.lack(item, need)? {
-                    needs.push(lack);
+        for (gate, needs) in gates {
+            let mut told = Vec::new();
+            for need in needs {
+                if met.next() == Some(false) {
+                    told.push(self.lack(item, need)?);
                     unmet.push(need);
                 }
             }
-            if !needs.is_empty() {
+            if !told.is_empty() {
                 lacks.push(Lack {
-                    needs,
+                    needs: told,
                     why: gate.why.clone(),
                 });
             }
@@ -144,41 +259,17 @@ impl Database {
         }))
     }
 
-    /// What is missing of one need, or nothing when it is met.
-    fn lack(&self, item: &Item, need: &Need) -> Result<Option<String>> {
-        let has = |name: &str| -> Result<bool> {
-            if let Some(direction) = self.direction(name) {
-                // Every item has its place; that of the topmost is the project.
-                return Ok(matches!(direction, Direction::Above)
-                    || !self.neighbours(item.number, direction)?.is_empty());
-            }
-            Ok(match name {
-                TITLE | PRIORITY => true,
-                MEMORIES => !self.memories(item)?.is_empty(),
-                REASON => self
-                    .reason_of_state(item.number)?
-                    .is_some_and(|reason| !is_blank(&reason)),
-                field => self.field(item.number, field)?.is_some(),
-            })
-        };
+    /// A need that is not met, as the refusal names it.
+    fn lack(&self, item: &Item, need: &Need) -> Result<String> {
         Ok(match need {
-            Need::Name(name) => (!has(name)?).then(|| name.clone()),
-            Need::Every { every, states } => {
-                let others = self.outside(item, every, states)?;
-                (!others.is_empty()).then(|| {
-                    let states = states.join(" or ");
-                    format!(
-                        "{every} only what is {states}, unlike {}",
-                        others.join(", ")
-                    )
-                })
-            }
+            Need::Name(name) => name.clone(),
+            Need::Every { every, states } => format!(
+                "{every} only what is {}, unlike {}",
+                states.join(" or "),
+                self.outside(item, every, states)?.join(", ")
+            ),
             Need::Some { some, states } => {
-                let direction = self.direction(some);
-                let linked =
-                    direction.map_or(Ok(Vec::new()), |d| self.neighbours(item.number, d))?;
-                let met = linked.iter().any(|other| states.contains(&other.state));
-                (!met).then(|| format!("{some} something that is {}", states.join(" or ")))
+                format!("{some} something that is {}", states.join(" or "))
             }
         })
     }
@@ -343,6 +434,6 @@ impl Database {
                 })
                 .collect(),
         };
-        Err(refusal(vec![missing], "made"))
+        Err(refusal(vec![missing], 1, "made"))
     }
 }

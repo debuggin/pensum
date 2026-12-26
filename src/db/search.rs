@@ -4,12 +4,12 @@
 //! one row for its title and fields and one for each comment, so that a comment costs the same however many there are.
 //! The table holds nothing of its own and is made anew when the fields in the settings have changed.
 
-use super::items::parse_item;
-use super::{Conditions, Database, json_list, rows, run};
+use super::{Conditions, Database, json_list, pair, rows, run};
 use crate::config::Config;
 use crate::types::Item;
 use anyhow::Result;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, ToSql, params};
+use std::collections::{HashMap, HashSet};
 
 /// An item that was found, with the best place in it; the words are marked.
 #[derive(Debug, Clone)]
@@ -104,39 +104,91 @@ impl Database {
         query: &str,
         project: &str,
         states: &[String],
-        limit: i64,
-        offset: i64,
+        limit: usize,
+        offset: usize,
     ) -> Result<Vec<Found>> {
         let mut wanted = Conditions::default();
         wanted.add("i.project = ?", Some(self.project(project)?.number));
-        let states = (!states.is_empty()).then(|| json_list(states.iter().cloned()));
-        wanted.add("i.state IN (SELECT value FROM json_each(?))", states);
-        wanted.values.insert(0, Box::new(query.to_string()));
-        // Of each item the row that fits best; SQLite takes `line` from the row with the smallest score.
-        let best: Vec<(Item, i64)> = rows(
+        wanted.add_any("i.state", states);
+        let mut hits: Vec<(f64, i64)> = rows(
             &self.conn,
-            &format!(
-                "WITH hits AS MATERIALIZED (
-                     SELECT rowid AS line, bm25(items_fts) AS score FROM items_fts WHERE items_fts MATCH ?),
-                 best AS (
-                     SELECT COALESCE(c.item, line / 2) AS item, line, MIN(score) AS score
-                     FROM hits LEFT JOIN comments c ON line % 2 = 1 AND c.number = line / 2 GROUP BY 1)
-                 SELECT i.*, best.line AS line FROM best JOIN items_shown i ON i.number = best.item
-                 WHERE TRUE{} ORDER BY best.score, i.number LIMIT {limit} OFFSET {offset}",
-                wanted.sql
-            ),
-            wanted.values(),
-            |row| Ok((parse_item(row)?, row.get("line")?)),
+            "SELECT bm25(items_fts), rowid FROM items_fts WHERE items_fts MATCH ?1",
+            [query],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
+        // A common word is in a great many rows, of which few are shown. So it is asked only of the best whose they
+        // are, and of the others when too few of those fit.
+        let by_score = |a: &(f64, i64), b: &(f64, i64)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
+        let enough = offset.saturating_add(limit);
+        let first = enough.saturating_mul(10).min(hits.len());
+        if first < hits.len() {
+            hits.select_nth_unstable_by(first, by_score);
+        }
+        let (first, others) = hits.split_at_mut(first);
+        let mut best: Vec<(i64, i64)> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut take = |hits: &mut [(f64, i64)], owners: HashMap<i64, i64>| {
+            hits.sort_unstable_by(by_score);
+            for (_, line) in hits {
+                if let Some(item) = owners.get(line).filter(|item| seen.insert(**item)) {
+                    best.push((*item, *line));
+                }
+            }
+            best.len()
+        };
+        let owners = self.owners_of(first, &wanted)?;
+        if take(first, owners) < enough && !others.is_empty() {
+            let owners = self.all_owners(&wanted)?;
+            let mut fitting: Vec<(f64, i64)> = others.to_vec();
+            fitting.retain(|(_, line)| owners.contains_key(line));
+            take(&mut fitting, owners);
+        }
+        let shown = best.iter().take(enough).skip(offset);
+        let mut items = self.whole(shown.clone().map(|(item, _)| *item))?;
         let mut marked = self.conn.prepare_cached(
             "SELECT snippet(items_fts, -1, '<mark>', '</mark>', '...', 32) FROM items_fts
              WHERE items_fts MATCH ?1 AND rowid = ?2",
         )?;
-        best.into_iter()
+        shown
+            .filter_map(|(item, line)| Some((items.remove(item)?, line)))
             .map(|(item, line)| {
                 let text = marked.query_row(params![query, line], |row| row.get(0))?;
                 Ok(Found { item, text })
             })
             .collect()
+    }
+
+    /// Of these rows of the search table those whose items fit, each with its item.
+    fn owners_of(&self, hits: &[(f64, i64)], wanted: &Conditions) -> Result<HashMap<i64, i64>> {
+        let sql = format!(
+            "SELECT line.value, i.number FROM json_each(?) line
+             LEFT JOIN comments c ON line.value % 2 = 1 AND c.number = line.value / 2
+             CROSS JOIN items i ON i.number = COALESCE(c.item, line.value / 2)
+             WHERE TRUE{}",
+            wanted.sql
+        );
+        let lines = json_list(hits.iter().map(|(_, line)| *line));
+        let mut values: Vec<&dyn ToSql> = vec![&lines];
+        values.extend(wanted.values.iter().map(|value| &**value));
+        let owners = rows(&self.conn, &sql, values.as_slice(), pair)?;
+        Ok(owners.into_iter().collect())
+    }
+
+    /// The same for all rows of the search table.
+    fn all_owners(&self, wanted: &Conditions) -> Result<HashMap<i64, i64>> {
+        let mut owners = HashMap::new();
+        for sql in [
+            format!(
+                "SELECT i.number * 2, i.number FROM items i WHERE TRUE{}",
+                wanted.sql
+            ),
+            format!(
+                "SELECT c.number * 2 + 1, c.item FROM items i JOIN comments c ON c.item = i.number WHERE TRUE{}",
+                wanted.sql
+            ),
+        ] {
+            owners.extend(rows(&self.conn, &sql, wanted.values(), pair)?);
+        }
+        Ok(owners)
     }
 }

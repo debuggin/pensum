@@ -103,23 +103,21 @@ impl Database {
 
     /// What these authors hold, their newest comments, and their questions that nobody has answered yet.
     pub fn activity(&self, filter: &AuthorFilter, limit: i64) -> Result<Activity> {
-        let authors = authors::fitting(&self.conn, filter)?;
         let mut holding = Conditions::default();
         holding.always("i.holder IS NOT NULL");
-        holding.add(
-            "i.holder IN (SELECT value FROM json_each(?))",
-            authors.clone(),
-        );
+        authors::only(&self.conn, filter, "i.holder", &mut holding)?;
         let mut said = Conditions::default();
-        said.add(
-            "c.author IN (SELECT value FROM json_each(?))",
-            authors.clone(),
+        // The numbers alone first: they stand in the index, the texts do not.
+        authors::only(&self.conn, filter, "author", &mut said)?;
+        said.sql = format!(
+            " AND c.number IN (SELECT number FROM comments WHERE TRUE{} ORDER BY number DESC LIMIT {limit})",
+            said.sql
         );
         let mut asked = Conditions::default();
         asked.always(
-            "c.question AND NOT EXISTS(SELECT 1 FROM comments r WHERE r.answers = c.number)",
+            "c.question = 1 AND NOT EXISTS(SELECT 1 FROM comments r WHERE r.answers = c.number)",
         );
-        asked.add("c.author IN (SELECT value FROM json_each(?))", authors);
+        authors::only(&self.conn, filter, "c.author", &mut asked)?;
         Ok(Activity {
             claims: rows(
                 &self.conn,
@@ -130,7 +128,7 @@ impl Database {
                 holding.values(),
                 super::items::parse_item,
             )?,
-            comments: self.comments_where(&said, &format!("c.number DESC LIMIT {limit}"))?,
+            comments: self.comments_where(&said, "c.number DESC")?,
             unanswered: self.comments_where(&asked, "c.number")?,
         })
     }

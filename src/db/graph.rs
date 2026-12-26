@@ -1,10 +1,10 @@
 //! The questions about the whole graph: what waits, what is urgent, which stage is near, and whether a link would
 //! close a circle.
 
-use super::{Database, json_list, rows};
+use super::{Database, json_list, pair, rows};
 use crate::types::{Item, Neighbour, Urgency};
 use anyhow::Result;
-use rusqlite::{Connection, Row, params};
+use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Which way a walk through the graph goes.
@@ -44,32 +44,147 @@ pub(super) fn comes_before(conn: &Connection, first: Moment, then: Moment) -> Re
         .query_row(params![first.0, first.1, then.0, then.1], |row| row.get(0))?)
 }
 
-/// Gives every node the smallest value among itself and all that lead to it, with the node it comes from.
-fn spread(mut from: Vec<(i64, i64)>, edges: &HashMap<i64, Vec<i64>>) -> HashMap<i64, (i64, i64)> {
-    from.sort_unstable();
-    let mut reached = HashMap::new();
-    for (value, source) in from {
-        let mut open = vec![source];
-        while let Some(node) = open.pop() {
-            if let std::collections::hash_map::Entry::Vacant(free) = reached.entry(node) {
-                free.insert((value, source));
-                open.extend(edges.get(&node).into_iter().flatten());
+/// The links of one sort between nodes, which are numbered from 0.
+struct Edges {
+    /// Where the links of each node begin in `to`; those of the next one follow.
+    first: Vec<usize>,
+    to: Vec<usize>,
+}
+
+impl Edges {
+    fn new(nodes: usize, pairs: &[(usize, usize)]) -> Self {
+        let mut first = vec![0; nodes + 1];
+        for (from, _) in pairs {
+            first[from + 1] += 1;
+        }
+        for node in 0..nodes {
+            first[node + 1] += first[node];
+        }
+        let mut next = first.clone();
+        let mut to = vec![0; pairs.len()];
+        for (from, target) in pairs {
+            to[next[*from]] = *target;
+            next[*from] += 1;
+        }
+        Self { first, to }
+    }
+
+    fn of(&self, node: usize) -> &[usize] {
+        &self.to[self.first[node]..self.first[node + 1]]
+    }
+
+    /// Gives every node the smallest value among itself and all that lead to it, with the node it comes from. Of
+    /// equal values the first in `from` counts.
+    fn spread(&self, mut from: Vec<(i64, usize)>) -> Vec<Option<(i64, usize)>> {
+        from.sort_by_key(|(value, _)| *value);
+        let mut reached = vec![None; self.first.len() - 1];
+        let mut open = Vec::new();
+        for (value, source) in from {
+            open.push(source);
+            while let Some(node) = open.pop() {
+                if reached[node].is_none() {
+                    reached[node] = Some((value, source));
+                    open.extend(self.of(node));
+                }
             }
         }
+        reached
     }
-    reached
 }
 
-fn pair(row: &Row) -> rusqlite::Result<(i64, i64)> {
-    Ok((row.get(0)?, row.get(1)?))
+/// An unfinished item, as far as what can start depends on it.
+struct Unfinished {
+    number: i64,
+    priority: i64,
+    place: Option<i64>,
+    organises: bool,
 }
 
-fn grouped(pairs: Vec<(i64, i64)>) -> HashMap<i64, Vec<i64>> {
-    let mut groups: HashMap<i64, Vec<i64>> = HashMap::new();
-    for (from, to) in pairs {
-        groups.entry(from).or_default().push(to);
+/// All unfinished items of the store and what they wait for, in numbers only.
+pub(super) struct Graph {
+    items: Vec<Unfinished>,
+    /// Where each stands in `items`.
+    at: HashMap<i64, usize>,
+    /// The needs between them: an item and what it waits for.
+    needs: Vec<(usize, usize)>,
+    /// The items that wait because of a finished item they stand in.
+    held_up_above: Vec<usize>,
+}
+
+impl Graph {
+    /// From an item to those that stand in it.
+    fn places(&self) -> impl Iterator<Item = (usize, usize)> {
+        let items = self.items.iter().enumerate();
+        items.filter_map(|(at, item)| Some((*self.at.get(&item.place?)?, at)))
     }
-    groups
+
+    /// Whether each item waits: for what it needs itself, or what something it stands in needs.
+    fn waiting(&self) -> Vec<bool> {
+        let places: Vec<_> = self.places().collect();
+        let own = self.needs.iter().map(|(item, _)| (0, *item));
+        let above = self.held_up_above.iter().map(|item| (0, *item));
+        let held_up = Edges::new(self.items.len(), &places).spread(own.chain(above).collect());
+        held_up.iter().map(Option::is_some).collect()
+    }
+
+    /// Keeps of these items those that wait for something.
+    pub(super) fn keep_waiting(&self, numbers: &mut Vec<i64>) {
+        let waiting = self.waiting();
+        numbers.retain(|number| self.at.get(number).is_some_and(|at| waiting[*at]));
+    }
+
+    /// Keeps of these items, which are unfinished, those that wait for nothing: the nearest stage first, then the
+    /// most urgent.
+    pub(super) fn in_order_of_start(&self, numbers: &mut Vec<i64>) {
+        let waiting = self.waiting();
+        let own = self.items.iter().enumerate();
+        let own = own.map(|(at, item)| (item.priority, at)).collect();
+        let urgency = Edges::new(self.items.len(), &self.needs).spread(own);
+        let stages = self.stages();
+        let mut free: Vec<(i64, i64, i64)> = numbers
+            .iter()
+            .filter_map(|number| {
+                let at = *self.at.get(number).filter(|at| !waiting[**at])?;
+                let stage = stages[at].map_or(i64::MAX, |(distance, _)| distance);
+                Some((stage, urgency[at]?.0, *number))
+            })
+            .collect();
+        free.sort_unstable();
+        numbers.clear();
+        numbers.extend(free.iter().map(|(_, _, number)| number));
+    }
+
+    /// How near the stage is that each item serves: 0 for the one that is reached now, 1 for the next. A stage is an
+    /// item that organises others and is linked in order with another such; an item serves it by standing in it, or
+    /// because the stage waits for it, directly or through others. What serves no stage has none.
+    fn stages(&self) -> Vec<Option<(i64, usize)>> {
+        let organises = |at: usize| self.items[at].organises;
+        let order: Vec<(usize, usize)> = self
+            .needs
+            .iter()
+            .copied()
+            .filter(|(item, needs)| organises(*item) && organises(*needs))
+            .collect();
+        let mut far: BTreeMap<usize, i64> =
+            order.iter().flat_map(|(a, b)| [(*a, 0), (*b, 0)]).collect();
+        // Each stage is one further than the furthest it waits for. There are no circles, so this comes to an end.
+        loop {
+            let mut moved = false;
+            for (stage, needs) in &order {
+                let next = far[needs] + 1;
+                if far[stage] < next {
+                    far.insert(*stage, next);
+                    moved = true;
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
+        let serving: Vec<_> = self.needs.iter().copied().chain(self.places()).collect();
+        let from = far.iter().map(|(stage, distance)| (*distance, *stage));
+        Edges::new(self.items.len(), &serving).spread(from.collect())
+    }
 }
 
 impl Database {
@@ -114,24 +229,26 @@ impl Database {
             params![json_list(items.iter().copied()), states.done, states.dropped],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
-        let known: HashMap<i64, (&str, i64)> = found
+        // Each item once, in the order of the numbers: of equal priorities the oldest item counts.
+        let known: BTreeMap<i64, (&str, i64)> = found
             .iter()
             .map(|(number, id, priority, _)| (*number, (id.as_str(), *priority)))
             .collect();
-        let edges = found
+        let numbers: Vec<i64> = known.keys().copied().collect();
+        let at = |number: &i64| numbers.binary_search(number).ok();
+        let needs: Vec<(usize, usize)> = found
             .iter()
-            .filter_map(|(number, _, _, waiting)| Some(((*waiting)?, *number)))
-            .filter(|(waiting, _)| known.contains_key(waiting));
-        let own = known.iter().map(|(number, (_, p))| (*p, *number)).collect();
-        let counting = spread(own, &grouped(edges.collect()));
-        Ok(items
-            .iter()
-            .map(|item| {
-                let (priority, source) = counting[item];
-                let from = (priority != known[item].1).then(|| known[&source].0.to_string());
-                (*item, Urgency { priority, from })
-            })
-            .collect())
+            .filter_map(|(number, _, _, waiting)| Some((at(waiting.as_ref()?)?, at(number)?)))
+            .collect();
+        let own = known.values().enumerate();
+        let own = own.map(|(at, (_, priority))| (*priority, at)).collect();
+        let counting = Edges::new(numbers.len(), &needs).spread(own);
+        let urgency = |item: &i64| {
+            let (priority, source) = counting[at(item)?]?;
+            let from = (priority != known[item].1).then(|| known[&numbers[source]].0.to_string());
+            Some((*item, Urgency { priority, from }))
+        };
+        Ok(items.iter().filter_map(urgency).collect())
     }
 
     /// The priority that counts for one item. For a finished one it is its own.
@@ -160,64 +277,55 @@ impl Database {
             .unwrap_or_default())
     }
 
-    /// How near the stage is that each unfinished item serves: 0 for the one that is reached now, 1 for the next. A
-    /// stage is an item that organises others and is linked in order with another such; an item serves it by standing
-    /// in it, or because the stage waits for it, directly or through others. What serves no stage is not in the
-    /// answer.
-    pub(super) fn stages(&self) -> Result<HashMap<i64, i64>> {
-        let states = &self.config.states;
-        let finished = params![states.done, states.dropped];
-        let organising: HashSet<i64> = rows(
+    /// All that is unfinished in the store. Links lead from one project to another, so it is that of all projects.
+    pub(super) fn unfinished(&self) -> Result<Graph> {
+        let organising = self.config.organising_kinds();
+        let states = self.unfinished_states();
+        let mut items: Vec<Unfinished> = rows(
             &self.conn,
-            "SELECT number FROM items WHERE kind IN (SELECT value FROM json_each(?1))",
-            [json_list(self.config.organising_kinds())],
-            |row| row.get(0),
-        )?
-        .into_iter()
-        .collect();
-        let mut edges = rows(
+            "SELECT number, kind, priority, place FROM items
+             WHERE project IN (SELECT number FROM projects) AND state IN (SELECT value FROM json_each(?1))",
+            [&states],
+            |row| {
+                let kind = row.get_ref(1)?.as_str()?;
+                Ok(Unfinished {
+                    number: row.get(0)?,
+                    organises: organising.iter().any(|organises| organises == kind),
+                    priority: row.get(2)?,
+                    place: row.get(3)?,
+                })
+            },
+        )?;
+        items.sort_unstable_by_key(|item| item.number);
+        let numbered = items.iter().enumerate();
+        let at: HashMap<i64, usize> = numbered.map(|(at, item)| (item.number, at)).collect();
+        let needs = rows(
             &self.conn,
-            "SELECT d.item, d.needs FROM needs d JOIN items w ON w.number = d.item
-             JOIN items n ON n.number = d.needs WHERE w.state NOT IN (?1, ?2) AND n.state NOT IN (?1, ?2)",
-            finished,
+            "SELECT d.item, d.needs FROM items i JOIN needs d ON d.item = i.number
+             WHERE i.project IN (SELECT number FROM projects) AND i.state IN (SELECT value FROM json_each(?1))",
+            [&states],
             pair,
         )?;
-        let order: Vec<(i64, i64)> = edges
+        let needs = needs
             .iter()
-            .copied()
-            .filter(|(item, needs)| organising.contains(item) && organising.contains(needs))
+            .filter_map(|(item, needs)| Some((*at.get(item)?, *at.get(needs)?)))
             .collect();
-        let mut far: BTreeMap<i64, i64> =
-            order.iter().flat_map(|(a, b)| [(*a, 0), (*b, 0)]).collect();
-        // Each stage is one further than the furthest it waits for. There are no circles, so this comes to an end.
-        loop {
-            let mut moved = false;
-            for (stage, needs) in &order {
-                let next = far[needs] + 1;
-                if far[stage] < next {
-                    far.insert(*stage, next);
-                    moved = true;
-                }
-            }
-            if !moved {
-                break;
-            }
-        }
-        edges.extend(rows(
-            &self.conn,
-            "SELECT place, number FROM items WHERE place IS NOT NULL AND state NOT IN (?1, ?2)",
-            finished,
-            pair,
-        )?);
-        let from = far
-            .iter()
-            .map(|(stage, distance)| (*distance, *stage))
+        // What is finished is not among these, but what it needs still holds up all that stands in it.
+        let outside = |item: &Unfinished| item.place.filter(|place| !at.contains_key(place));
+        let above: HashSet<i64> = items.iter().filter_map(outside).collect();
+        let above: Vec<i64> = above.into_iter().collect();
+        let held_up = self.blockers(&above)?;
+        let held_up_above = items.iter().enumerate();
+        let held_up_above = held_up_above
+            .filter(|(_, item)| outside(item).is_some_and(|place| held_up.contains_key(&place)))
+            .map(|(at, _)| at)
             .collect();
-        let nearest = spread(from, &grouped(edges));
-        Ok(nearest
-            .into_iter()
-            .map(|(item, (distance, _))| (item, distance))
-            .collect())
+        Ok(Graph {
+            items,
+            at,
+            needs,
+            held_up_above,
+        })
     }
 
     /// The items one link away.

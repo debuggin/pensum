@@ -80,7 +80,14 @@ impl ServerHandler for PensumServer {
             .map(|parts| &parts.headers);
         let author = author::from_headers(headers.unwrap_or(&HeaderMap::new()));
         let called = self.tools.call(self.access, author, &request.name, args);
-        let result = match called.await {
+        let called = tokio::select! {
+            called = called => called,
+            // The caller is gone. A change that was handed in is still made; a question ends.
+            () = context.ct.cancelled(), if self.tools.only_reads(&request.name) => {
+                return Err(ErrorData::internal_error("the caller is gone", None));
+            }
+        };
+        let result = match called {
             Ok(answer) => CallToolResult::success(vec![ContentBlock::text(answer)]),
             Err(e) => {
                 warn!(tool = %request.name, error = %e, "Tool call refused");

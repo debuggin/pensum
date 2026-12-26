@@ -53,7 +53,7 @@ impl Change<'_> {
         run(
             self.conn,
             "INSERT INTO history (item, project, author, at, what, old, new, reason)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             VALUES (?1, COALESCE(?2, (SELECT project FROM items WHERE number = ?1)), ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 item,
                 project,
@@ -78,22 +78,21 @@ impl Database {
         }
         if let Some(name) = &query.project {
             let project = self.project(name)?.number;
-            wanted.add("COALESCE(h.project, i.project) = ?", Some(project));
+            wanted.add("h.project = ?", Some(project));
         }
-        wanted.add(
-            "h.author IN (SELECT value FROM json_each(?))",
-            authors::fitting(&self.conn, &query.author)?,
-        );
+        authors::only(&self.conn, &query.author, "h.author", &mut wanted)?;
         wanted.add("h.what = ?", query.what.clone());
         wanted.add("h.at >= ?", query.from);
         wanted.add("h.at <= ?", query.to);
+        // The numbers alone first: they stand in the indexes, the texts do not.
         rows(
             &self.conn,
             &format!(
                 "SELECT h.number, COALESCE(i.id, p.name), h.at, h.what, h.old, h.new, h.reason, {}
-                 FROM history h JOIN authors a ON a.number = h.author
-                 LEFT JOIN items i ON i.number = h.item LEFT JOIN projects p ON p.number = h.project
-                 WHERE TRUE{} ORDER BY h.number DESC LIMIT {}",
+                 FROM history h LEFT JOIN authors a ON a.number = h.author
+                 LEFT JOIN projects p ON p.number = h.project LEFT JOIN items i ON i.number = h.item
+                 WHERE h.number IN (SELECT h.number FROM history h WHERE TRUE{} ORDER BY h.number DESC LIMIT {})
+                 ORDER BY h.number DESC",
                 authors::COLUMNS,
                 wanted.sql,
                 query.limit

@@ -38,8 +38,8 @@ pub fn get_tools(config: &Config) -> Vec<Tool> {
 }
 
 pub fn search(db: &Database, args: &Value) -> Result<Value> {
-    let limit = get_number(args, "limit").unwrap_or(20).max(0);
-    let offset = get_number(args, "offset").unwrap_or(0).max(0);
+    let limit = get_number(args, "limit").unwrap_or(20).max(0) as usize;
+    let offset = get_number(args, "offset").unwrap_or(0).max(0) as usize;
     // One more than asked for shows whether there are more.
     let mut found = db.search(
         &require_string(args, "query")?,
@@ -48,8 +48,8 @@ pub fn search(db: &Database, args: &Value) -> Result<Value> {
         limit + 1,
         offset,
     )?;
-    let more = found.len() as i64 > limit;
-    found.truncate(limit as usize);
+    let more = found.len() > limit;
+    found.truncate(limit);
     let items: Vec<Value> = found
         .iter()
         .map(|found| {

@@ -1,0 +1,4 @@
+# How the SQLite that is built into the program is built. With "memory management" all connections read their pages under
+# one lock of the whole process, and readers side by side are ten times slower than alone.
+[env]
+LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_MEMORY_MANAGEMENT"

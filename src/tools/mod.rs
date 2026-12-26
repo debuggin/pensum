@@ -60,6 +60,13 @@ impl ToolHandler {
             .collect()
     }
 
+    /// Whether a tool only reads, so that it can be broken off without harm.
+    pub fn only_reads(&self, name: &str) -> bool {
+        self.tools
+            .iter()
+            .any(|tool| tool.name == name && only_reads(tool))
+    }
+
     /// Runs a tool and returns its answer as text. Who calls has to be known only for a change.
     pub async fn call(
         &self,

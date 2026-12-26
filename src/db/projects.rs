@@ -73,11 +73,8 @@ impl Database {
             }
             let used: Option<String> = change
                 .conn
-                .query_row(
-                    "SELECT name FROM projects WHERE prefix = ?1",
-                    [prefix],
-                    |row| row.get(0),
-                )
+                .prepare_cached("SELECT name FROM projects WHERE prefix = ?1")?
+                .query_row([prefix], |row| row.get(0))
                 .optional()?;
             if let Some(other) = used {
                 return Err(ToolError::invalid_value(
@@ -176,14 +173,17 @@ impl Database {
     }
 
     fn project_view(&self, project: Project) -> Result<ProjectView> {
-        let states = &self.config.states;
         Ok(ProjectView {
             memories: named_by(&self.conn, Of::Project(project.number))?,
-            unfinished: self.conn.query_row(
-                "SELECT COUNT(*) FROM items WHERE project = ?1 AND state NOT IN (?2, ?3)",
-                params![project.number, states.done, states.dropped],
-                |row| row.get(0),
-            )?,
+            unfinished: self
+                .conn
+                .prepare_cached(
+                    "SELECT COUNT(*) FROM items
+                     WHERE project = ?1 AND state IN (SELECT value FROM json_each(?2))",
+                )?
+                .query_row(params![project.number, self.unfinished_states()], |row| {
+                    row.get(0)
+                })?,
             name: project.name,
             prefix: project.prefix,
         })

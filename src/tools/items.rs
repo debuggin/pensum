@@ -375,6 +375,8 @@ pub fn list(db: &Database, args: &Value) -> Result<Value> {
     // What rests on a memory is asked for when that one was replaced, wherever it is.
     let everywhere = !memories.is_empty() && get_string(args, "project").is_none();
     let project = (!everywhere).then(|| project(db, args)).transpose()?;
+    let number = |key, default| get_number(args, key).unwrap_or(default).max(0) as usize;
+    let (limit, offset) = (number("limit", LIMIT), number("offset", 0));
     let found = db.list(&ListQuery {
         project: project.clone(),
         kinds: get_strings(args, "kind").unwrap_or_default(),
@@ -387,13 +389,12 @@ pub fn list(db: &Database, args: &Value) -> Result<Value> {
         ready: get_bool(args, "ready"),
         blocked: get_bool(args, "blocked"),
         lacking: get_bool(args, "lacking"),
+        limit,
+        offset,
     })?;
-    let limit = get_number(args, "limit").unwrap_or(LIMIT).max(0) as usize;
-    let offset = get_number(args, "offset").unwrap_or(0).max(0) as usize;
     let items = found
+        .items
         .iter()
-        .skip(offset)
-        .take(limit)
         .map(|listed| {
             let mut line = line(db, &listed.item, &listed.urgency, &listed.blocked_by)?;
             if let Some(missing) = &listed.missing {
@@ -405,7 +406,7 @@ pub fn list(db: &Database, args: &Value) -> Result<Value> {
             Ok(Value::Object(line))
         })
         .collect::<Result<Vec<Value>>>()?;
-    let mut answer = json!({ "total": found.len(), "offset": offset, "items": items });
+    let mut answer = json!({ "total": found.total, "offset": offset, "items": items });
     if !memories.is_empty() {
         let projects = db.projects()?.into_iter().filter(|one| {
             project.as_ref().is_none_or(|name| *name == one.name)

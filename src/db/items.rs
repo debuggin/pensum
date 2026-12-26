@@ -1,6 +1,5 @@
 //! Items: making and changing them, and what follows when one is finished.
 
-use super::graph::Direction;
 use super::memories::Of;
 use super::{Change, Database, ids, json_list, projects, rows, run, search};
 use crate::config::a;
@@ -200,12 +199,22 @@ impl Change<'_> {
         let mut settled = Vec::new();
         while let Some(number) = place {
             let holder = db.item(number)?;
-            let held = db.neighbours(number, Direction::Below)?;
-            let (to, why) = if held.iter().any(|item| !states.is_finished(&item.state)) {
+            // Of what it holds: whether anything is unfinished, whether anything was done, and whether there is any.
+            let (open, done, any): (bool, bool, bool) = self
+                .conn
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM items WHERE place = ?1 AND state IN (SELECT value FROM json_each(?2))),
+                         EXISTS(SELECT 1 FROM items WHERE place = ?1 AND state = ?3),
+                         EXISTS(SELECT 1 FROM items WHERE place = ?1)",
+                )?
+                .query_row(params![number, db.unfinished_states(), states.done], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?;
+            let (to, why) = if open {
                 (&states.new, "something that it holds is not finished")
-            } else if held.iter().any(|item| item.state == states.done) {
+            } else if done {
                 (&states.done, "all that it holds is finished")
-            } else if !held.is_empty() {
+            } else if any {
                 (&states.dropped, "all that it holds is finished")
             } else {
                 (&states.new, "it holds nothing")
@@ -213,7 +222,7 @@ impl Change<'_> {
             let finished = states.is_finished(&holder.state);
             let stays = holder.state == *to
                 || (*to == states.new && !finished)
-                || (held.is_empty() && holder.state == states.dropped);
+                || (!any && holder.state == states.dropped);
             if stays {
                 break;
             }
@@ -280,8 +289,9 @@ impl Change<'_> {
             "WITH RECURSIVE waited(n) AS (
                  SELECT d.item FROM json_each(?1) f JOIN needs d ON d.needs = f.value
                  UNION SELECT i.number FROM waited JOIN items i ON i.place = waited.n)
-             SELECT i.number, i.id FROM waited JOIN items i ON i.number = waited.n
-             WHERE i.state = ?2 AND i.kind IN (SELECT value FROM json_each(?3)) ORDER BY i.number",
+             SELECT i.number, i.id FROM items i
+             WHERE i.number IN (SELECT n FROM waited) AND i.state = ?2
+                 AND i.kind IN (SELECT value FROM json_each(?3)) ORDER BY i.number",
             params![
                 json_list(finished.iter().copied()),
                 self.config.states.new,

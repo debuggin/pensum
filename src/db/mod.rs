@@ -13,6 +13,8 @@ mod memories;
 mod projects;
 mod search;
 mod snapshot;
+#[cfg(test)]
+mod tests;
 
 pub use authors::AuthorFilter;
 pub use comments::{Activity, NewComment};
@@ -20,7 +22,7 @@ pub use graph::Direction;
 pub use history::HistoryQuery;
 pub use items::{ItemChange, NewItem, Updated};
 pub use links::Linked;
-pub use list::{ListQuery, Listed};
+pub use list::{ListQuery, Listed, Page};
 pub use projects::ProjectView;
 pub use search::Found;
 pub use snapshot::Snapshot;
@@ -33,7 +35,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 /// The version of the tables in `schema.sql`. A store of another version is refused.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
+
+/// How many prepared statements a connection keeps: all that the tools ask, each prepared once.
+const KEPT: usize = 128;
+
+/// After how many steps of a statement it is looked whether somebody still waits for the answer. These take about a
+/// tenth of a millisecond.
+const STEPS: i32 = 10_000;
 
 /// One connection to the store, with the settings that say what is in it.
 pub struct Database {
@@ -72,7 +81,7 @@ impl Database {
     }
 
     fn with(conn: Connection, config: Arc<Config>) -> Self {
-        conn.set_prepared_statement_cache_capacity(128);
+        conn.set_prepared_statement_cache_capacity(KEPT);
         Self { conn, config }
     }
 
@@ -154,6 +163,13 @@ impl Database {
         Ok(())
     }
 
+    /// The states of what is not finished, as a list for `json_each`.
+    fn unfinished_states(&self) -> String {
+        let states = &self.config.states;
+        let names = states.names().into_iter();
+        json_list(names.filter(|state| !states.is_finished(state)))
+    }
+
     pub fn config(&self) -> &Config {
         &self.config
     }
@@ -174,15 +190,18 @@ impl Database {
     }
 
     pub(crate) fn begin(&self) -> Result<()> {
-        Ok(self.conn.execute_batch("BEGIN IMMEDIATE")?)
+        run(&self.conn, "BEGIN IMMEDIATE", [])?;
+        Ok(())
     }
 
     pub(crate) fn commit(&self) -> Result<()> {
-        Ok(self.conn.execute_batch("COMMIT")?)
+        run(&self.conn, "COMMIT", [])?;
+        Ok(())
     }
 
     pub(crate) fn roll_back(&self) -> Result<()> {
-        Ok(self.conn.execute_batch("ROLLBACK")?)
+        run(&self.conn, "ROLLBACK", [])?;
+        Ok(())
     }
 
     fn change<T>(
@@ -202,8 +221,14 @@ impl Database {
         })
     }
 
-    /// Lets `f` read the store as it is at one moment, whatever others change meanwhile.
-    pub fn at_one_moment<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+    /// Lets `f` read the store as it is at one moment, whatever others change meanwhile. It ends early when nobody
+    /// waits for the answer any more.
+    pub fn at_one_moment<T>(
+        &self,
+        nobody_waits: impl FnMut() -> bool + Send + 'static,
+        f: impl FnOnce(&Self) -> Result<T>,
+    ) -> Result<T> {
+        self.conn.progress_handler(STEPS, Some(nobody_waits));
         let _moment = self.conn.unchecked_transaction()?;
         f(self)
     }
@@ -217,12 +242,12 @@ struct Part<'a> {
 
 impl<'a> Part<'a> {
     fn begin(conn: &'a Connection) -> Result<Self> {
-        conn.execute_batch("SAVEPOINT part")?;
+        run(conn, "SAVEPOINT part", [])?;
         Ok(Self { conn, kept: false })
     }
 
     fn keep(mut self) -> Result<()> {
-        self.conn.execute_batch("RELEASE part")?;
+        run(self.conn, "RELEASE part", [])?;
         self.kept = true;
         Ok(())
     }
@@ -256,6 +281,22 @@ impl Conditions {
         }
     }
 
+    /// Adds that a column has one of these values, unless there are none. One value alone is asked for as such: an index
+    /// then gives the rows in the order of its next column.
+    fn add_any<T>(&mut self, column: &str, values: &[T])
+    where
+        T: ToSql + Clone + Into<serde_json::Value> + 'static,
+    {
+        match values {
+            [] => {}
+            [value] => self.add(&format!("{column} = ?"), Some(value.clone())),
+            several => self.add(
+                &format!("{column} IN (SELECT value FROM json_each(?))"),
+                Some(json_list(several.iter().cloned())),
+            ),
+        }
+    }
+
     fn always(&mut self, condition: &str) {
         self.sql.push_str(" AND ");
         self.sql.push_str(condition);
@@ -277,6 +318,11 @@ fn rows<T>(
         .prepare_cached(sql)?
         .query_map(params, parse)?
         .collect::<rusqlite::Result<_>>()?)
+}
+
+/// A row of two numbers.
+fn pair(row: &Row) -> rusqlite::Result<(i64, i64)> {
+    Ok((row.get(0)?, row.get(1)?))
 }
 
 /// Runs a statement and returns how many rows it changed.

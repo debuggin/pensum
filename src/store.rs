@@ -90,13 +90,25 @@ impl Store {
         self.hand_in(f)?.get().await
     }
 
-    /// Asks the store; all that `f` reads is from one moment.
+    /// Asks the store; all that `f` reads is from one moment. The question ends when this is dropped.
     pub async fn ask<T: Send + 'static>(
         &self,
         f: impl FnOnce(&Database) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let (answer, answered) = oneshot::channel();
-        let question: Question = Box::new(move |db| drop(answer.send(db.at_one_moment(f))));
+        let question: Question = Box::new(move |db| {
+            // Who asked may be gone before it is answered.
+            if answer.is_closed() {
+                return;
+            }
+            let answer = Arc::new(answer);
+            let asker = Arc::downgrade(&answer);
+            let nobody_waits = move || asker.upgrade().is_none_or(|answer| answer.is_closed());
+            let answered = db.at_one_moment(nobody_waits, f);
+            if let Some(answer) = Arc::into_inner(answer) {
+                drop(answer.send(answered));
+            }
+        });
         self.questions
             .try_send(question)
             .ok()
