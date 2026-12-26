@@ -7,13 +7,10 @@ use crate::types::{Author, Project};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-const MAX_PREFIX: usize = 8;
-
 /// A project as it is shown.
 #[derive(Debug, Clone)]
 pub struct ProjectView {
     pub name: String,
-    pub prefix: String,
     /// They hold for everything in it.
     pub memories: Vec<String>,
     /// How many of its items are not finished.
@@ -24,7 +21,6 @@ fn parse(row: &Row) -> rusqlite::Result<Project> {
     Ok(Project {
         number: row.get("number")?,
         name: row.get("name")?,
-        prefix: row.get("prefix")?,
     })
 }
 
@@ -57,44 +53,23 @@ impl Database {
         &self,
         author: &Author,
         name: &str,
-        prefix: &str,
         memories: &[String],
     ) -> Result<ProjectView> {
         self.change(author, None, |change| {
             check_name(change, name)?;
-            let fits = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
-            if prefix.is_empty() || prefix.len() > MAX_PREFIX || !prefix.chars().all(fits) {
-                return Err(ToolError::invalid_value(
-                    "prefix",
-                    format!("the prefix has 1 to {MAX_PREFIX} small letters and digits"),
-                )
-                .into());
-            }
-            let used: Option<String> = change
-                .conn
-                .prepare_cached("SELECT name FROM projects WHERE prefix = ?1")?
-                .query_row([prefix], |row| row.get(0))
-                .optional()?;
-            if let Some(other) = used {
-                return Err(ToolError::invalid_value(
-                    "prefix",
-                    format!("the ids of the project '{other}' begin with '{prefix}' already"),
-                )
-                .into());
-            }
             run(
                 change.conn,
-                "INSERT INTO projects (name, prefix) VALUES (?1, ?2)",
-                [name, prefix],
+                "INSERT INTO projects (name) VALUES (?1)",
+                [name],
             )?;
             let number = change.conn.last_insert_rowid();
-            change.record_project(number, "created", None, Some(prefix))?;
+            change.record_project(number, "created", None, None)?;
             change.set_memories(Of::Project(number), memories)?;
             self.project_view(by_number(change.conn, number)?)
         })
     }
 
-    /// Changes the name of a project, and adds and takes away memories. Its prefix stays, because the ids of its items have it.
+    /// Changes the name of a project, and adds and takes away memories.
     pub fn update_project(
         &self,
         author: &Author,
@@ -168,7 +143,7 @@ impl Database {
             1 => Ok(names.remove(0)),
             0 => Err(ToolError::new(
                 ErrorCode::NotFound,
-                "There is no project yet. add(kind=\"project\", title=\"...\", prefix=\"...\") makes one",
+                "There is no project yet. add(kind=\"project\", title=\"...\") makes one",
             )
             .into()),
             _ => Err(ToolError::invalid_value(
@@ -204,7 +179,6 @@ impl Database {
                     row.get(0)
                 })?,
             name: project.name,
-            prefix: project.prefix,
         })
     }
 

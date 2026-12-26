@@ -3,7 +3,7 @@
 //! A list is found by numbers only, from the indexes. Only what is shown is then read whole.
 
 use super::items::parse_item;
-use super::{Conditions, Database, json_list, rows};
+use super::{Conditions, Database, json_list, memories, rows};
 use crate::types::{Item, Urgency};
 use anyhow::Result;
 use std::collections::HashMap;
@@ -62,6 +62,9 @@ impl Database {
 
     /// The conditions on the table `items i` that what is asked for sets.
     pub(super) fn wanted(&self, query: &ListQuery) -> Result<Conditions> {
+        for memory in &query.memories {
+            memories::check("memory", memory)?;
+        }
         let mut wanted = Conditions::default();
         let project = query.project.as_ref();
         let project = project.map(|name| self.project(name)).transpose()?;

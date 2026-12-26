@@ -21,8 +21,7 @@ CREATE TABLE authors (
 
 CREATE TABLE projects (
     number INTEGER PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE CHECK (name <> ''),
-    prefix TEXT NOT NULL UNIQUE CHECK (prefix <> '') -- of the ids of its items
+    name TEXT NOT NULL UNIQUE CHECK (name <> '')
 ) STRICT;
 
 CREATE TABLE items (
@@ -37,7 +36,8 @@ CREATE TABLE items (
     priority INTEGER NOT NULL,
     holder INTEGER REFERENCES authors(number),
     UNIQUE (project, number), -- the newest of a project
-    FOREIGN KEY (project, place) REFERENCES items(project, number) -- the place is in the same project
+    -- The place is in the same project; an item that goes to another takes along all that stands in it.
+    FOREIGN KEY (project, place) REFERENCES items(project, number) ON UPDATE CASCADE
 ) STRICT;
 -- Every item with the name of its place, as everything that reads one takes it.
 CREATE VIEW items_shown AS
@@ -114,7 +114,7 @@ CREATE TABLE history (
     old TEXT,
     new TEXT,
     reason TEXT,
-    FOREIGN KEY (project, item) REFERENCES items(project, number)
+    FOREIGN KEY (project, item) REFERENCES items(project, number) ON UPDATE CASCADE
 ) STRICT;
 -- The changes of an item.
 CREATE INDEX history_item ON history(item);

@@ -12,7 +12,7 @@ pub fn count(items: usize) -> String {
     format!("{items} item{}", if items == 1 { "" } else { "s" })
 }
 
-/// An item in one line: "al-2z25b task P1: Title".
+/// An item in one line: "p-2z25b task P1: Title".
 pub fn head(item: &Item, priority: i64) -> String {
     format!("{} {} P{priority}: {}", item.id, item.kind, item.title)
 }
@@ -197,8 +197,8 @@ pub fn brief(db: &Database, item: &Item, me: Option<&Author>, old_texts: bool) -
 /// What is in a project: its unfinished items that hold others, each below the one it stands in.
 pub fn project(db: &Database, project: &ProjectView) -> Result<String> {
     let mut lines = vec![format!(
-        "{}, a project; its ids begin with {}-; not finished in it: {}",
-        project.name, project.prefix, project.unfinished
+        "{}, a project; not finished in it: {}",
+        project.name, project.unfinished
     )];
     if !project.memories.is_empty() {
         lines.push(format!(

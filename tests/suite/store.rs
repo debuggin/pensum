@@ -39,10 +39,7 @@ async fn server(name: &str) -> Server {
     let tools = Arc::new(ToolHandler::new(store.clone(), meaning, &config));
     let server = Server { store, tools, path };
     server
-        .ok(
-            "add",
-            json!({ "kind": "project", "title": "Alpha", "prefix": "al" }),
-        )
+        .ok("add", json!({ "kind": "project", "title": "Alpha" }))
         .await;
     server
 }

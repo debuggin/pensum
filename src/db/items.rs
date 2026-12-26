@@ -2,9 +2,10 @@
 
 use super::graph::Direction;
 use super::memories::{Of, named_by};
-use super::{Change, Database, ids, json_list, projects, rows, run, search, vectors};
+use super::{Change, Database, ids, json_list, rows, run, search, vectors};
 use crate::config::{TITLE, a};
 use crate::error::{ErrorCode, ToolError};
+use crate::ids::new_ids;
 use crate::types::{Author, Item, ms_to_text};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, Row, params};
@@ -520,8 +521,7 @@ impl Database {
             change.check_title(&new.title)?;
             change.check_priority(priority)?;
             let (project, holder) = change.place(self, &new.kind, place)?;
-            let prefix = projects::by_number(change.conn, project)?.prefix;
-            let (id, long_id) = ids::new_ids(change.conn, &prefix)?;
+            let (id, long_id) = new_ids(change.conn, ids::LETTER, "items")?;
             run(
                 change.conn,
                 "INSERT INTO items (id, long_id, project, place, kind, title, state, priority)

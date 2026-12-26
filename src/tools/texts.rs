@@ -108,7 +108,7 @@ pub fn all(config: &Config) -> Vec<Tool> {
         .map(|(name, kind)| format!("{name}: {}", kind.help))
         .collect();
     let what = format!(
-        "{}. {PROJECT}: the top of everything, with a title and a prefix",
+        "{}. {PROJECT}: the top of everything, with a title",
         what.join(". ")
     );
 
@@ -128,10 +128,6 @@ pub fn all(config: &Config) -> Vec<Tool> {
         ("memories", list("The ids of the memories it rests on")),
     ];
     add.extend(fields(config, |_, _, field| !field.at_end));
-    add.push((
-        "prefix",
-        text("project: what the ids in it begin with, up to 8 small letters and digits"),
-    ));
 
     let mut change = vec![
         ("id", id()),

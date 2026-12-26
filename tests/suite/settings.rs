@@ -193,7 +193,7 @@ kinds:
 #[test]
 fn a_field_added_to_one_kind_in_the_file_is_there_for_that_kind_only() {
     let caller = Caller::with(WITH_A_RISK);
-    caller.project("Alpha", "al");
+    caller.project("Alpha");
     let epic = caller.make("epic", "e", "Alpha");
     let task = caller.make_with("task", "t", &epic, json!({ "risk": "it may be late" }));
     assert_eq!(caller.get(&task)["risk"], "it may be late");
@@ -231,7 +231,7 @@ fn a_store_goes_on_with_a_field_more_and_not_with_one_less_that_has_texts() {
     let path = file("fields");
     let task = {
         let caller = opened(&path, "gates: []").unwrap();
-        caller.project("Alpha", "al");
+        caller.project("Alpha");
         let epic = caller.make("epic", "e", "Alpha");
         caller.make_with("task", "t", &epic, json!({ "description": "a kettle" }))
     };
@@ -255,7 +255,7 @@ fn a_store_with_a_state_or_priority_the_settings_lack_is_refused() {
     let path = file("levels");
     {
         let caller = opened(&path, "gates: []").unwrap();
-        caller.project("Alpha", "al");
+        caller.project("Alpha");
         caller.make("epic", "e", "Alpha");
     }
     let Err(e) = opened(&path, "priorities:\n  0: now\n  1: later\n") else {

@@ -5,6 +5,7 @@ pub mod config;
 pub mod db;
 pub mod embed;
 pub mod error;
+mod ids;
 pub mod meaning;
 pub mod store;
 pub mod tools;

@@ -469,7 +469,7 @@ fn an_epic_needs_memories_and_those_it_inherits_count() {
     let told = caller.refused("add", new("Alpha"));
     assert!(told.contains("- memories ("), "{told}");
     // A place that is not there is told as that.
-    let told = caller.refused("add", new("al-nowhere"));
+    let told = caller.refused("add", new("p-nowhere"));
     assert!(told.contains("neither an item nor a project"), "{told}");
     let top = caller.make_whole("epic", "top", "Alpha");
     let low = caller.make_with("epic", "low", &top, bare.clone());

@@ -64,8 +64,6 @@ impl fmt::Display for Author {
 pub struct Project {
     pub number: i64,
     pub name: String,
-    /// What the ids of its items begin with.
-    pub prefix: String,
 }
 
 /// An item without its texts and links.

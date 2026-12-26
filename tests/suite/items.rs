@@ -95,18 +95,19 @@ fn an_item_is_found_by_either_id_and_by_a_part_that_fits_one() {
     let caller = Caller::new();
     let epic = caller.make("epic", "first", "Alpha");
     let long = caller.get(&epic)["long_id"].as_str().unwrap().to_string();
-    assert_eq!(long.len(), 32);
-    for id in [&long, &epic, &epic[3..]] {
+    assert!(epic.starts_with("p-") && epic.len() == 7, "{epic}");
+    assert!(long.starts_with("70") && long.len() == 32, "{long}");
+    for id in [&long, &epic, &epic[2..]] {
         let shown = caller.ok("read", json!({ "id": id }));
         assert!(shown.starts_with(&epic), "{shown}");
     }
     let other = caller.make("epic", "second", "Alpha");
-    let told = caller.refused("read", json!({ "id": "al-" }));
+    let told = caller.refused("read", json!({ "id": "p-" }));
     assert!(
         told.contains("fits 2 items") && told.contains(&epic) && told.contains(&other),
         "{told}"
     );
-    for id in ["al-aaaaa", ""] {
+    for id in ["p-aaaaa", ""] {
         let told = caller.refused("read", json!({ "id": id }));
         assert!(
             told.contains("There is no item") && told.contains("find"),
@@ -118,7 +119,7 @@ fn an_item_is_found_by_either_id_and_by_a_part_that_fits_one() {
 #[test]
 fn nobody_gives_an_item_its_id() {
     let caller = Caller::new();
-    let args = json!({ "id": "al-mine", "kind": "epic", "title": "x", "priority": 1, "belongs_to": "Alpha" });
+    let args = json!({ "id": "p-mine", "kind": "epic", "title": "x", "priority": 1, "belongs_to": "Alpha" });
     assert!(caller.refused("add", args).contains("no argument 'id'"));
 }
 

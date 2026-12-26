@@ -81,10 +81,10 @@ fn what_has_landed_is_completed_in_one_call_by_who_landed_it() {
 #[test]
 fn all_that_rests_on_replaced_memories_is_found_in_one_call() {
     let caller = Caller::with_gates();
-    caller.project("Beta", "be");
+    caller.project("Beta");
     caller.ok(
         "add",
-        json!({ "kind": "project", "title": "Gamma", "prefix": "ga", "memories": ["old-1"] }),
+        json!({ "kind": "project", "title": "Gamma", "memories": ["old-1"] }),
     );
     let epic = |title: &str, place: &str, memory: &str| {
         caller.make_with(
@@ -133,11 +133,11 @@ fn all_that_rests_on_replaced_memories_is_found_in_one_call() {
 #[test]
 fn one_who_reads_a_memory_here_is_told_what_it_is() {
     let caller = Caller::new();
-    let epic = caller.make_with("epic", "epic", "Alpha", json!({ "memories": ["m-1"] }));
-    let told = caller.refused("read", json!({ "id": "m-1" }));
-    assert!(told.contains("'m-1' is a memory"), "{told}");
-    assert!(told.contains("find(memory=[\"m-1\"])"), "{told}");
-    let found = caller.ok("find", json!({ "memory": ["m-1"] }));
+    let epic = caller.make_with("epic", "epic", "Alpha", json!({ "memories": ["t-2z25b"] }));
+    let told = caller.refused("read", json!({ "id": "t-2z25b" }));
+    assert!(told.contains("'t-2z25b' is an id of tabula"), "{told}");
+    assert!(told.contains("find(memory=[\"t-2z25b\"])"), "{told}");
+    let found = caller.ok("find", json!({ "memory": ["t-2z25b"] }));
     assert!(found.contains(&epic), "{found}");
     let told = caller.refused("read", json!({ "id": "m-2" }));
     assert!(told.contains("There is no item 'm-2'"), "{told}");

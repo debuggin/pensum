@@ -4,6 +4,7 @@ use super::graph::{END, START, comes_before};
 use super::{Change, Database, ids, projects, run};
 use crate::config::a;
 use crate::error::{ErrorCode, ToolError};
+use crate::ids::of_another_tool;
 use crate::types::Item;
 use anyhow::Result;
 use rusqlite::params;
@@ -90,7 +91,10 @@ impl Change<'_> {
                 Some(refused) if refused.code == ErrorCode::NotFound => ToolError::new(
                     ErrorCode::NotFound,
                     format!(
-                        "'{place}' is neither an item nor a project. {}",
+                        "{}. {}",
+                        of_another_tool(place, ids::LETTER).unwrap_or_else(|| format!(
+                            "'{place}' is neither an item nor a project"
+                        )),
                         db.places(kind).unwrap_or_default()
                     ),
                 )
@@ -119,22 +123,12 @@ impl Change<'_> {
         Ok((holder.project, Some(holder)))
     }
 
-    /// Moves an item, with all it holds, to another place in its project.
+    /// Moves an item, with all it holds, to another place, also in another project.
     pub(super) fn move_to(&self, db: &Database, item: &Item, place: &str) -> Result<()> {
         let (project, holder) = self.place(db, &item.kind, place)?;
         let link = &self.config.links.place.name;
-        if project != item.project {
-            return Err(ToolError::invalid_value(
-                link,
-                format!(
-                    "{} cannot go to another project: its id has the prefix of its own",
-                    item.id
-                ),
-            )
-            .into());
-        }
         let to = holder.as_ref().map(|holder| holder.number);
-        if to == item.place {
+        if (project, to) == (item.project, item.place) {
             return Ok(());
         }
         // Without its old place first: what that one brought with it no longer counts.
@@ -156,8 +150,8 @@ impl Change<'_> {
         }
         run(
             self.conn,
-            "UPDATE items SET place = ?2 WHERE number = ?1",
-            params![item.number, to],
+            "UPDATE items SET project = ?2, place = ?3 WHERE number = ?1",
+            params![item.number, project, to],
         )?;
         let now = holder.map_or_else(|| place.to_string(), |holder| holder.id);
         self.record(item.number, link, Some(&item.stands_in), Some(&now))

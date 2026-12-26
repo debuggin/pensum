@@ -47,15 +47,12 @@ impl Caller {
 
     pub fn with_alpha(settings: &str) -> Self {
         let caller = Self::with(settings);
-        caller.project("Alpha", "al");
+        caller.project("Alpha");
         caller
     }
 
-    pub fn project(&self, name: &str, prefix: &str) {
-        self.ok(
-            "add",
-            json!({ "kind": "project", "title": name, "prefix": prefix }),
-        );
+    pub fn project(&self, name: &str) {
+        self.ok("add", json!({ "kind": "project", "title": name }));
     }
 
     /// Calls a tool as the server does. The error is what the caller reads.
@@ -213,7 +210,7 @@ impl Caller {
 /// stands before an empty line and is left out.
 pub fn titles(answer: &str) -> Vec<String> {
     let lines = answer.rsplit("\n\n").next().unwrap_or_default().lines();
-    let lines = lines.filter(|line| line.split('-').next().is_some_and(|start| start.len() == 2));
+    let lines = lines.filter(|line| line.starts_with("p-"));
     let titles = lines.filter_map(|line| line.split(" | ").next()?.split_once(": "));
     titles.map(|(_, title)| title.to_string()).collect()
 }

@@ -140,14 +140,13 @@ fn who_names_no_place_or_a_wrong_one_is_told_which_there_are() {
 #[test]
 fn two_projects_show_nothing_of_each_other() {
     let caller = Caller::new();
-    caller.project("Beta", "be");
+    caller.project("Beta");
     let (alpha, beta) = (
         caller.make("epic", "ea", "Alpha"),
         caller.make("epic", "eb", "Beta"),
     );
-    let a = caller.make_with("task", "a kettle", &alpha, json!({ "memories": ["m"] }));
-    let b = caller.make_with("task", "b kettle", &beta, json!({ "memories": ["m"] }));
-    assert!(a.starts_with("al-") && b.starts_with("be-"));
+    caller.make_with("task", "a kettle", &alpha, json!({ "memories": ["m"] }));
+    caller.make_with("task", "b kettle", &beta, json!({ "memories": ["m"] }));
 
     for (project, own, epic) in [("Alpha", "a kettle", "ea"), ("Beta", "b kettle", "eb")] {
         // The project is named by the call, or once by the settings of the client.
@@ -186,14 +185,125 @@ fn two_projects_show_nothing_of_each_other() {
             "{told}"
         );
     }
-    let told = caller.refused("change", json!({ "id": a, "belongs_to": beta }));
-    assert!(told.contains("another project"), "{told}");
+}
+
+#[test]
+fn an_item_goes_to_another_project_with_all_it_holds_its_ids_and_its_links() {
+    let caller = Caller::new();
+    caller.project("Beta");
+    for (project, memory) in [("Alpha", "m-alpha"), ("Beta", "m-beta")] {
+        caller.ok("change", json!({ "id": project, "memories": [memory] }));
+    }
+    let [top, middle, low, task] = three_deep(&caller);
+    let before = caller.make("task", "before", &top);
+    let after = caller.make_with("task", "after", &top, json!({ "depends_on": [task] }));
+    caller.ok("change", json!({ "id": task, "depends_on": [before] }));
+    caller.ok("comment", json!({ "id": task, "text": "said" }));
+    let there = [&middle, &low, &task].map(|id| (caller.get(id), caller.history(id)));
+
+    // From its place in an epic to the top of the other project.
+    caller.ok("change", json!({ "id": middle, "belongs_to": "Beta" }));
+    assert_eq!(caller.get(&middle)["belongs_to"], "Beta");
+    let moved = caller.history(&middle).pop().unwrap();
+    assert_eq!(
+        [&moved["old"], &moved["new"]],
+        [&json!(top), &json!("Beta")]
+    );
+    for (id, (was, history)) in [&middle, &low, &task].into_iter().zip(&there) {
+        let is = caller.get(id);
+        for same in [
+            "id",
+            "long_id",
+            "depends_on",
+            "makes_possible",
+            "holds",
+            "comments",
+        ] {
+            assert_eq!(is[same], was[same], "{same}");
+        }
+        assert_eq!(caller.history(id)[..history.len()], history[..]);
+        let memories = is["memories"].as_array().unwrap();
+        assert_eq!(memories.last().unwrap(), &json!(["m-beta", "Beta"]));
+        assert!(!memories.contains(&json!(["m-alpha", "Alpha"])));
+    }
+    assert_eq!(caller.get(&task)["depends_on"], json!([before]));
+    assert_eq!(caller.get(&task)["makes_possible"], json!([after]));
+    let of = |project: &str| caller.titles(json!({ "project": project }));
+    assert_eq!(of("Beta"), ["work", "low", "middle"]);
+    assert_eq!(of("Alpha"), ["after", "before", "top"]);
+
+    // From the top of one to the top of the other, and a single one into an epic there.
+    caller.ok("change", json!({ "id": middle, "belongs_to": "Alpha" }));
+    assert_eq!(of("Beta"), Vec::<String>::new());
+    caller.ok("change", json!({ "id": middle, "belongs_to": "Beta" }));
+    caller.ok("change", json!({ "id": after, "belongs_to": low }));
+    assert_eq!(of("Beta"), ["after", "work", "low", "middle"]);
+    // What is exported so comes in again.
+    let other = Caller::with("gates: []");
+    other.db.import(&caller.db.export().unwrap()).unwrap();
+    assert_eq!(other.get(&task), caller.get(&task));
+}
+
+#[test]
+fn an_id_of_another_tool_is_refused_with_whose_it_is() {
+    let caller = Caller::new();
+    let epic = caller.make("epic", "e", "Alpha");
+    let task = caller.make("task", "t", &epic);
+    let long = |start: &str| format!("{start}{}", "0".repeat(30));
+    let new = |more: Value| {
+        let mut args = json!({ "kind": "task", "title": "x", "priority": 1, "belongs_to": epic });
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        args
+    };
+    for (id, whose) in [
+        ("t-2z25b".to_string(), "tabula"),
+        (long("74"), "tabula"),
+        ("f-2z25b".to_string(), "forma"),
+    ] {
+        for (tool, args) in [
+            ("read", json!({ "id": id })),
+            ("claim", json!({ "id": id })),
+            ("change", json!({ "id": task, "depends_on": [id] })),
+            ("change", json!({ "id": task, "belongs_to": id })),
+            ("add", new(json!({ "makes_possible": [id] }))),
+        ] {
+            let told = caller.refused(tool, args);
+            assert!(
+                told.contains(&format!("'{id}' is an id of {whose}")),
+                "{told}"
+            );
+        }
+    }
+    let long_id = caller.get(&task)["long_id"].as_str().unwrap().to_string();
+    for (id, whose) in [
+        (task.as_str(), "pensum"),
+        (long_id.as_str(), "pensum"),
+        ("f-2z25b", "forma"),
+    ] {
+        for (tool, args) in [
+            ("add", new(json!({ "memories": [id] }))),
+            ("change", json!({ "id": task, "memories": [id] })),
+            ("change", json!({ "id": "Alpha", "memories": [id] })),
+            ("find", json!({ "memory": [id] })),
+        ] {
+            let told = caller.refused(tool, args);
+            assert!(
+                told.contains(&format!("'{id}' is an id of {whose}")),
+                "{told}"
+            );
+        }
+    }
+    for id in ["t-2z25b".to_string(), long("74")] {
+        caller.ok("change", json!({ "id": task, "memories": [id] }));
+    }
 }
 
 #[test]
 fn a_link_across_projects_orders_the_work_and_carries_the_urgency() {
     let caller = Caller::new();
-    caller.project("Beta", "be");
+    caller.project("Beta");
     let (alpha, beta) = (
         caller.make("epic", "ea", "Alpha"),
         caller.make("epic", "eb", "Beta"),
@@ -229,21 +339,15 @@ fn a_project_is_made_read_and_changed_like_an_item() {
     let caller = Caller::with("");
     let told = caller.refused("next", json!({}));
     assert!(told.contains("add(kind=\"project\""), "{told}");
-    let told = caller.refused("add", json!({ "kind": "project", "title": "Alpha" }));
-    assert!(told.contains("prefix="), "{told}");
-    caller.project("Alpha", "al");
-    for (name, prefix, why) in [
-        ("Alpha", "x", "already"),
-        ("Beta", "al", "already"),
-        ("Beta", "Be", "small letters"),
-        ("Beta", "", "small letters"),
-        (" Beta", "be", "one line"),
-    ] {
-        let args = json!({ "kind": "project", "title": name, "prefix": prefix });
+    let told = caller.refused("add", json!({ "kind": "project" }));
+    assert!(told.contains("needs a title"), "{told}");
+    caller.project("Alpha");
+    for (name, why) in [("Alpha", "already"), (" Beta", "one line")] {
+        let args = json!({ "kind": "project", "title": name });
         let told = caller.refused("add", args);
         assert!(told.contains(why), "{told}");
     }
-    let args = json!({ "kind": "project", "title": "Beta", "prefix": "be", "priority": 1 });
+    let args = json!({ "kind": "project", "title": "Beta", "priority": 1 });
     assert!(
         caller
             .refused("add", args)
@@ -264,7 +368,7 @@ fn a_project_is_made_read_and_changed_like_an_item() {
     assert_eq!(
         caller.ok("read", json!({ "id": "Gamma" })),
         format!(
-            "Gamma, a project; its ids begin with al-; not finished in it: 3\n\
+            "Gamma, a project; not finished in it: 3\n\
              memories that hold for all in it: n\n- {top} epic P3: top\n  - {low} epic P3: low"
         )
     );

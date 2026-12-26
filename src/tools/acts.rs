@@ -34,9 +34,6 @@ pub fn add(db: &Database, author: &Author, args: &Value) -> Result<String> {
     if kind == PROJECT {
         return add_project(db, author, args);
     }
-    if args.get("prefix").is_some() {
-        return Err(ToolError::invalid_value("prefix", "only a project has one").into());
-    }
     let new = NewItem {
         title: get_string(args, "title").unwrap_or_default(),
         priority: get_number(args, "priority"),
@@ -67,19 +64,16 @@ pub fn add(db: &Database, author: &Author, args: &Value) -> Result<String> {
 }
 
 fn add_project(db: &Database, author: &Author, args: &Value) -> Result<String> {
-    only_these(args, &["kind", "title", "prefix", "memories"])?;
-    let (Some(name), Some(prefix)) = (get_string(args, "title"), get_string(args, "prefix")) else {
+    only_these(args, &["kind", "title", "memories"])?;
+    let Some(name) = get_string(args, "title") else {
         return Err(ToolError::new(
             ErrorCode::Invalid,
-            "A project needs both: add(kind=\"project\", title=\"<its name>\", prefix=\"<what the ids in it begin with, up to 8 small letters and digits>\")",
+            "A project needs a title: add(kind=\"project\", title=\"<its name>\")",
         )
         .into());
     };
-    let made = db.create_project(author, &name, &prefix, &get_strings(args, "memories"))?;
-    Ok(format!(
-        "added the project {}; its ids begin with {}-",
-        made.name, made.prefix
-    ))
+    let made = db.create_project(author, &name, &get_strings(args, "memories"))?;
+    Ok(format!("added the project {}", made.name))
 }
 
 /// Refuses what a project does not have.
@@ -92,7 +86,7 @@ fn only_these(args: &Value, names: &[&str]) -> Result<()> {
         None => Ok(()),
         Some(_) => Err(ToolError::new(
             ErrorCode::Invalid,
-            format!("A project has no {foreign:?}; it has a title, a prefix and memories"),
+            format!("A project has no {foreign:?}; it has a title and memories"),
         )
         .into()),
     }

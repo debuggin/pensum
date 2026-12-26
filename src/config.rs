@@ -19,14 +19,13 @@ pub const CONFIG_PATH_VAR: &str = "PENSUM_CONFIG_PATH";
 
 /// What an item has whatever its kind, the arguments beside it, and the columns the search table keeps for itself. No
 /// field or link can bear one of these names.
-const TAKEN: [&str; 21] = [
+const TAKEN: [&str; 20] = [
     "id",
     "kind",
     "title",
     "state",
     "priority",
     "project",
-    "prefix",
     "memories",
     "memory",
     "reason",

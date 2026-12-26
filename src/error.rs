@@ -30,7 +30,7 @@ pub struct ToolError {
 /// What an item lacks, all of it, and the call that puts it right.
 #[derive(Debug)]
 pub struct Missing {
-    /// What cannot be: "al-1 cannot be completed".
+    /// What cannot be: "p-2z25b cannot be completed".
     pub what: String,
     pub lacks: Vec<Lack>,
     pub put_right: String,

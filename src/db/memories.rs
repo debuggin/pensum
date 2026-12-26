@@ -1,10 +1,15 @@
 //! The memories an item or a project rests on. Those of a project and of what an item stands in hold for it too.
 
 use super::{Change, Database, rows, run};
+use crate::config::MEMORIES;
 use crate::error::ToolError;
+use crate::ids::of_another_tool;
 use crate::types::{Item, Memory};
 use anyhow::Result;
 use rusqlite::{Connection, params};
+
+/// What the ids of memories begin with.
+const MEMORY_LETTER: u8 = b't';
 
 /// Whose memories they are.
 #[derive(Clone, Copy)]
@@ -31,6 +36,18 @@ pub(super) fn named_by(conn: &Connection, of: Of) -> Result<Vec<String>> {
     rows(conn, sql, [number], |row| row.get(0))
 }
 
+/// Refuses what cannot be the id of a memory, given in this argument.
+pub(super) fn check(argument: &str, memory: &str) -> Result<()> {
+    let why = if memory.is_empty() || memory.contains(char::is_whitespace) {
+        format!("'{memory}' is no id of a memory")
+    } else if let Some(told) = of_another_tool(memory, MEMORY_LETTER) {
+        told
+    } else {
+        return Ok(());
+    };
+    Err(ToolError::invalid_value(argument, why).into())
+}
+
 impl Change<'_> {
     /// Puts these memories in place of those there are.
     pub(super) fn set_memories(&self, of: Of, memories: &[String]) -> Result<()> {
@@ -45,13 +62,7 @@ impl Change<'_> {
             params![item, project],
         )?;
         for memory in memories {
-            if memory.is_empty() || memory.contains(char::is_whitespace) {
-                return Err(ToolError::invalid_value(
-                    "memories",
-                    format!("'{memory}' is no id of a memory"),
-                )
-                .into());
-            }
+            check(MEMORIES, memory)?;
             run(
                 self.conn,
                 "INSERT OR IGNORE INTO memories (item, project, memory) VALUES (?1, ?2, ?3)",

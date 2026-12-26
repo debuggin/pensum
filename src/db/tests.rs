@@ -15,10 +15,9 @@ use std::time::Duration;
 
 /// Every index of the tables, with one of the questions it is there for. An index that is not here is one too many; one
 /// that no question uses is as good as taken away.
-const INDEXES: [&str; 18] = [
+const INDEXES: [&str; 17] = [
     "sqlite_autoindex_authors_1", // the number of who makes a change; all of a conversation
     "sqlite_autoindex_projects_1", // a project by its name
-    "sqlite_autoindex_projects_2", // whether a prefix is taken
     "sqlite_autoindex_items_1",   // an item by its short id
     "sqlite_autoindex_items_2",   // an item by its long id
     "sqlite_autoindex_items_3",   // the newest of a project
@@ -69,7 +68,7 @@ pub(super) fn asked() -> Database {
     ask(
         &db,
         "add",
-        json!({ "kind": "project", "title": "Alpha", "prefix": "al", "memories": ["m"] }),
+        json!({ "kind": "project", "title": "Alpha", "memories": ["m"] }),
     );
     let add = |args: Value| {
         ask(&db, "add", args);
@@ -219,7 +218,7 @@ fn the_tables_refuse_what_cannot_be() {
     let db = asked();
     run(
         &db.conn,
-        "INSERT INTO projects (number, name, prefix) VALUES (2, 'Other', 'ot')",
+        "INSERT INTO projects (number, name) VALUES (2, 'Other')",
         [],
     )
     .unwrap();
@@ -233,10 +232,8 @@ fn the_tables_refuse_what_cannot_be() {
         ("an agent without a conversation", format!("{author} ('', 'r', 'm', '')")),
         ("a person that is an agent", format!("{author} ('Kim', 'r', 'm', 'c')")),
         ("an author twice", format!("{author} ('', 'r', 'm', 'c')")),
-        ("a project without a name", "INSERT INTO projects (name, prefix) VALUES ('', 'x')".into()),
-        ("a project without a prefix", "INSERT INTO projects (name, prefix) VALUES ('x', '')".into()),
-        ("a name twice", "INSERT INTO projects (name, prefix) VALUES ('Beta', 'x')".into()),
-        ("a prefix twice", "INSERT INTO projects (name, prefix) VALUES ('x', 'al')".into()),
+        ("a project without a name", "INSERT INTO projects (name) VALUES ('')".into()),
+        ("a name twice", "INSERT INTO projects (name) VALUES ('Beta')".into()),
         ("a short id twice", "UPDATE items SET id = (SELECT id FROM items WHERE number = 1) WHERE number = 2".into()),
         ("a long id twice", "UPDATE items SET long_id = (SELECT long_id FROM items WHERE number = 1) WHERE number = 2".into()),
         ("an item without a title", format!("{item} ('a', 'a', 'task', 'open', 1, '', 1, 1, NULL)")),
@@ -343,7 +340,7 @@ fn a_store_from_before_the_first_use_and_an_export_of_another_version_are_refuse
     let config = Arc::new(Config::default());
     let path = path("version");
     let store = Database::open(&path, config.clone()).unwrap();
-    store.create_project(&agent(), "Alpha", "al", &[]).unwrap();
+    store.create_project(&agent(), "Alpha", &[]).unwrap();
     let mut export = store.export().unwrap();
     let older = super::moves::NOW.first - 1;
     run(&store.conn, &format!("PRAGMA user_version = {older}"), []).unwrap();

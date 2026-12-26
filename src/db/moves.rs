@@ -36,19 +36,8 @@ pub(super) struct Step {
 /// A change of `schema.sql` is a new step here; the version follows from it.
 pub(super) const NOW: Tables = Tables {
     schema: include_str!("schema.sql"),
-    first: 5,
-    steps: &[
-        // An agent may have no model.
-        Step {
-            sql: "",
-            changes: &[],
-        },
-        // An item has a vector.
-        Step {
-            sql: "",
-            changes: &[],
-        },
-    ],
+    first: 8,
+    steps: &[],
 };
 
 impl Tables<'_> {
