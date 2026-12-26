@@ -199,12 +199,12 @@ pub fn all(config: &Config) -> Vec<Tool> {
         tool(
             "find",
             true,
-            "Finds items by the words in them. Look here before you add one: it may be there already. Without questions it lists all that fit the rest, the newest first.",
+            "Finds items by what a question means and by the words in them, the best first. Look here before you add one: it may be there already. There is always a nearest one; whether it is what you mean its title tells, or read. Without questions it lists all that fit the rest, the newest first.",
             vec![
                 (
                     "questions",
                     list(
-                        "One thing in each; each is searched alone. Say it in the words the item may have",
+                        "One thing in each; each is searched alone. An id, the hash of a commit or one word alone finds what has it",
                     ),
                 ),
                 ("state", list_of(&states.names(), "Only in these states")),

@@ -2,6 +2,7 @@
 
 use super::{Caller, get_number, get_string, get_strings, require_string, show};
 use crate::db::{Database, ListQuery, ProjectView};
+use crate::meaning::Near;
 use anyhow::Result;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -13,6 +14,8 @@ const OWN: usize = 5;
 /// How many answers find gives to each question, and how many items without one.
 const ANSWERS: usize = 5;
 const LISTED: usize = 20;
+/// How many items add names that are near the new one.
+const NEAREST: usize = 3;
 
 fn limit(args: &Value, usual: usize) -> usize {
     get_number(args, "limit").map_or(usual, |limit| limit.max(1) as usize)
@@ -87,7 +90,8 @@ pub fn read(db: &Database, caller: &Caller, args: &Value) -> Result<String> {
     show::brief(db, &db.find(&id)?, caller.author.as_ref().ok(), old_texts)
 }
 
-pub fn find(db: &Database, caller: &Caller, args: &Value) -> Result<String> {
+/// `near` has for each question how near the items lie to it.
+pub fn find(db: &Database, caller: &Caller, args: &Value, near: &[Near]) -> Result<String> {
     let given = get_string(args, "project");
     let memories = get_strings(args, "memory");
     // What rests on a memory is asked for when that one was replaced, wherever it is.
@@ -136,13 +140,18 @@ pub fn find(db: &Database, caller: &Caller, args: &Value) -> Result<String> {
         let number = at + 1;
         answer.push(format!("## {number}. {question}"));
         let (items, texts): (Vec<i64>, Vec<_>) = db
-            .search(question, &query, limit(args, ANSWERS))?
+            .search(
+                question,
+                near.get(at).map_or(&[], Vec::as_slice),
+                &query,
+                limit(args, ANSWERS),
+            )?
             .into_iter()
             .map(|found| (found.item.number, found.text))
             .unzip();
         if items.is_empty() {
             answer.push(
-                "nothing has any of these words; ask in others before you take it for missing"
+                "nothing is like this among what was asked for; ask in other words before you take it for missing"
                     .to_string(),
             );
         }
@@ -164,4 +173,21 @@ pub fn find(db: &Database, caller: &Caller, args: &Value) -> Result<String> {
         }
     }
     Ok(answer.join("\n"))
+}
+
+/// The items nearest to one that was just made, without what the same caller made, which it knows. Whether one of them is
+/// the same no number tells, so they are always named.
+pub fn nearest(db: &Database, caller: &Caller, item: i64, near: &[(f32, i64)]) -> Result<String> {
+    let nearest = db.nearest(item, near, caller.author.as_ref().ok(), NEAREST)?;
+    if nearest.is_empty() {
+        return Ok(String::new());
+    }
+    let mut lines = vec![
+        "\nNearest to it of what others made; if one of them is the same, put into that what it lacks and close yours:"
+            .to_string(),
+    ];
+    for listed in db.listed(&nearest)? {
+        lines.push(show::listed(db, &listed)?);
+    }
+    Ok(lines.join("\n"))
 }

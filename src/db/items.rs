@@ -2,7 +2,7 @@
 
 use super::graph::Direction;
 use super::memories::{Of, named_by};
-use super::{Change, Database, ids, json_list, projects, rows, run, search};
+use super::{Change, Database, ids, json_list, projects, rows, run, search, vectors};
 use crate::config::{TITLE, a};
 use crate::error::{ErrorCode, ToolError};
 use crate::types::{Author, Item, ms_to_text};
@@ -549,6 +549,7 @@ impl Database {
             }
             let waits_anyway = change.make_possible(self, &item, &new.needed_by)?;
             search::index(change.conn, change.config, item.number)?;
+            vectors::changed(change.conn, item.number)?;
             self.check_gates(&item, By::Add)?;
             Ok(Updated {
                 waits_anyway,
@@ -593,7 +594,15 @@ impl Database {
             if let Some((old, new)) = &wanted.passage {
                 change.change_passage(self, &item, old, new)?;
             }
-            search::index(change.conn, change.config, item.number)?;
+            let changed = self.changed_since(item.number, entries)?;
+            let fields = &self.config.kind(&item.kind)?.fields;
+            if changed
+                .iter()
+                .any(|what| what == TITLE || fields.contains_key(what))
+            {
+                search::index(change.conn, change.config, item.number)?;
+                vectors::changed(change.conn, item.number)?;
+            }
             if let Some(state) = &wanted.state {
                 change.set_state(self, &item, state)?;
             }
@@ -619,6 +628,15 @@ impl Database {
                 ..change.follow(self, Some(&before), item)?
             })
         })
+    }
+
+    /// The number of the newest item.
+    pub fn newest(&self) -> Result<i64> {
+        let newest = "SELECT MAX(number) FROM items";
+        Ok(self
+            .conn
+            .prepare_cached(newest)?
+            .query_row([], |row| row.get(0))?)
     }
 
     pub(super) fn item(&self, number: i64) -> Result<Item> {

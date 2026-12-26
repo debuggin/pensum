@@ -114,7 +114,7 @@ fn find_looks_for_any_of_the_words_in_titles_texts_and_comments() {
     let found = caller.ok("find", json!({ "questions": ["winch", "steel", "zebra"] }));
     assert!(
         found.contains(&format!(
-            "## 2. steel\n{task} | see 1\n## 3. zebra\nnothing has any of these words; ask in others"
+            "## 2. steel\n{task} | see 1\n## 3. zebra\nnothing is like this among what was asked for"
         )),
         "{found}"
     );

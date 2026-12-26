@@ -103,7 +103,7 @@ fn a_store_in_use_comes_to_newer_tables_with_all_that_is_in_it() {
     let fresh = Database::open_with(fresh, Arc::new(Config::default()), &tables).unwrap();
     assert_eq!(made(&new), made(&fresh));
     // The words are found again, and wrong links are refused again.
-    let found = new.search("why", &Default::default(), 10).unwrap();
+    let found = new.search("why", &[], &Default::default(), 10).unwrap();
     assert!(!found.is_empty());
     let check = "INSERT INTO items_fts (items_fts, rank) VALUES ('integrity-check', 1)";
     new.conn.execute(check, []).unwrap();
@@ -244,7 +244,7 @@ fn a_way_that_is_cut_off_leaves_the_old_store_or_the_new_one() {
         let new = open(&path, &later(&schema, &STEPS)).unwrap();
         assert_eq!(json!(content(&new).tables), moved(&before), "{part}");
         assert!(
-            !new.search("why", &Default::default(), 10)
+            !new.search("why", &[], &Default::default(), 10)
                 .unwrap()
                 .is_empty(),
             "{part}"

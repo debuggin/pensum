@@ -9,6 +9,10 @@ listen: 127.0.0.1:8770
 # Where the database goes. Relative to the folder the server starts in.
 db_path: data/pensum.db
 
+# The model by which find sees what a text means: the folder with model_q4.onnx, model_q4.onnx_data and tokenizer.json
+# of EmbeddingGemma, and the library of ONNX Runtime. deploy/Dockerfile says where they come from.
+model: { folder: data/model, runtime: data/model/libonnxruntime.so }
+
 # The kinds of items. A kind that `holds` others organises them and has no work of its own: nobody claims it, and it is
 # finished when all in it is. It stands in another of its sort, or directly in a project. A kind without `holds` is
 # work, and stands in one that holds it.

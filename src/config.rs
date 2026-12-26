@@ -51,6 +51,7 @@ pub const PROJECT: &str = "project";
 pub struct Config {
     pub listen: SocketAddr,
     pub db_path: PathBuf,
+    pub model: Model,
     pub kinds: IndexMap<String, Kind>,
     pub links: Links,
     pub states: States,
@@ -65,11 +66,21 @@ pub struct Config {
 struct Sections {
     listen: Option<SocketAddr>,
     db_path: Option<PathBuf>,
+    model: Option<Model>,
     kinds: Option<IndexMap<String, Kind>>,
     links: Option<Links>,
     states: Option<States>,
     priorities: Option<BTreeMap<i64, String>>,
     gates: Option<Vec<Gate>>,
+}
+
+/// Where the model lies that makes the vectors by which items are found.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Model {
+    pub folder: PathBuf,
+    /// The library that runs it.
+    pub runtime: PathBuf,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -292,6 +303,7 @@ impl Config {
         let config = Self {
             listen: section(own.listen, base.listen),
             db_path: section(own.db_path, base.db_path),
+            model: section(own.model, base.model),
             kinds: section(own.kinds, base.kinds),
             links: section(own.links, base.links),
             states: section(own.states, base.states),

@@ -1,4 +1,4 @@
-//! Search in the text of items: titles, fields and comments.
+//! Finding items by a question: by its words, in titles, fields and comments, and by what it means.
 //!
 //! The search table has a column for each field in the settings. An item has
 //! one row for its title and fields and one for each comment, so that a comment costs the same however many there are.
@@ -6,13 +6,20 @@
 
 use super::{Conditions, Database, ListQuery, json_list, pair, rows, run};
 use crate::config::Config;
-use crate::types::Item;
+use crate::types::{Author, Item};
 use anyhow::Result;
-use rusqlite::{Connection, ToSql, params};
+use rusqlite::{Connection, OptionalExtension, ToSql, params};
 use std::collections::{HashMap, HashSet};
 
 /// How much a word in the title counts, against one elsewhere.
 const TITLE_COUNTS: f64 = 3.0;
+
+/// How many items are taken from those with the words, and from those near in meaning, to be put into one order.
+const DEEP: usize = 50;
+
+/// An item counts for its place in either of the two: the first `1 / EVEN`, the next `1 / (EVEN + 1)` and so on. The
+/// smaller this is, the more a first place counts against being found both ways.
+const EVEN: f64 = 11.0;
 
 /// How words are told apart: "boats" finds "boat".
 const WORDS: &str = "tokenize = 'porter unicode61'";
@@ -107,31 +114,163 @@ pub(super) fn index_all(conn: &Connection, config: &Config) -> Result<()> {
 fn any_word(question: &str) -> String {
     let words = question.split(|c: char| !c.is_alphanumeric());
     let words = words.filter(|word| !word.is_empty());
-    let words: Vec<String> = words.map(|word| format!("\"{word}\"")).collect();
+    let words: Vec<String> = words
+        .map(|word| match is_hash(word) {
+            true => format!("\"{word}\"*"),
+            false => format!("\"{word}\""),
+        })
+        .collect();
     words.join(" OR ")
 }
 
+/// Whether a word is a hash or the beginning of one.
+fn is_hash(word: &str) -> bool {
+    word.len() >= 7
+        && word.chars().all(|c| c.is_ascii_hexdigit())
+        && word.contains(|c: char| c.is_ascii_digit())
+}
+
+/// What a question names outright, as the search table takes it: the hashes in it, or all of it when it is one word.
+fn named(question: &str) -> String {
+    let parts: Vec<&str> = question.split_whitespace().collect();
+    let hashes = question.split(|c: char| !c.is_alphanumeric());
+    let hashes: Vec<String> = hashes
+        .filter(|word| is_hash(word))
+        .map(|word| format!("\"{word}\"*"))
+        .collect();
+    match (hashes.is_empty(), parts.as_slice()) {
+        (true, [word]) if word.contains(char::is_alphanumeric) => {
+            format!("\"{}\"", word.replace('"', " "))
+        }
+        _ => hashes.join(" OR "),
+    }
+}
+
+/// Rows of the search table, each with how far it is from what was asked.
+type Hits = Vec<(f64, i64)>;
+
+fn of_near(near: &[(f32, i64)]) -> Hits {
+    let hits = near
+        .iter()
+        .map(|(near, item)| (-f64::from(*near), item * 2));
+    hits.collect()
+}
+
 impl Database {
-    /// Finds items by the words of a question in their titles, texts and comments, the best match first. Of the items
-    /// only those that fit what is asked for beside it.
-    pub fn search(&self, question: &str, query: &ListQuery, limit: usize) -> Result<Vec<Found>> {
+    /// Finds items by a question, the best match first: what it names outright, then what has its words or is near to
+    /// it in meaning. `near` says how near the items lie to it. Of the items only those that fit what is asked for
+    /// beside it.
+    pub fn search(
+        &self,
+        question: &str,
+        near: &[(f32, i64)],
+        query: &ListQuery,
+        limit: usize,
+    ) -> Result<Vec<Found>> {
+        let wanted = self.wanted(query)?;
         let words = any_word(question);
+        let deep = limit.max(DEEP);
+        let of_words = self.best(self.hits(&words)?, &wanted, deep)?;
+        let of_meaning = self.best(of_near(near), &wanted, deep)?;
+
+        let mut scores: HashMap<i64, f64> = HashMap::new();
+        for found in [&of_words, &of_meaning] {
+            for (at, (item, _)) in found.iter().enumerate() {
+                *scores.entry(*item).or_default() += 1.0 / (EVEN + at as f64);
+            }
+        }
+        let mut order = self.best(self.ids_in(question)?, &wanted, limit)?;
+        order.extend(self.best(self.hits(&named(question))?, &wanted, limit)?);
+        // Of two that count the same, the one that has the words comes first.
+        let mut both: Vec<(i64, i64)> = of_words.iter().chain(&of_meaning).copied().collect();
+        both.sort_by(|a, b| scores[&b.0].total_cmp(&scores[&a.0]));
+        order.extend(both);
+        let mut seen = HashSet::new();
+        order.retain(|(item, _)| seen.insert(*item));
+        order.truncate(limit);
+
+        // Where its words are in an item. What was found by its meaning may have them too, further down.
+        let lines: HashMap<i64, i64> = of_words.into_iter().collect();
+        let mut items = self.whole(order.iter().map(|(item, _)| *item))?;
+        let mut part = self.conn.prepare_cached(
+            "SELECT snippet(items_fts, -1, '', '', '...', 24) FROM items_fts
+             WHERE items_fts MATCH ?1 AND rowid = ?2",
+        )?;
+        order
+            .into_iter()
+            .filter_map(|(number, line)| Some((items.remove(&number)?, line)))
+            .map(|(item, line)| {
+                let line = lines.get(&item.number).copied().unwrap_or(line);
+                let text = match words.is_empty() {
+                    true => None,
+                    false => part
+                        .query_row(params![words, line], |row| row.get(0))
+                        .optional()?,
+                };
+                Ok(Found {
+                    item,
+                    text: text.unwrap_or_default(),
+                })
+            })
+            .collect()
+    }
+
+    /// The items nearest to one, in its project, without those the caller made.
+    pub fn nearest(
+        &self,
+        item: i64,
+        near: &[(f32, i64)],
+        caller: Option<&Author>,
+        limit: usize,
+    ) -> Result<Vec<i64>> {
+        let mut wanted = Conditions::default();
+        let project = "i.project = (SELECT project FROM items WHERE number = ?)";
+        wanted.add(project, Some(item));
+        wanted.add("i.number <> ?", Some(item));
+        if let Some(caller) = caller {
+            // By the few changes of the item, not by all the caller ever made: the plus keeps that index out of the choice.
+            wanted.add(
+                "NOT EXISTS (SELECT 1 FROM history h WHERE h.item = i.number AND h.what = 'created' AND +h.author = ?)",
+                Some(super::authors::number_of(&self.conn, caller)?),
+            );
+        }
+        let nearest = self.best(of_near(near), &wanted, limit)?;
+        Ok(nearest.into_iter().map(|(item, _)| item).collect())
+    }
+
+    /// The rows of the search table that match.
+    fn hits(&self, words: &str) -> Result<Hits> {
         if words.is_empty() {
             return Ok(Vec::new());
         }
-        let wanted = self.wanted(query)?;
-        let mut hits: Vec<(f64, i64)> = rows(
+        rows(
             &self.conn,
             &format!(
                 "SELECT bm25(items_fts, {TITLE_COUNTS}), rowid FROM items_fts WHERE items_fts MATCH ?1"
             ),
-            [&words],
+            [words],
             |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
+        )
+    }
+
+    /// The items whose id stands in a question.
+    fn ids_in(&self, question: &str) -> Result<Hits> {
+        let parts = question.split(|c: char| !c.is_alphanumeric() && c != '-');
+        rows(
+            &self.conn,
+            "SELECT 0.0, i.number * 2 FROM json_each(?1) JOIN items i ON i.id = value OR i.long_id = value",
+            [json_list(parts)],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    }
+
+    /// The items of these hits that fit, each once with its best row, the best first; at least as many as asked for, if
+    /// there are so many.
+    fn best(&self, mut hits: Hits, wanted: &Conditions, enough: usize) -> Result<Vec<(i64, i64)>> {
         // A common word is in a great many rows, of which few are shown. So it is asked only of the best whose they
         // are, and of the others when too few of those fit.
         let by_score = |a: &(f64, i64), b: &(f64, i64)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
-        let first = limit.saturating_mul(10).min(hits.len());
+        let first = enough.saturating_mul(10).min(hits.len());
         if first < hits.len() {
             hits.select_nth_unstable_by(first, by_score);
         }
@@ -147,26 +286,15 @@ impl Database {
             }
             best.len()
         };
-        let owners = self.owners_of(first, &wanted)?;
-        if take(first, owners) < limit && !others.is_empty() {
-            let owners = self.all_owners(&wanted)?;
-            let mut fitting: Vec<(f64, i64)> = others.to_vec();
+        let owners = self.owners_of(first, wanted)?;
+        if take(first, owners) < enough && !others.is_empty() {
+            let owners = self.all_owners(wanted)?;
+            let mut fitting: Hits = others.to_vec();
             fitting.retain(|(_, line)| owners.contains_key(line));
             take(&mut fitting, owners);
         }
-        let shown = best.iter().take(limit);
-        let mut items = self.whole(shown.clone().map(|(item, _)| *item))?;
-        let mut part = self.conn.prepare_cached(
-            "SELECT snippet(items_fts, -1, '', '', '...', 24) FROM items_fts
-             WHERE items_fts MATCH ?1 AND rowid = ?2",
-        )?;
-        shown
-            .filter_map(|(item, line)| Some((items.remove(item)?, line)))
-            .map(|(item, line)| {
-                let text = part.query_row(params![words, line], |row| row.get(0))?;
-                Ok(Found { item, text })
-            })
-            .collect()
+        best.truncate(enough);
+        Ok(best)
     }
 
     /// Of these rows of the search table those whose items fit, each with its item.

@@ -91,6 +91,18 @@ CREATE TABLE comments (
     UNIQUE (item, number) -- the comments of an item
 ) STRICT;
 
+-- What an item means, as the numbers the model makes from its title and texts, and the way they were made.
+CREATE TABLE vectors (
+    item INTEGER PRIMARY KEY REFERENCES items(number),
+    way INTEGER NOT NULL,
+    vector BLOB NOT NULL
+) STRICT;
+
+-- The items whose vector is still to be made, or to be made anew.
+CREATE TABLE unread (
+    item INTEGER PRIMARY KEY REFERENCES items(number)
+) STRICT;
+
 -- Every change of an item or a project: what was changed, from what, to what.
 CREATE TABLE history (
     number INTEGER PRIMARY KEY,

@@ -8,9 +8,10 @@ mod texts;
 
 pub use texts::{INSTRUCTIONS, all};
 
-use crate::config::Config;
+use crate::config::{Config, PROJECT};
 use crate::db::Database;
 use crate::error::{ErrorCode, ToolError};
+use crate::meaning::Meaning;
 use crate::store::Store;
 use crate::types::Author;
 use anyhow::Result;
@@ -37,14 +38,16 @@ pub struct Caller {
 pub struct ToolHandler {
     config: Arc<Config>,
     store: Store,
+    meaning: Meaning,
     tools: Vec<Tool>,
 }
 
 impl ToolHandler {
-    pub fn new(store: Store, config: &Arc<Config>) -> Self {
+    pub fn new(store: Store, meaning: Meaning, config: &Arc<Config>) -> Self {
         Self {
             config: config.clone(),
             store,
+            meaning,
             tools: all(config),
         }
     }
@@ -83,22 +86,61 @@ impl ToolHandler {
             return Err(ToolError::new(ErrorCode::NoAuthor, why).into());
         }
         let args = checked(&self.config, tool, args)?;
-        let name = name.to_string();
-        let run = move |db: &Database| run(db, &caller, &name, &args);
-        if reads {
-            self.store.ask(run).await
-        } else {
-            self.store.change(run).await
+        match name {
+            "find" => {
+                let near = self.meaning.near(&get_strings(&args, "questions")).await?;
+                let find = move |db: &Database| asks::find(db, &caller, &args, &near);
+                self.store.ask(find).await
+            }
+            "add" => self.add(caller, args).await,
+            _ => {
+                let name = name.to_string();
+                let run = move |db: &Database| run(db, &caller, &name, &args);
+                if reads {
+                    return self.store.ask(run).await;
+                }
+                let answer = self.store.change(run).await;
+                self.meaning.look();
+                answer
+            }
         }
+    }
+
+    /// Makes an item and, once it is on the disk, names what others made that lies nearest to it.
+    async fn add(&self, caller: Caller, args: Value) -> Result<String> {
+        let asker = caller.clone();
+        let add = move |db: &Database| {
+            let answer = run(db, &caller, "add", &args)?;
+            let made = (args["kind"] != PROJECT).then(|| db.newest()).transpose()?;
+            Ok((answer, made))
+        };
+        let (answer, made) = self.store.change(add).await?;
+        let Some(item) = made else {
+            return Ok(answer);
+        };
+        let nearest = match self.meaning.near_item(item).await {
+            Ok(near) => {
+                let nearest = move |db: &Database| asks::nearest(db, &asker, item, &near);
+                self.store.ask(nearest).await
+            }
+            Err(e) => Err(e),
+        };
+        // The item is made, whatever became of this.
+        Ok(match nearest {
+            Ok(nearest) => format!("{answer}{nearest}"),
+            Err(e) => format!(
+                "{answer}\nWhether something like it is there already could not be looked up: {e:#}"
+            ),
+        })
     }
 }
 
-/// Runs a tool, as one question or one change. Its arguments are checked already.
+/// Runs a tool, as one question or one change, with nothing but the store. Its arguments are checked already.
 pub fn run(db: &Database, caller: &Caller, name: &str, args: &Value) -> Result<String> {
     match name {
         "next" => asks::next(db, caller, args),
         "read" => asks::read(db, caller, args),
-        "find" => asks::find(db, caller, args),
+        "find" => asks::find(db, caller, args, &[]),
         _ => {
             let author = caller.author.as_ref();
             let author = author.map_err(|why| ToolError::new(ErrorCode::NoAuthor, why))?;

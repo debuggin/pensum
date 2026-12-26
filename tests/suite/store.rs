@@ -3,6 +3,8 @@
 use crate::common::{Caller as Common, agent, id};
 use pensum::config::Config;
 use pensum::db::Database;
+use pensum::embed::Embedder;
+use pensum::meaning::Meaning;
 use pensum::store::Store;
 use pensum::tools::{Access, Caller, ToolHandler};
 use serde_json::{Value, json};
@@ -16,13 +18,25 @@ struct Server {
     path: PathBuf,
 }
 
+/// In place of the model: to it all texts mean the same.
+fn no_model() -> Embedder {
+    let (embedder, mut queue) = Embedder::new();
+    tokio::spawn(async move {
+        while let Some(waiting) = queue.recv().await {
+            drop(waiting.answer.send(Ok(vec![1.0; 8])));
+        }
+    });
+    embedder
+}
+
 /// A server without its HTTP, on a store of its own with the project Alpha.
 async fn server(name: &str) -> Server {
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("{name}-{}.db", pensum::db::now_ms()));
     let config = Arc::new(Config::default());
     let store = Store::open(&path, &config).unwrap();
-    let tools = Arc::new(ToolHandler::new(store.clone(), &config));
+    let meaning = Meaning::start(&store, no_model()).await.unwrap();
+    let tools = Arc::new(ToolHandler::new(store.clone(), meaning, &config));
     let server = Server { store, tools, path };
     server
         .ok(

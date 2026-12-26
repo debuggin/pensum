@@ -3,7 +3,9 @@
 pub mod author;
 pub mod config;
 pub mod db;
+pub mod embed;
 pub mod error;
+pub mod meaning;
 pub mod store;
 pub mod tools;
 pub mod types;

@@ -1,6 +1,6 @@
 //! The whole store as one JSON document, and back.
 
-use super::{Database, SCHEMA_VERSION, graph, rows, run, search};
+use super::{Database, SCHEMA_VERSION, graph, rows, run, search, vectors};
 use crate::types::ms_to_text;
 use anyhow::{Context, Result, bail};
 use rusqlite::types::{Value as SqlValue, ValueRef};
@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
-/// Every table with its order. The search table follows by itself.
+/// Every table with its order. What is made from them, the search table and the vectors, is not among them.
 pub(super) const TABLES: [(&str, &str); 8] = [
     ("authors", "number"),
     ("projects", "number"),
@@ -109,7 +109,8 @@ impl Database {
                 bail!("the links close a circle, at {item} or before it");
             }
             self.check_all_gates()?;
-            search::index_all(conn, &self.config)
+            search::index_all(conn, &self.config)?;
+            vectors::prepare(conn)
         })
     }
 }

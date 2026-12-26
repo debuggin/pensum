@@ -71,8 +71,8 @@ from one moment of the store, so a long list holds up nobody. Every request stan
 |---|---|
 | `next` | Shows what of the caller's own lies, and what can start, the most urgent first, each with why |
 | `read` | Shows one item whole, with the memories that hold for it, its comments and its history, or what is in a project |
-| `find` | Finds items by the words in their titles, texts and comments, several questions at once, or lists them by state, kind or memory |
-| `add` | Makes an item with its fields, place, links and memories, or a project |
+| `find` | Finds items by what a question means and by the words in their titles, texts and comments, several questions at once, or lists them by state, kind or memory |
+| `add` | Makes an item with its fields, place, links and memories, or a project; names the three nearest items that others made |
 | `claim` | Takes an item to work on it and shows it whole, or gives it back |
 | `comment` | Says something about an item |
 | `change` | Changes any field or link of an item, or one passage of a text; links, memories and lists are added to |
@@ -87,6 +87,19 @@ being needed for it.
 Every answer is text. A refused call changes nothing; the refusal names all that is missing or wrong, and the call that
 would be right. Whoever has claimed an item, everybody can change, complete or close it; the history has the author, and
 the answer says who held it.
+
+## Finding
+
+`find` puts two orders into one: by the words of the question, and by its meaning. For the second a model on the
+processor, EmbeddingGemma, turns the title and the beginning of the texts of an item, about 200 words, into a vector, and the
+question too; items whose vectors lie near to it are near in meaning. An id, a hash of a commit or its beginning, or a
+single word comes first where it stands. The vectors are in the store and are made after a change is on the disk, so no
+change waits for the model; until then an item is found by its words. Without one, as in a new store from an export or
+after another way of making them, they are made when the server starts.
+
+The model is three files and a library, 220 MB together; `deploy/Dockerfile` names them with their hashes, and the settings
+say where they lie. One test asks the model itself: `cargo test -- --include-ignored` with `PENSUM_CONFIG_PATH` naming
+settings that say where it lies.
 
 ## Settings
 

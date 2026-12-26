@@ -13,12 +13,14 @@ async-channel = "2"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 chrono = "0.4"
 indexmap = { version = "2", features = ["serde"] }
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-18"] }
 rmcp = { version = "3.17", default-features = false, features = ["server", "transport-streamable-http-server"] }
 rusqlite = { version = "0.37", features = ["bundled", "hooks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml = "0.9"
 subtle = "2"
+tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"

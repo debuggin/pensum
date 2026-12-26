@@ -43,6 +43,11 @@ pub(super) const NOW: Tables = Tables {
             sql: "",
             changes: &[],
         },
+        // An item has a vector.
+        Step {
+            sql: "",
+            changes: &[],
+        },
     ],
 };
 

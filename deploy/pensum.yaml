@@ -2,3 +2,4 @@
 # opens leads in from outside.
 listen: 0.0.0.0:8770
 db_path: /data/pensum.db
+model: { folder: /model, runtime: /usr/local/lib/libonnxruntime.so }

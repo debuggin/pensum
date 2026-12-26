@@ -125,6 +125,13 @@ pub(super) fn asked() -> Database {
     ] {
         ask(&db, "find", more);
     }
+    // What the server asks beside the tools, for the vectors.
+    let newest = db.newest().unwrap();
+    for item in db.unread(2).unwrap() {
+        db.keep_vector(&item, &vec![1.0; 8]).unwrap();
+    }
+    db.nearest(newest, &[(0.5, 1), (0.4, 2)], Some(&agent()), 1)
+        .unwrap();
     db
 }
 
@@ -177,10 +184,14 @@ fn every_question_finds_its_rows_by_an_index() {
             if let Some(at) = words.iter().position(|word| *word == "INDEX") {
                 used.insert(words[at + 1].to_string());
             }
-            // The names that stand for lists the statement makes itself, and the two tables that stay small.
+            // The names that stand for lists the statement makes itself, and the tables that stay small.
             let small = [
                 "above", "below", "later", "own", "waited", "waiting", "authors", "projects",
+                "unread",
             ];
+            // An author may have made any number of changes, an item has few.
+            let by_author = step.contains("history_author");
+            assert!(!(by_author && sql.contains("h.item = ")), "{step}: {sql}");
             let of_list = step.contains("VIRTUAL TABLE") || step == "SCAN CONSTANT ROW";
             let reads_whole = words[0] == "SCAN" && !small.contains(&words[1]) && !of_list;
             if reads_whole || step.contains("AUTOMATIC") {

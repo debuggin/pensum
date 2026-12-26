@@ -9,6 +9,8 @@ use axum::http::{HeaderMap, Method, StatusCode, request};
 use axum::response::{IntoResponse, Response};
 use pensum::author::Notes;
 use pensum::config::Config;
+use pensum::embed::Embedder;
+use pensum::meaning::Meaning;
 use pensum::store::Store;
 use pensum::tools::{Access, INSTRUCTIONS, ToolHandler};
 use rmcp::model::{
@@ -193,7 +195,9 @@ async fn main() -> Result<()> {
     }
     let store =
         Store::open(&db_path, &config).with_context(|| format!("store {}", db_path.display()))?;
-    let tools = Arc::new(ToolHandler::new(store, &config));
+    let embedder = Embedder::load(&config.model).await.context("model")?;
+    let meaning = Meaning::start(&store, embedder).await?;
+    let tools = Arc::new(ToolHandler::new(store, meaning, &config));
     let notes = Notes::new();
     let doors = [
         Door::new(TOKEN_VAR, &tools, &notes, Access::Write)?,

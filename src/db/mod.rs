@@ -17,6 +17,7 @@ mod search;
 mod snapshot;
 #[cfg(test)]
 mod tests;
+mod vectors;
 
 pub use graph::Direction;
 pub use items::{ItemChange, NewItem, Updated};
@@ -112,7 +113,8 @@ impl Database {
         }
         db.all_or_nothing(|| {
             db.check_content()?;
-            search::prepare(&db.conn, &db.config)
+            search::prepare(&db.conn, &db.config)?;
+            vectors::prepare(&db.conn)
         })?;
         Ok(db)
     }
