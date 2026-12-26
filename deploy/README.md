@@ -18,7 +18,7 @@ The rest is what these call.
 |---|---|---|
 | `PENSUM_CREDENTIALS` | `run.sh`, `install.sh` | The folder with `token.txt` and `read-only-token.txt`; keep it outside any repository |
 | `PENSUM_BACKUPS` | `backup.sh`, `restore.sh folder` | An existing folder for the copies of the backups |
-| `PENSUM_REMOTE` | `build.sh` | Where the commit is fetched from, when that isn't `https://github.com/debuggin/pensum.git` |
+| `PENSUM_REMOTE` | `build.sh` | Another place that has the commit, such as the whole path of a clone; without it `https://github.com/debuggin/pensum.git` |
 
 | Volume | What it holds |
 |---|---|
@@ -27,8 +27,9 @@ The rest is what these call.
 
 ## Build and start
 
-`build.sh` takes all 40 characters of a commit and fetches it from the remote, so a commit that nobody pushed can't be
-built. It runs the tests first. A tag that is there is never built again, so a tag always names one program.
+`build.sh` takes all 40 characters of a commit and fetches it from the remote, with the login git has on this machine. To
+build from a clone instead, name it by its whole path: `PENSUM_REMOTE=<folder> sh build.sh <commit>`. It runs the tests
+first. A tag that is there is never built again, so a tag always names one program.
 
 The two tokens are any two different secrets; the [README](../README.md#start-it) shows how to make them and start the
 server for the first time. `docker logs pensum` then ends with the line

@@ -4,7 +4,8 @@
 # pushed is refused.
 #   sh build.sh COMMIT      (all 40 characters)
 # One commit gives one tag, and a tag that is there is not built again, so a tag always names one image. Git asks the
-# remote with the login it has on this machine; none of it goes into the image.
+# remote with the login it has on this machine; none of it goes into the image. PENSUM_REMOTE names another place that has
+# the commit, for example a clone on this machine by its whole path.
 set -eu
 REMOTE=${PENSUM_REMOTE:-https://github.com/debuggin/pensum.git}
 COMMIT=${1:?give the commit to build}
@@ -23,7 +24,7 @@ trap 'rm -rf "$SOURCE"' EXIT
 trap 'exit 1' INT TERM
 git init -q --bare "$SOURCE"
 if ! git -C "$SOURCE" fetch -q --depth 1 "$REMOTE" "$COMMIT"; then
-  echo "build: $REMOTE did not give $COMMIT; git says why above. Only a commit that was pushed there can be built" >&2
+  echo "build: $REMOTE did not give $COMMIT; git says why above" >&2
   exit 1
 fi
 git -C "$SOURCE" -c core.autocrlf=false -c core.eol=lf archive -o "$SOURCE/source.tar" "$COMMIT"

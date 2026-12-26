@@ -22,7 +22,7 @@ openssl rand -hex 32 > "$PENSUM_CREDENTIALS/token.txt"
 openssl rand -hex 32 > "$PENSUM_CREDENTIALS/read-only-token.txt"
 
 COMMIT=$(git rev-parse origin/main)
-sh deploy/build.sh "$COMMIT"
+PENSUM_REMOTE=$PWD sh deploy/build.sh "$COMMIT"          # from this clone
 sh deploy/run.sh "pensum:$(echo "$COMMIT" | cut -c1-12)"
 ```
 
