@@ -1,10 +1,10 @@
-"""Puts an MCP server, its hooks and its skill into every agent of this machine, or takes them out again.
+"""Puts an MCP server and its hooks into every agent of this machine, or takes them out again.
 
   python agents.py show|put|out|ask FOLDER NAME URL TOKEN READING_TOKEN TOOL ARGUMENTS [REPLACED]
 
 show says what put would change; put changes it and then asks; out takes all that is of NAME out; ask makes each agent
-call TOOL, one that only reads, with ARGUMENTS (JSON). FOLDER has SKILL.md, the skill, and hooks.json, with the hooks
-that go into the settings of each agent. TOKEN and READING_TOKEN are files: Claude Code gets the token in the first,
+call TOOL, one that only reads, with ARGUMENTS (JSON). FOLDER has hooks.json, with the hooks that go
+into the settings of each agent. TOKEN and READING_TOKEN are files: Claude Code gets the token in the first,
 Codex and Antigravity that in the second. It goes into the agent's own settings, so that nothing has to be set in the
 environment, which is done in another way on every system. REPLACED is a server whose entries go.
 
@@ -189,12 +189,12 @@ class Hooks:
 
 
 class Whole:
-    """A file of its own: the skill, or a program that a hook starts."""
+    """A file of its own: a program that a hook starts."""
 
     read = staticmethod(str)
     empty = ""
 
-    def __init__(self, text=None):
+    def __init__(self, text):
         self.text = text
 
     def take(self, text, name):
@@ -352,10 +352,6 @@ def accounts():
 def agents(server, replaced):
     """Those on this machine, and with Claude Code the projects that name the replaced server themselves."""
 
-    def skills(folder):
-        old = [(folder / replaced / "SKILL.md", Whole())] if replaced else []
-        return [*old, (folder / server.name / "SKILL.md", Whole(server.skill))]
-
     def hooks(agent, kind, file):
         if not server.hooks(agent, server.name, file.parent):
             return []
@@ -371,7 +367,6 @@ def agents(server, replaced):
         projects = {}
         for folder, state in accounts():
             files = [(state, Servers(entry)), *hooks("Claude Code", Hooks, folder / "settings.json")]
-            files += skills(folder / "skills")
             yield Agent(
                 f"Claude Code ({folder.name})", program, files, lambda program, ask, f=folder: claude(program, f, ask)
             )
@@ -399,9 +394,6 @@ def agents(server, replaced):
         yield Agent("Antigravity", program, files, antigravity)
     else:
         print("Antigravity: not on this machine")
-    if shutil.which("codex") or shutil.which("agy"):
-        # Both look for skills here.
-        yield Agent("Codex and Antigravity", None, skills(HOME / ".agents" / "skills"), None)
 
 
 # Asking each for a real call: what its own record says of it, never what the model says
@@ -491,7 +483,6 @@ class Server:
         self.name, self.url, self.tool = name, url, tool
         self.token, self.reading = (Path(file).read_text("utf-8").strip() for file in (token, reading))
         self.folder = Path(folder)
-        self.skill = (self.folder / "SKILL.md").read_text("utf-8")
         self.wanted = json.loads((self.folder / "hooks.json").read_text("utf-8"))
         self.prompt = (
             f"Call the tool {tool} of the MCP server {name} once, with exactly these arguments: {arguments} "
@@ -532,15 +523,14 @@ def change(act, path, kind, server, replaced):
     there = path.is_file()
     old = path.read_bytes().decode("utf-8") if there else kind.empty
     names = [name for name in (server.name, replaced) if name]
-    # In a project's own file, and in the place of a replaced skill, nothing is put.
+    # In a project's own file nothing is put.
     in_project = isinstance(kind, Servers) and not kind.entry
-    only_out = in_project or (isinstance(kind, Whole) and not kind.text)
     try:
         new = old
         for name in names:
             if name == replaced or (act == "out" and not in_project):
                 new = kind.take(new, name)
-        if act != "out" and not only_out:
+        if act != "out" and not in_project:
             new = kind.put(new, server.name)
         if without(kind, old, names) != without(kind, new, names):
             raise Wrong("more than the entry would change")

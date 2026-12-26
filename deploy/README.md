@@ -7,8 +7,8 @@ folder of the host.
 |---|---|
 | `build.sh COMMIT` | Fetches that commit from the remote, runs its tests, and builds the image `pensum:<first 12 characters of the commit>` |
 | `run.sh IMAGE [VOLUME]` | Starts the container `pensum`, reached at `http://127.0.0.1:8770/mcp` from this machine only |
-| `install.sh` | Puts the server, its hook and its skill into every agent on this machine, or takes them out |
-| `SKILL.md`, `hooks.json` | The skill, and the hooks for each agent |
+| `install.sh` | Puts the server and its hooks into every agent on this machine, or takes them out |
+| `hooks.json` | The hooks for each agent |
 | `agents.py` | What `install.sh` runs; it knows no server by itself, so other servers are put in with it too |
 | `backup.sh` | Backs up the store while the server works, checks the backup, and keeps the ten newest |
 | `verify.sh BACKUP` | Starts a server of its own on a backup and asks it; `backup.sh` calls it |
@@ -60,17 +60,15 @@ back.
 | Claude Code, each account | the server | `.claude.json`: `mcpServers.pensum` |
 | | its hooks | `settings.json`: `hooks.PreToolUse`, matcher `mcp__pensum__.*`, which tells who calls; and those that start `stores_hook.py` |
 | | the program of the hooks | `hooks/stores_hook.py` |
-| | the skill | `skills/pensum/SKILL.md` |
 | Codex | the server | `~/.codex/config.toml`: `[mcp_servers.pensum]`, and `mcp__pensum` in the list `direct_only_tool_namespaces` |
 | Antigravity | the server | `~/.gemini/config/mcp_config.json`: `mcpServers.pensum` |
-| both | the skill | `~/.agents/skills/pensum/SKILL.md` |
 
 The token is written into these files, which are the user's own, so nothing has to be set in the environment. When it
 changes, say `put` again. Only the user can read a file that holds it (on Windows by the rights of the user's folder).
 
-`SKILL.md` is the skill: every session is told its description, and Codex only its name. `hooks.json` has the hooks for
-each agent, by its name: `Claude Code`, `Codex` (goes to `~/.codex/hooks.json`; Codex runs a hook only after the user has
-looked at it with `/hooks`, and without that says nothing in `codex exec`) and `Antigravity` (`~/.gemini/config/hooks.json`).
+`hooks.json` has the hooks for each agent, by its name: `Claude Code`, `Codex` (goes to `~/.codex/hooks.json`; Codex runs
+a hook only after the user has looked at it with `/hooks`, and without that says nothing in `codex exec`) and `Antigravity`
+(`~/.gemini/config/hooks.json`).
 A program that a hook starts lies in `deploy/hooks`, is named `{hooks}/<file>` in `hooks.json`, and is put into the folder
 `hooks` beside the agent's settings, before the entry that starts it.
 `${NAME}` in `hooks.json` is a variable that `install.sh` gives; the install stops when it is not set.
@@ -100,7 +98,7 @@ When it takes the place of another server, `sh install.sh put <name of that one>
 those in the `.mcp.json` of projects that Claude Code knows. A session that is running sees the change when it starts anew.
 
 Other servers are put in by the same `agents.py`: their own `install.sh` takes it from the clone of Pensum that lies
-beside theirs (`../pensum`), and their `deploy` has a `SKILL.md` and a `hooks.json` of its own.
+beside theirs (`../pensum`), and their `deploy` has a `hooks.json` of its own.
 
 ## Back up
 

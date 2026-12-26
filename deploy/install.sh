@@ -1,5 +1,5 @@
 #!/bin/sh
-# Puts Pensum into every agent on this machine, with its hooks and its skill: each account of Claude Code, Codex and
+# Puts Pensum into every agent on this machine, with its hooks: each account of Claude Code, Codex and
 # Antigravity, on Windows, Linux and macOS.
 #   PENSUM_CREDENTIALS=<folder> sh install.sh [show]      says what would change, and changes nothing
 #   PENSUM_CREDENTIALS=<folder> sh install.sh put         changes it, then makes each agent call the server
