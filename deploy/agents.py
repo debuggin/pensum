@@ -371,7 +371,9 @@ def agents(server, replaced):
         for folder, state in accounts():
             files = [(state, Servers(entry)), *hooks("Claude Code", Hooks, folder / "settings.json")]
             files += skills(folder / "skills")
-            yield Agent(f"Claude Code ({folder.name})", program, files, lambda ask, f=folder: claude(program, f, ask))
+            yield Agent(
+                f"Claude Code ({folder.name})", program, files, lambda program, ask, f=folder: claude(program, f, ask)
+            )
             for project in read(state, Servers).get("projects", {}) if replaced else []:
                 file = Path(project) / ".mcp.json"
                 if file.is_file():
@@ -386,14 +388,14 @@ def agents(server, replaced):
         files += hooks("Codex", Hooks, folder / "hooks.json")
         if server.hooks("Codex", server.name, folder):
             print("Codex: runs a new or changed hook only after you have looked at it there with /hooks")
-        yield Agent("Codex", program, files, lambda ask: codex(program, folder, ask))
+        yield Agent("Codex", program, files, lambda program, ask: codex(program, folder, ask))
     else:
         print("Codex: not on this machine")
     if program := shutil.which("agy"):
         config = HOME / ".gemini" / "config"
         files = [(config / "mcp_config.json", Servers({"serverUrl": server.url, "headers": headers(server.reading)}))]
         files += hooks("Antigravity", Named, config / "hooks.json")
-        yield Agent("Antigravity", program, files, lambda ask: antigravity(program, ask))
+        yield Agent("Antigravity", program, files, antigravity)
     else:
         print("Antigravity: not on this machine")
     if shutil.which("codex") or shutil.which("agy"):
@@ -592,7 +594,8 @@ def main():
                 for file, kind in agent.files:
                     if file.is_file():
                         read(file, kind)
-                print(f"{agent.name}: answered: {agent.call(server).strip().splitlines()[0][:160]}", flush=True)
+                answer = agent.call(agent.program, server).strip().splitlines()[0]
+                print(f"{agent.name}: answered: {answer[:160]}", flush=True)
             except Wrong as e:
                 silent += 1
                 print(f"{agent.name}: NOT answered: {e}", flush=True)
