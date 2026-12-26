@@ -1,12 +1,8 @@
-//! Pensum Server Library
-//!
-//! This module exports the core components for testing and integration.
+//! Pensum: a store for tasks and the links between them, served over MCP.
 
 pub mod config;
 pub mod db;
 pub mod error;
-pub mod format;
 pub mod gates;
-pub mod prompts;
 pub mod tools;
 pub mod types;

@@ -1,115 +1,85 @@
-//! Database layer for the Pensum Server.
-//!
-//! # Crash Safety
-//!
-//! This module uses mutex recovery to prevent cascading failures. If a thread
-//! panics while holding the database mutex, subsequent operations will recover
-//! the connection rather than panicking on poison errors.
-//!
-//! ## Known TODO items for improved robustness:
-//!
-//! - `src/db/tasks.rs:612,659` - `current_owner.unwrap()` could panic on inconsistent state
-//! - `src/tools/tasks.rs:650` - `serde_json::to_value().unwrap()` could panic
-//! - `src/tools/tracking.rs:34,215,338` - various unwraps on date/option handling
-//! - `src/tools/attachments.rs:247,250` - `content.unwrap()` assumes content is Some
+//! The store: one SQLite database.
 
 pub mod agents;
 pub mod attachments;
 pub mod deps;
+pub mod history;
 pub mod search;
-pub mod state_transitions;
 pub mod tasks;
 
-pub use deps::AddDependencyResult;
-pub use search::{AttachmentMatch, SearchResult};
-
 use anyhow::Result;
-use rusqlite::Connection;
+use rusqlite::{Connection, Params, Row};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 mod embedded {
-    use refinery::embed_migrations;
-    embed_migrations!("migrations");
+    refinery::embed_migrations!("migrations");
 }
 
-/// Database handle wrapping a SQLite connection.
+/// A handle to the store; clones share one connection.
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
 }
 
 impl Database {
-    /// Open or create the database at the given path.
+    /// Opens the store at a path and makes it if it is not there.
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
         let conn = Connection::open(path)?;
-
-        // Enable WAL mode for concurrent access
-        conn.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             PRAGMA foreign_keys=ON;
-             PRAGMA busy_timeout=5000;",
-        )?;
-
-        let db = Self {
-            conn: Arc::new(Mutex::new(conn)),
-        };
-
-        db.run_migrations()?;
-
-        Ok(db)
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")?;
+        Self::with_connection(conn)
     }
 
-    /// Open an in-memory database (for testing).
-    #[allow(dead_code)]
+    /// Opens an empty store that lives in memory only.
     pub fn open_in_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory()?;
+        Self::with_connection(Connection::open_in_memory()?)
+    }
 
+    fn with_connection(mut conn: Connection) -> Result<Self> {
         conn.execute_batch("PRAGMA foreign_keys=ON;")?;
-
-        let db = Self {
+        embedded::migrations::runner().run(&mut conn)?;
+        Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
-        };
-
-        db.run_migrations()?;
-
-        Ok(db)
+        })
     }
 
-    /// Run database migrations.
-    fn run_migrations(&self) -> Result<()> {
-        // Recover from poisoned mutex to prevent cascading failures
-        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        embedded::migrations::runner().run(&mut *conn)?;
-        Ok(())
-    }
-
-    /// Execute a function with exclusive access to the connection.
-    ///
-    /// Recovers from poisoned mutex to prevent cascading failures if another
-    /// thread panicked while holding the lock.
+    /// Runs `f` with the connection to itself. A panic in another call does not take the store away: its transaction
+    /// was rolled back, and the connection is as good as before.
     pub fn with_conn<F, T>(&self, f: F) -> Result<T>
     where
         F: FnOnce(&Connection) -> Result<T>,
     {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        f(&conn)
+        f(&self.conn.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// Execute a function with mutable access to the connection (for transactions).
-    ///
-    /// Recovers from poisoned mutex to prevent cascading failures if another
-    /// thread panicked while holding the lock.
+    /// The same with a connection that can open a transaction.
     pub fn with_conn_mut<F, T>(&self, f: F) -> Result<T>
     where
         F: FnOnce(&mut Connection) -> Result<T>,
     {
-        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        f(&mut conn)
+        f(&mut self.conn.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
 
-/// Get the current timestamp in milliseconds.
+/// All rows of a statement. A row that cannot be read is an error, not a shorter list.
+fn rows<T>(
+    conn: &Connection,
+    sql: &str,
+    params: impl Params,
+    parse: impl FnMut(&Row) -> rusqlite::Result<T>,
+) -> Result<Vec<T>> {
+    Ok(conn
+        .prepare_cached(sql)?
+        .query_map(params, parse)?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// A list as one value for `json_each`.
+fn json_list<S: AsRef<str>>(values: &[S]) -> String {
+    serde_json::Value::from_iter(values.iter().map(|v| v.as_ref())).to_string()
+}
+
+/// The time now in milliseconds since 1970.
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }

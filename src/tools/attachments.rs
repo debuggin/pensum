@@ -1,115 +1,69 @@
-//! Attachment management tools.
+//! What is kept with a task: notes, commits, results.
 
-use super::{get_bool, get_string, get_string_or_array, make_tool_with_prompts};
-use crate::config::{AttachmentsConfig, Prompts, UnknownKeyBehavior};
+use super::{get_bool, get_string, make_tool, one_or_more, require_string, require_strings};
+use crate::config::{AttachmentMode, Config};
 use crate::db::Database;
 use crate::error::{ErrorCode, ToolError};
-use crate::format::{OutputFormat, ToolResult, format_attachments_markdown};
 use anyhow::Result;
 use rmcp::model::Tool;
 use serde_json::{Value, json};
 use std::path::Path;
 
-pub fn get_tools(prompts: &Prompts) -> Vec<Tool> {
+pub fn get_tools() -> Vec<Tool> {
     vec![
-        make_tool_with_prompts(
+        make_tool(
             "attach",
-            "Add an attachment to a task. Use for notes, comments, or file references.\n\n\
-             Attachments are indexed by (task_id, type, sequence). Each type auto-increments its own sequence.\n\n\
-             For inline content: provide 'content' directly.\n\
-             For file reference: provide 'file' path (existing file, will be referenced).\n\
-             For media storage: provide 'content' + 'store_as_file'=true (saves to .pensum/media/).",
+            "Keep something with a task: a note, a commit, a result. Give the text in content, or name an existing file in file.",
             json!({
-                "agent": {
-                    "type": "string",
-                    "description": "Agent ID"
-                },
-                "task": {
-                    "oneOf": [
-                        { "type": "string" },
-                        { "type": "array", "items": { "type": "string" } }
-                    ],
-                    "description": "Task ID or array of Task IDs for bulk attachment"
-                },
+                "task": one_or_more("The task or tasks"),
                 "type": {
                     "type": "string",
-                    "description": "Attachment type/category (e.g., 'commit', 'note', 'changelist'). Used for indexing and replace operations."
+                    "description": "What it is, for example note, commit or result. Attachments are numbered within their type."
                 },
-                "name": {
-                    "type": "string",
-                    "description": "Optional label/name for the attachment (arbitrary string, not used for indexing)"
-                },
-                "content": {
-                    "type": "string",
-                    "description": "Content (text or base64). Optional if 'file' is provided."
-                },
-                "mime": {
-                    "type": "string",
-                    "description": "MIME type (default: text/plain)"
-                },
-                "file": {
-                    "type": "string",
-                    "description": "Path to existing file to reference (alternative to content)"
-                },
+                "name": { "type": "string", "description": "A label" },
+                "content": { "type": "string", "description": "The text" },
+                "mime": { "type": "string", "description": "The MIME type (default: that of the type, else text/plain)" },
+                "file": { "type": "string", "description": "The path of an existing file to refer to, in place of content" },
                 "store_as_file": {
                     "type": "boolean",
-                    "description": "If true, store content in .pensum/media/ instead of database"
+                    "description": "Keep the content as a file beside the store (default: false)"
                 },
-                "mode": {
-                    "type": "string",
-                    "enum": ["append", "replace"],
-                    "description": "How to handle existing attachments of the same type: 'append' (default) adds new, 'replace' deletes all existing of this type first"
-                }
+                "mode": mode_schema()
             }),
-            vec!["task", "type"],
-            prompts,
+            &["task", "type"],
         ),
-        make_tool_with_prompts(
+        make_tool(
             "attachments",
-            "Get attachments for a task. Returns metadata only.\n\n\
-             To retrieve attachment content, use the `get_attachment` API (not yet available via MCP).",
+            "Read the attachments of a task with their contents.",
             json!({
-                "task": {
-                    "type": "string",
-                    "description": "Task ID"
-                },
-                "type": {
-                    "type": "string",
-                    "description": "Filter by attachment type pattern (glob syntax: * matches any chars)"
-                },
-                "mime": {
-                    "type": "string",
-                    "description": "Filter by MIME type prefix (e.g., 'image/' matches image/png, image/jpeg)"
-                }
+                "task": { "type": "string", "description": "The task" },
+                "type": { "type": "string", "description": "Only types that fit this; * stands for any characters, ? for one" },
+                "mime": { "type": "string", "description": "Only MIME types that start with this, for example image/" }
             }),
-            vec!["task"],
-            prompts,
+            &["task"],
         ),
-        make_tool_with_prompts(
+        make_tool(
             "detach",
-            "Delete attachments by task and type. Deletes all attachments of the specified type.",
+            "Delete all attachments of a type from a task.",
             json!({
-                "agent": {
-                    "type": "string",
-                    "description": "Agent ID"
-                },
-                "task": {
-                    "type": "string",
-                    "description": "Task ID"
-                },
-                "type": {
-                    "type": "string",
-                    "description": "Attachment type to delete (all attachments of this type will be removed)"
-                },
+                "task": { "type": "string", "description": "The task" },
+                "type": { "type": "string", "description": "The type to delete" },
                 "delete_files": {
                     "type": "boolean",
-                    "description": "If true, also delete files from .pensum/media/ (default: false)"
+                    "description": "Delete their files too, where they were kept as files beside the store (default: false)"
                 }
             }),
-            vec!["agent", "task", "type"],
-            prompts,
+            &["task", "type"],
         ),
     ]
+}
+
+pub(super) fn mode_schema() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["append", "replace"],
+        "description": "append adds one, replace takes the earlier ones of the type away first (default: that of the type, else append)"
+    })
 }
 
 /// Validate a MIME type string per RFC 6838 basics.
@@ -238,251 +192,163 @@ fn is_in_media_dir(file_path: &str, media_dir: &Path) -> bool {
     }
 }
 
-pub fn attach(
-    db: &Database,
-    media_dir: &Path,
-    attachments_config: &AttachmentsConfig,
-    args: Value,
-) -> Result<Value> {
-    // Agent parameter is optional - for tracking/audit purposes
-    let _agent_id = get_string(&args, "agent");
-
-    let task_ids =
-        get_string_or_array(&args, "task").ok_or_else(|| ToolError::missing_field("task"))?;
-
-    if task_ids.is_empty() {
-        return Err(ToolError::new(
-            ErrorCode::InvalidFieldValue,
-            "At least one task ID must be provided",
-        )
-        .into());
-    }
-
-    let attachment_type =
-        get_string(&args, "type").ok_or_else(|| ToolError::missing_field("type"))?;
-    let name = get_string(&args, "name").unwrap_or_default();
-    let content = get_string(&args, "content");
-    let file_path = get_string(&args, "file");
-    let store_as_file = get_bool(&args, "store_as_file").unwrap_or(false);
-
-    // Check if this is a known key and handle unknown_key behavior
-    let is_known = attachments_config.is_known_key(&attachment_type);
-    let warning: Option<String> = if !is_known {
-        match attachments_config.unknown_key {
-            UnknownKeyBehavior::Reject => {
-                return Err(ToolError::new(
-                    ErrorCode::InvalidFieldValue,
-                    format!("Unknown attachment type '{}'. Configure it in attachments.definitions or set unknown_key to 'allow' or 'warn'.", attachment_type)
-                ).into());
-            }
-            UnknownKeyBehavior::Warn => {
-                Some(format!("Unknown attachment type '{}'", attachment_type))
-            }
-            UnknownKeyBehavior::Allow => None,
-        }
-    } else {
-        None
-    };
-
-    // Use config defaults for mime/mode, but allow explicit overrides from args
-    let mime_type = get_string(&args, "mime").unwrap_or_else(|| {
-        attachments_config
-            .get_mime_default(&attachment_type)
-            .to_string()
-    });
-    validate_mime_type(&mime_type)?;
-
-    let mode = get_string(&args, "mode").unwrap_or_else(|| {
-        attachments_config
-            .get_mode_default(&attachment_type)
-            .to_string()
-    });
-
-    // Validate mode
-    if mode != "append" && mode != "replace" {
-        return Err(ToolError::new(
-            ErrorCode::InvalidFieldValue,
-            "mode must be 'append' or 'replace'",
-        )
-        .into());
-    }
-
-    // Validate: need either content or file
-    if content.is_none() && file_path.is_none() {
-        return Err(ToolError::new(
-            ErrorCode::InvalidFieldValue,
-            "Either 'content' or 'file' must be provided",
-        )
-        .into());
-    }
-
-    // Handle different attachment modes - prepare content/file once for all tasks
-    let (base_content, base_file_path): (String, Option<String>) = if let Some(ref fp) = file_path {
-        // File reference mode: verify file exists
-        let path = Path::new(fp);
-        if !path.exists() {
-            return Err(
-                ToolError::new(ErrorCode::FileNotFound, format!("File not found: {}", fp)).into(),
-            );
-        }
-        (String::new(), Some(fp.clone()))
-    } else if store_as_file {
-        // For store_as_file with multiple tasks, we'll create per-task files
-        (content.clone().unwrap(), None)
-    } else {
-        // Inline content mode
-        (content.unwrap(), None)
-    };
-
-    let mut results = Vec::new();
-
-    for task_id in &task_ids {
-        // Replace mode: delete all existing attachments of this type before adding new one
-        if mode == "replace" {
-            let old_file_paths = db.delete_attachments_by_type(task_id, &attachment_type)?;
-            // Clean up old media files if they were in media dir
-            for old_fp in old_file_paths {
-                if is_in_media_dir(&old_fp, media_dir) {
-                    let _ = std::fs::remove_file(&old_fp);
-                }
-            }
-        }
-
-        // Determine final content and file path for this task
-        let (final_content, final_file_path): (String, Option<String>) =
-            if store_as_file && file_path.is_none() {
-                // Store content to media directory (per-task file)
-                let filename = generate_media_filename(task_id, &attachment_type, &mime_type);
-                let media_file_path = media_dir.join(&filename);
-
-                // Ensure media directory exists
-                std::fs::create_dir_all(media_dir)?;
-
-                // Write content to file
-                std::fs::write(&media_file_path, &base_content)?;
-
-                let file_path_str = media_file_path.to_string_lossy().to_string();
-                (String::new(), Some(file_path_str))
-            } else {
-                (base_content.clone(), base_file_path.clone())
-            };
-
-        let sequence = db.add_attachment(
-            task_id,
-            attachment_type.clone(),
-            name.clone(),
-            final_content,
-            Some(mime_type.clone()),
-            final_file_path.clone(),
-        )?;
-
-        let mut result = json!({
-            "task_id": task_id,
-            "type": &attachment_type,
-            "sequence": sequence
-        });
-
-        if !name.is_empty() {
-            result["name"] = json!(&name);
-        }
-
-        if let Some(fp) = final_file_path {
-            result["file_path"] = json!(fp);
-        }
-
-        results.push(result);
-    }
-
-    // Return single result for single task, array for bulk
-    let mut response = if results.len() == 1 {
-        results.into_iter().next().unwrap()
-    } else {
-        json!({ "attachments": results })
-    };
-
-    // Add warning if unknown key behavior is "warn"
-    if let Some(warn_msg) = warning {
-        response["warning"] = json!(warn_msg);
-    }
-
-    Ok(response)
+/// An attachment to be kept with a task.
+pub(super) struct NewAttachment<'a> {
+    pub attachment_type: &'a str,
+    pub name: &'a str,
+    pub content: &'a str,
+    pub mime: Option<&'a str>,
+    pub mode: Option<&'a str>,
+    /// An existing file to refer to, in place of the content.
+    pub file: Option<&'a str>,
+    pub store_as_file: bool,
 }
 
-pub fn attachments(
+/// Keeps an attachment with a task, with the MIME type and mode the settings give its type unless it brings its own.
+pub(super) fn add(
     db: &Database,
-    _media_dir: &Path,
-    default_format: OutputFormat,
-    args: Value,
-) -> Result<ToolResult> {
-    let task_id = get_string(&args, "task").ok_or_else(|| ToolError::missing_field("task"))?;
-    let type_pattern = get_string(&args, "type");
-    let mime_pattern = get_string(&args, "mime");
-    let format = get_string(&args, "format")
-        .and_then(|s| OutputFormat::parse(&s))
-        .unwrap_or(default_format);
-
-    // Get filtered attachments (metadata only)
-    let attachments =
-        db.get_attachments_filtered(&task_id, type_pattern.as_deref(), mime_pattern.as_deref())?;
-
-    match format {
-        OutputFormat::Markdown => Ok(ToolResult::Raw(format_attachments_markdown(&attachments))),
-        OutputFormat::Json => {
-            let results: Vec<Value> = attachments
-                .iter()
-                .map(|a| {
-                    let mut obj = json!({
-                        "task_id": &a.task_id,
-                        "type": &a.attachment_type,
-                        "sequence": a.sequence,
-                        "name": &a.name,
-                        "mime_type": &a.mime_type,
-                        "created_at": crate::types::ms_to_iso(a.created_at)
-                    });
-
-                    if let Some(ref fp) = a.file_path {
-                        obj["file_path"] = json!(fp);
-                    }
-
-                    obj
-                })
-                .collect();
-
-            Ok(ToolResult::Json(json!({ "attachments": results })))
+    config: &Config,
+    task_id: &str,
+    new: &NewAttachment<'_>,
+) -> Result<Value> {
+    let attachment_type = new.attachment_type;
+    let warning = config.attachments.check_type(attachment_type)?;
+    let (default_mime, default_mode) = config.attachments.defaults_for(attachment_type);
+    let mime = new.mime.unwrap_or(default_mime);
+    validate_mime_type(mime)?;
+    let mode = match new.mode {
+        None => default_mode,
+        Some("append") => AttachmentMode::Append,
+        Some("replace") => AttachmentMode::Replace,
+        Some(_) => {
+            return Err(
+                ToolError::invalid_value("mode", "mode must be 'append' or 'replace'").into(),
+            );
+        }
+    };
+    if db.get_task(task_id)?.is_none() {
+        return Err(ToolError::task_not_found(task_id).into());
+    }
+    if mode == AttachmentMode::Replace {
+        for old in db.delete_attachments_by_type(task_id, attachment_type)? {
+            remove_media_file(old.file_path.as_deref(), &config.media_dir)?;
         }
     }
+    let file_path = match new.file {
+        Some(file) => Some(file.to_string()),
+        None if new.store_as_file => {
+            std::fs::create_dir_all(&config.media_dir)?;
+            let path =
+                config
+                    .media_dir
+                    .join(generate_media_filename(task_id, attachment_type, mime));
+            std::fs::write(&path, new.content)?;
+            Some(path.to_string_lossy().into_owned())
+        }
+        None => None,
+    };
+    let content = if file_path.is_some() { "" } else { new.content };
+    let sequence = db.add_attachment(
+        task_id,
+        attachment_type.to_string(),
+        new.name.to_string(),
+        content.to_string(),
+        Some(mime.to_string()),
+        file_path.clone(),
+    )?;
+    let mut added = json!({
+        "task_id": task_id,
+        "type": attachment_type,
+        "sequence": sequence,
+        "mime_type": mime
+    });
+    if let Some(file_path) = file_path {
+        added["file_path"] = json!(file_path);
+    }
+    if let Some(warning) = warning {
+        added["warning"] = json!(warning);
+    }
+    Ok(added)
+}
+
+/// Deletes the file of an attachment if it lies in the folder for such files. Returns whether there was one.
+fn remove_media_file(file_path: Option<&str>, media_dir: &Path) -> Result<bool> {
+    match file_path {
+        Some(path) if is_in_media_dir(path, media_dir) && Path::new(path).exists() => {
+            std::fs::remove_file(path)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+pub fn attach(db: &Database, config: &Config, args: Value) -> Result<Value> {
+    let task_ids = require_strings(&args, "task")?;
+    let attachment_type = require_string(&args, "type")?;
+    let text = |key: &str| get_string(&args, key);
+    let (name, content, file) = (text("name"), text("content"), text("file"));
+    let (mime, mode) = (text("mime"), text("mode"));
+    if content.is_none() && file.is_none() {
+        return Err(ToolError::missing_field("content or file").into());
+    }
+    if let Some(file) = &file
+        && !Path::new(file).exists()
+    {
+        return Err(
+            ToolError::new(ErrorCode::FileNotFound, format!("File not found: {file}")).into(),
+        );
+    }
+    let new = NewAttachment {
+        attachment_type: &attachment_type,
+        name: name.as_deref().unwrap_or_default(),
+        content: content.as_deref().unwrap_or_default(),
+        mime: mime.as_deref(),
+        mode: mode.as_deref(),
+        file: file.as_deref(),
+        store_as_file: get_bool(&args, "store_as_file"),
+    };
+    let added = task_ids
+        .iter()
+        .map(|task_id| add(db, config, task_id, &new))
+        .collect::<Result<Vec<Value>>>()?;
+    Ok(json!({ "attachments": added }))
+}
+
+pub fn attachments(db: &Database, args: Value) -> Result<Value> {
+    let task_id = require_string(&args, "task")?;
+    let mut found = db.get_attachments_filtered(
+        &task_id,
+        get_string(&args, "type").as_deref(),
+        get_string(&args, "mime").as_deref(),
+    )?;
+    for attachment in &mut found {
+        if let Some(path) = &attachment.file_path {
+            attachment.content = std::fs::read(path).map_or_else(
+                |e| format!("[{path} cannot be read: {e}]"),
+                |bytes| {
+                    String::from_utf8(bytes)
+                        .unwrap_or_else(|_| format!("[{path} holds something other than text]"))
+                },
+            );
+        }
+    }
+    Ok(json!({ "attachments": found }))
 }
 
 pub fn detach(db: &Database, media_dir: &Path, args: Value) -> Result<Value> {
-    // Agent parameter is optional - for tracking/audit purposes
-    let _agent_id = get_string(&args, "agent");
-
-    let task_id = get_string(&args, "task").ok_or_else(|| ToolError::missing_field("task"))?;
-    let attachment_type =
-        get_string(&args, "type").ok_or_else(|| ToolError::missing_field("type"))?;
-    let delete_files = get_bool(&args, "delete_files").unwrap_or(false);
-
-    // Delete from database (returns count and file_paths)
-    let (deleted_count, file_paths) =
-        db.delete_attachments_by_type_ex(&task_id, &attachment_type)?;
-
-    // If delete_files is true, delete files that were in media dir
+    let removed = db.delete_attachments_by_type(
+        &require_string(&args, "task")?,
+        &require_string(&args, "type")?,
+    )?;
     let mut files_deleted = 0;
-    if delete_files {
-        for fp in &file_paths {
-            if is_in_media_dir(fp, media_dir) {
-                let path = Path::new(fp);
-                if path.exists() && std::fs::remove_file(path).is_ok() {
-                    files_deleted += 1;
-                }
+    if get_bool(&args, "delete_files") {
+        for attachment in &removed {
+            if remove_media_file(attachment.file_path.as_deref(), media_dir)? {
+                files_deleted += 1;
             }
         }
     }
-
-    Ok(json!({
-        "deleted_count": deleted_count,
-        "files_deleted": files_deleted
-    }))
+    Ok(json!({ "deleted_count": removed.len(), "files_deleted": files_deleted }))
 }
 
 #[cfg(test)]

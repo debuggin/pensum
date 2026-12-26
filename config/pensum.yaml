@@ -1,0 +1,58 @@
+# The settings of Pensum. This file is built into the program and is the one place its defaults stand.
+# To change something, name a file of your own in PENSUM_CONFIG_PATH. Each section in that file replaces the whole
+# section of the same name here; a section it leaves out stays as it is here. A name that is unknown, or a state that
+# is not defined, stops the server at its start.
+
+# Where the database, the contents kept as files, and the exports go. Relative to the folder the server starts in.
+db_path: data/pensum.db
+media_dir: data/media
+
+# The states of a task. `exits` are the states it may go to next; a state without exits is final. In a state with
+# `timed: true` a worker holds the task: going there claims it. `blocking_states` are not done yet: what waits for a
+# task in one of them cannot start.
+states:
+  initial: pending
+  disconnect_state: pending
+  blocking_states: [pending, assigned, working]
+  definitions:
+    pending: { exits: [assigned, working, cancelled] }
+    assigned: { exits: [working, pending, cancelled] }
+    working: { exits: [completed, failed, pending], timed: true }
+    completed: { exits: [pending] }
+    failed: { exits: [pending] }
+    cancelled: { exits: [] }
+
+# The types of links. `blocks` says what the first task holds up in the second: its start, or nothing. `contains` is
+# the link from a parent to its children.
+dependencies:
+  blocks: { display: horizontal, blocks: start }
+  follows: { display: horizontal, blocks: start }
+  contains: { display: vertical, blocks: completion }
+  duplicate: { display: horizontal, blocks: none }
+  see-also: { display: horizontal, blocks: none }
+  relates-to: { display: horizontal, blocks: none }
+
+# What a task must carry before it may leave a state. The key is `status:<state>`, or `tag:<tag>` for tasks with that
+# tag; the type is that of an attachment. Enforcement: allow (only told), warn (needs force), reject.
+#   status:working:
+#     - { type: gate/tests, enforcement: reject, description: The output of the tests }
+gates: {}
+
+# The types of attachments, with the MIME type and the mode they get when none is given. `append` adds one, `replace`
+# takes the earlier ones of the type away. For a type not listed here, unknown_key says: allow, warn or reject.
+attachments:
+  unknown_key: warn
+  definitions:
+    note: { mime: text/plain }
+    commit: { mime: text/git.hash }
+    log: { mime: text/plain }
+    error: { mime: text/plain }
+    output: { mime: text/plain }
+    diff: { mime: text/x-diff }
+    plan: { mime: text/markdown, mode: replace }
+    result: { mime: application/json, mode: replace }
+    context: { mime: text/plain, mode: replace }
+    meta: { mime: application/json, mode: replace }
+    gate/tests: { mime: text/plain }
+    gate/commit: { mime: text/plain }
+    gate/review: { mime: text/plain }

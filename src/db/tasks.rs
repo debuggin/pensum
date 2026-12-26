@@ -1,44 +1,59 @@
-//! Task CRUD and tree operations.
+//! Tasks: making, changing, claiming, listing and deleting them.
 
-use super::state_transitions::record_state_transition;
-use super::{Database, now_ms};
-use crate::config::{
-    AutoAdvanceConfig, DependenciesConfig, IdsConfig, PhasesConfig, StatesConfig, TagsConfig,
-};
+use super::deps::{link, newly_unblocked, unsatisfied_start_blockers};
+use super::history::record_state_transition;
+use super::{Database, json_list, now_ms, rows};
+use crate::config::{DependenciesConfig, StatesConfig};
 use crate::error::ToolError;
-use crate::types::{
-    PRIORITY_DEFAULT, Priority, Task, TaskTree, TaskTreeInput, Worker, clamp_priority,
-    parse_priority,
-};
-use anyhow::{Result, anyhow};
+use crate::types::parse_priority;
+use crate::types::{PRIORITY_DEFAULT, Priority, Task, TaskTreeInput, clamp_priority};
+use anyhow::{Result, anyhow, bail};
 use petname::{Generator, Petnames};
-use rusqlite::{Connection, Row, params};
-use std::collections::HashMap;
+use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
+use std::collections::BTreeMap;
 
-/// Result type for `update_task_unified`:
-/// (updated_task, unblocked_task_ids, auto_advanced_task_ids, auto_completed_parents)
-/// where auto_completed_parents is a list of (id, title) pairs for parents auto-completed via rollup.
-type UpdateResult = (Task, Vec<String>, Vec<String>, Vec<(String, String)>);
-
-/// Options for creating a task tree from nested input.
-#[derive(Debug)]
-pub struct CreateTreeOptions<'a> {
-    pub input: TaskTreeInput,
-    pub parent_id: Option<String>,
-    pub child_type: Option<String>,
-    pub sibling_type: Option<String>,
-    pub states_config: &'a StatesConfig,
-    pub phases_config: &'a PhasesConfig,
-    pub tags_config: &'a TagsConfig,
-    pub ids_config: &'a IdsConfig,
+/// What a new task is made from.
+#[derive(Debug, Default)]
+pub struct NewTask {
+    /// Made by the store when it is not given.
+    pub id: Option<String>,
+    pub title: String,
+    pub description: Option<String>,
+    /// Becomes a `contains` link from the parent.
+    pub parent: Option<String>,
+    pub priority: Option<Priority>,
+    pub points: Option<i32>,
+    pub time_estimate_ms: Option<i64>,
+    pub tags: Vec<String>,
 }
 
-/// Query parameters for listing tasks with optional filters.
+/// What changes in a task. What is not given stays as it is.
+#[derive(Debug, Default)]
+pub struct TaskChange {
+    /// The worker the task is given to; it still has to claim it.
+    pub assignee: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<Option<String>>,
+    pub status: Option<String>,
+    pub priority: Option<Priority>,
+    pub points: Option<Option<i32>>,
+    pub time_estimate_ms: Option<i64>,
+    pub tags: Option<Vec<String>>,
+    /// Kept in the history with the change of state.
+    pub reason: Option<String>,
+    /// Go over the claim of another worker, over unfinished blockers and over the limit of claims.
+    pub force: bool,
+}
+
+/// The changed task, the ids of the tasks that can start now, and the id and title of each parent that was completed
+/// because all its children are done.
+pub type UpdateResult = (Task, Vec<String>, Vec<(String, String)>);
+
 #[derive(Debug, Default)]
 pub struct ListTasksQuery<'a> {
     pub status: Option<&'a str>,
-    pub phase: Option<&'a str>,
     pub owner: Option<&'a str>,
+    /// `Some(None)` asks for the tasks without a parent.
     pub parent_id: Option<Option<&'a str>>,
     pub limit: Option<i32>,
     pub offset: i32,
@@ -46,962 +61,184 @@ pub struct ListTasksQuery<'a> {
     pub sort_order: Option<&'a str>,
 }
 
-/// Generate a petname-based task ID using the large wordlist.
-/// Uses the configured number of words and case style.
-fn generate_task_id(ids_config: &IdsConfig) -> String {
-    let words = ids_config.task_id_words;
-    let case = ids_config.id_case;
-
-    // Generate with hyphen separator first (petname's default format)
-    let base = Petnames::medium()
-        .generate_one(words, "-")
-        .unwrap_or_else(|| format!("task-{}", super::now_ms()));
-
-    // Convert to desired case
-    case.convert(&base)
+/// An id of two words, for a task or a worker.
+pub(super) fn new_id() -> Result<String> {
+    Petnames::medium()
+        .generate_one(2, "-")
+        .ok_or_else(|| anyhow!("no words to make an id from"))
 }
 
-/// Build an ORDER BY clause from sort_by and sort_order parameters.
-/// Returns a safe SQL ORDER BY expression.
-fn build_order_clause(sort_by: Option<&str>, sort_order: Option<&str>) -> String {
+/// The ORDER BY expression for a list: the newest first unless something else is asked for.
+pub(super) fn order_clause(sort_by: Option<&str>, sort_order: Option<&str>) -> String {
     let field = match sort_by {
         Some("priority") => "CAST(t.priority AS INTEGER)",
-        Some("created_at") => "t.created_at",
         Some("updated_at") => "t.updated_at",
-        _ => "t.created_at", // default
+        _ => "t.created_at",
     };
-
     let order = match sort_order {
         Some("asc") => "ASC",
-        Some("desc") => "DESC",
-        _ => {
-            // Default: priority is descending (higher number = more important), dates are descending
-            "DESC"
-        }
+        _ => "DESC",
     };
-
-    format!("{} {}", field, order)
+    format!("{field} {order}")
 }
 
-// =============================================================================
-// Junction table helpers for tag management
-// =============================================================================
+pub(super) fn parse_task_row(row: &Row) -> rusqlite::Result<Task> {
+    let tags: String = row.get("tags")?;
+    Ok(Task {
+        id: row.get("id")?,
+        title: row.get("title")?,
+        description: row.get("description")?,
+        status: row.get("status")?,
+        priority: parse_priority(&row.get::<_, String>("priority")?),
+        worker_id: row.get("worker_id")?,
+        claimed_at: row.get("claimed_at")?,
+        tags: serde_json::from_str(&tags).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, e.into())
+        })?,
+        points: row.get("points")?,
+        time_estimate_ms: row.get("time_estimate_ms")?,
+        time_actual_ms: row.get("time_actual_ms")?,
+        started_at: row.get("started_at")?,
+        completed_at: row.get("completed_at")?,
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+    })
+}
 
-/// Sync task tags to the task_tags junction table.
-/// Replaces all existing tags for the task.
+pub(super) fn find_task(conn: &Connection, task_id: &str) -> Result<Option<Task>> {
+    Ok(conn
+        .prepare_cached("SELECT * FROM tasks WHERE id = ?1")?
+        .query_row(params![task_id], parse_task_row)
+        .optional()?)
+}
+
+fn require_task(conn: &Connection, task_id: &str) -> Result<Task> {
+    find_task(conn, task_id)?.ok_or_else(|| ToolError::task_not_found(task_id).into())
+}
+
+/// Keeps the table behind the search by tag in step with the task.
 fn sync_task_tags(conn: &Connection, task_id: &str, tags: &[String]) -> Result<()> {
     conn.execute("DELETE FROM task_tags WHERE task_id = ?1", params![task_id])?;
     for tag in tags {
         conn.execute(
-            "INSERT INTO task_tags (task_id, tag) VALUES (?1, ?2)",
+            "INSERT OR IGNORE INTO task_tags (task_id, tag) VALUES (?1, ?2)",
             params![task_id, tag],
         )?;
     }
     Ok(())
 }
 
-/// Sync needed tags (agent must have ALL) to the task_needed_tags junction table.
-fn sync_needed_tags(conn: &Connection, task_id: &str, tags: &[String]) -> Result<()> {
+fn insert_task(conn: &Connection, new: NewTask, states: &StatesConfig) -> Result<Task> {
+    let now = now_ms();
+    let task = Task {
+        id: match new.id {
+            Some(id) => id,
+            None => new_id()?,
+        },
+        title: new.title,
+        description: new.description,
+        status: states.initial.clone(),
+        priority: clamp_priority(new.priority.unwrap_or(PRIORITY_DEFAULT)),
+        worker_id: None,
+        claimed_at: None,
+        tags: new.tags,
+        points: new.points,
+        time_estimate_ms: new.time_estimate_ms,
+        time_actual_ms: None,
+        started_at: None,
+        completed_at: None,
+        created_at: now,
+        updated_at: now,
+    };
     conn.execute(
-        "DELETE FROM task_needed_tags WHERE task_id = ?1",
-        params![task_id],
-    )?;
-    for tag in tags {
-        conn.execute(
-            "INSERT INTO task_needed_tags (task_id, tag) VALUES (?1, ?2)",
-            params![task_id, tag],
-        )?;
-    }
-    Ok(())
-}
-
-/// Sync wanted tags (agent must have ANY) to the task_wanted_tags junction table.
-fn sync_wanted_tags(conn: &Connection, task_id: &str, tags: &[String]) -> Result<()> {
-    conn.execute(
-        "DELETE FROM task_wanted_tags WHERE task_id = ?1",
-        params![task_id],
-    )?;
-    for tag in tags {
-        conn.execute(
-            "INSERT INTO task_wanted_tags (task_id, tag) VALUES (?1, ?2)",
-            params![task_id, tag],
-        )?;
-    }
-    Ok(())
-}
-
-pub fn parse_task_row(row: &Row) -> rusqlite::Result<Task> {
-    let id: String = row.get("id")?;
-    let title: String = row.get("title")?;
-    let description: Option<String> = row.get("description")?;
-    let status: String = row.get("status")?;
-    let phase: Option<String> = row.get("phase")?;
-    let priority: String = row.get("priority")?;
-    let worker_id: Option<String> = row.get("worker_id")?;
-    let claimed_at: Option<i64> = row.get("claimed_at")?;
-
-    let needed_tags_json: Option<String> = row.get("needed_tags")?;
-    let wanted_tags_json: Option<String> = row.get("wanted_tags")?;
-    let tags_json: Option<String> = row.get("tags")?;
-
-    let points: Option<i32> = row.get("points")?;
-    let time_estimate_ms: Option<i64> = row.get("time_estimate_ms")?;
-    let time_actual_ms: Option<i64> = row.get("time_actual_ms")?;
-    let started_at: Option<i64> = row.get("started_at")?;
-    let completed_at: Option<i64> = row.get("completed_at")?;
-
-    let current_thought: Option<String> = row.get("current_thought")?;
-
-    let cost_usd: f64 = row.get("cost_usd")?;
-    let metric_0: i64 = row.get("metric_0")?;
-    let metric_1: i64 = row.get("metric_1")?;
-    let metric_2: i64 = row.get("metric_2")?;
-    let metric_3: i64 = row.get("metric_3")?;
-    let metric_4: i64 = row.get("metric_4")?;
-    let metric_5: i64 = row.get("metric_5")?;
-    let metric_6: i64 = row.get("metric_6")?;
-    let metric_7: i64 = row.get("metric_7")?;
-
-    let created_at: i64 = row.get("created_at")?;
-    let updated_at: i64 = row.get("updated_at")?;
-
-    Ok(Task {
-        id,
-        title,
-        description,
-        status,
-        phase,
-        priority: parse_priority(&priority),
-        worker_id,
-        claimed_at,
-        needed_tags: needed_tags_json
-            .map(|s| serde_json::from_str(&s).unwrap_or_default())
-            .unwrap_or_default(),
-        wanted_tags: wanted_tags_json
-            .map(|s| serde_json::from_str(&s).unwrap_or_default())
-            .unwrap_or_default(),
-        tags: tags_json
-            .map(|s| serde_json::from_str(&s).unwrap_or_default())
-            .unwrap_or_default(),
-        points,
-        time_estimate_ms,
-        time_actual_ms,
-        started_at,
-        completed_at,
-        current_thought,
-        cost_usd,
-        metrics: [
-            metric_0, metric_1, metric_2, metric_3, metric_4, metric_5, metric_6, metric_7,
+        "INSERT INTO tasks (id, title, description, status, priority, tags, points, time_estimate_ms, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+        params![
+            task.id,
+            task.title,
+            task.description,
+            task.status,
+            task.priority.to_string(),
+            serde_json::to_string(&task.tags)?,
+            task.points,
+            task.time_estimate_ms,
+            now,
         ],
-        created_at,
-        updated_at,
-    })
-}
-
-/// Internal helper to get a task using an existing connection (avoids deadlock).
-fn get_task_internal(conn: &Connection, task_id: &str) -> Result<Option<Task>> {
-    let mut stmt = conn.prepare("SELECT * FROM tasks WHERE id = ?1")?;
-
-    let result = stmt.query_row(params![task_id], parse_task_row);
-
-    match result {
-        Ok(task) => Ok(Some(task)),
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-        Err(e) => Err(e.into()),
-    }
-}
-
-/// Internal helper to get a worker using an existing connection (avoids deadlock).
-fn get_worker_internal(conn: &Connection, worker_id: &str) -> Result<Option<Worker>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, tags, max_claims, registered_at, last_heartbeat, last_status, last_phase, last_task_id, workflow, overlays
-         FROM workers WHERE id = ?1",
     )?;
-
-    let result = stmt.query_row(params![worker_id], |row| {
-        let id: String = row.get(0)?;
-        let tags_json: String = row.get(1)?;
-        let max_claims: i32 = row.get(2)?;
-        let registered_at: i64 = row.get(3)?;
-        let last_heartbeat: i64 = row.get(4)?;
-        let last_status: Option<String> = row.get(5)?;
-        let last_phase: Option<String> = row.get(6)?;
-        let last_task_id: Option<String> = row.get(7)?;
-        let workflow: Option<String> = row.get(8)?;
-        let overlays_json: Option<String> = row.get(9)?;
-
-        Ok((
-            id,
-            tags_json,
-            max_claims,
-            registered_at,
-            last_heartbeat,
-            last_status,
-            last_phase,
-            last_task_id,
-            workflow,
-            overlays_json,
-        ))
-    });
-
-    match result {
-        Ok((
-            id,
-            tags_json,
-            max_claims,
-            registered_at,
-            last_heartbeat,
-            last_status,
-            last_phase,
-            last_task_id,
-            workflow,
-            overlays_json,
-        )) => {
-            let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
-            let overlays: Vec<String> = overlays_json
-                .as_deref()
-                .and_then(|s| serde_json::from_str(s).ok())
-                .unwrap_or_default();
-            Ok(Some(Worker {
-                id,
-                tags,
-                max_claims,
-                registered_at,
-                last_heartbeat,
-                last_status,
-                last_phase,
-                last_task_id,
-                workflow,
-                overlays,
-            }))
-        }
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-        Err(e) => Err(e.into()),
+    sync_task_tags(conn, &task.id, &task.tags)?;
+    record_state_transition(conn, &task.id, &task.status, None, None, states)?;
+    if let Some(parent) = &new.parent {
+        link(conn, parent, &task.id, "contains")?;
     }
+    Ok(task)
 }
 
 impl Database {
-    /// Create a new task.
-    /// If id is provided, uses it as the task ID; otherwise generates a petname ID.
-    /// If parent_id is provided, creates a 'contains' dependency from parent to this task.
-    /// `title` is the short task title; `description` is optional longer detail.
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_task(
-        &self,
-        id: Option<String>,
-        title: String,
-        description: Option<String>,
-        parent_id: Option<String>,
-        phase: Option<String>,
-        priority: Option<Priority>,
-        points: Option<i32>,
-        time_estimate_ms: Option<i64>,
-        agent_tags_all: Option<Vec<String>>,
-        agent_tags_any: Option<Vec<String>>,
-        tags: Option<Vec<String>>,
-        states_config: &StatesConfig,
-        ids_config: &IdsConfig,
-    ) -> Result<Task> {
-        let task_id = id.unwrap_or_else(|| generate_task_id(ids_config));
-        let now = now_ms();
-        let priority = clamp_priority(priority.unwrap_or(PRIORITY_DEFAULT));
-        let initial_status = &states_config.initial;
-
-        let needed_tags = agent_tags_all.unwrap_or_default();
-        let wanted_tags = agent_tags_any.unwrap_or_default();
-        let tags = tags.unwrap_or_default();
-        let needed_tags_json = serde_json::to_string(&needed_tags)?;
-        let wanted_tags_json = serde_json::to_string(&wanted_tags)?;
-        let tags_json = serde_json::to_string(&tags)?;
-
+    pub fn create_task(&self, new: NewTask, states: &StatesConfig) -> Result<Task> {
         self.with_conn_mut(|conn| {
             let tx = conn.transaction()?;
-
-            tx.execute(
-                "INSERT INTO tasks (
-                    id, title, description, status, phase, priority,
-                    needed_tags, wanted_tags, tags, points, time_estimate_ms, created_at, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-                params![
-                    &task_id,
-                    &title,
-                    &description,
-                    initial_status,
-                    &phase,
-                    priority.to_string(),
-                    needed_tags_json,
-                    wanted_tags_json,
-                    tags_json,
-                    points,
-                    time_estimate_ms,
-                    now,
-                    now,
-                ],
-            )?;
-
-            // Sync tags to junction tables
-            sync_task_tags(&tx, &task_id, &tags)?;
-            sync_needed_tags(&tx, &task_id, &needed_tags)?;
-            sync_wanted_tags(&tx, &task_id, &wanted_tags)?;
-
-            // Create 'contains' dependency if parent_id is provided
-            if let Some(ref pid) = parent_id {
-                Database::add_dependency_internal(&tx, pid, &task_id, "contains")?;
-            }
-
-            // Record initial state
-            record_state_transition(&tx, &task_id, initial_status, None, None, states_config)?;
-
+            let task = insert_task(&tx, new, states)?;
             tx.commit()?;
-
-            Ok(Task {
-                id: task_id,
-                title,
-                description,
-                status: initial_status.clone(),
-                phase,
-                priority,
-                worker_id: None,
-                claimed_at: None,
-                needed_tags,
-                wanted_tags,
-                tags,
-                points,
-                time_estimate_ms,
-                time_actual_ms: None,
-                started_at: None,
-                completed_at: None,
-                current_thought: None,
-                cost_usd: 0.0,
-                metrics: [0; 8],
-                created_at: now,
-                updated_at: now,
-            })
+            Ok(task)
         })
     }
 
-    /// Convenience method to create a task with just a description string.
-    /// Uses the description as both title and description. Useful for tests.
-    pub fn create_task_simple(
-        &self,
-        description: impl Into<String>,
-        states_config: &StatesConfig,
-        ids_config: &IdsConfig,
-    ) -> Result<Task> {
-        let desc = description.into();
-        self.create_task(
-            None,
-            desc.clone(),
-            Some(desc),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            states_config,
-            ids_config,
-        )
-    }
-
-    /// Create a task tree from nested input.
-    /// Uses child_type for parent-child dependencies (default: "contains").
-    /// Uses sibling_type for sibling dependencies (default: none/parallel).
-    #[allow(clippy::type_complexity)]
+    /// Makes a task with its children, and theirs, in one change. Returns the ids, the root's first.
+    ///
+    /// `child_type` links each parent to its children, `sibling_type` each child to the next one.
     pub fn create_task_tree(
         &self,
-        opts: CreateTreeOptions<'_>,
-    ) -> Result<(String, Vec<String>, Vec<String>, Vec<String>)> {
-        let mut all_ids = Vec::new();
-        let mut phase_warnings = Vec::new();
-        let mut tag_warnings = Vec::new();
-        // Default child_type to "contains" if not specified
-        let child_type = opts.child_type.or_else(|| Some("contains".to_string()));
-
+        tree: TaskTreeInput,
+        parent: Option<&str>,
+        child_type: &str,
+        sibling_type: Option<&str>,
+        states: &StatesConfig,
+        deps: &DependenciesConfig,
+    ) -> Result<Vec<String>> {
+        for dep_type in std::iter::once(child_type).chain(sibling_type) {
+            deps.get_definition(dep_type)?;
+        }
         self.with_conn_mut(|conn| {
             let tx = conn.transaction()?;
-            let root_id = create_tree_recursive(
+            let mut ids = Vec::new();
+            insert_tree(
                 &tx,
-                &opts.input,
-                opts.parent_id.as_deref(),
-                None, // no previous sibling for root
-                child_type.as_deref(),
-                opts.sibling_type.as_deref(),
-                &mut all_ids,
-                &mut phase_warnings,
-                &mut tag_warnings,
-                opts.states_config,
-                opts.phases_config,
-                opts.tags_config,
-                opts.ids_config,
+                tree,
+                parent,
+                child_type,
+                sibling_type,
+                states,
+                &mut ids,
             )?;
             tx.commit()?;
-            Ok((root_id, all_ids, phase_warnings, tag_warnings))
+            Ok(ids)
         })
     }
 
-    /// Get a task by ID.
     pub fn get_task(&self, task_id: &str) -> Result<Option<Task>> {
-        self.with_conn(|conn| {
-            let mut stmt = conn.prepare("SELECT * FROM tasks WHERE id = ?1")?;
-
-            let result = stmt.query_row(params![task_id], parse_task_row);
-
-            match result {
-                Ok(task) => Ok(Some(task)),
-                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-                Err(e) => Err(e.into()),
-            }
-        })
+        self.with_conn(|conn| find_task(conn, task_id))
     }
 
-    /// Get a task with all its children (tree).
-    pub fn get_task_tree(&self, task_id: &str) -> Result<Option<TaskTree>> {
-        let task = self.get_task(task_id)?;
-        match task {
-            None => Ok(None),
-            Some(task) => {
-                let children = self.get_children_recursive(&task.id)?;
-                Ok(Some(TaskTree { task, children }))
-            }
-        }
-    }
-
-    /// Get children recursively.
-    fn get_children_recursive(&self, parent_id: &str) -> Result<Vec<TaskTree>> {
-        let children = self.get_children(parent_id)?;
-        let mut result = Vec::new();
-
-        for child in children {
-            let child_children = self.get_children_recursive(&child.id)?;
-            result.push(TaskTree {
-                task: child,
-                children: child_children,
-            });
-        }
-
-        Ok(result)
-    }
-
-    /// Get direct children of a task (via 'contains' dependency).
-    pub fn get_children(&self, parent_id: &str) -> Result<Vec<Task>> {
-        self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT t.* FROM tasks t
-                 INNER JOIN dependencies d ON t.id = d.to_task_id
-                 WHERE d.from_task_id = ?1 AND d.dep_type = 'contains'
-                 ORDER BY t.created_at",
-            )?;
-
-            let tasks = stmt
-                .query_map(params![parent_id], parse_task_row)?
-                .filter_map(|r| r.ok())
-                .collect();
-
-            Ok(tasks)
-        })
-    }
-
-    /// Update a task.
-    #[allow(clippy::too_many_arguments)]
+    /// Changes a task. Its state decides who holds it: going to a timed state claims it for the worker, leaving one
+    /// lets it go, and an assignee gets it without having started. Only the holder may change a claimed task, unless
+    /// the change is forced.
     pub fn update_task(
         &self,
         task_id: &str,
-        title: Option<String>,
-        description: Option<Option<String>>,
-        status: Option<String>,
-        priority: Option<Priority>,
-        points: Option<Option<i32>>,
-        tags: Option<Vec<String>>,
-        states_config: &StatesConfig,
-    ) -> Result<Task> {
-        let now = now_ms();
-
-        self.with_conn(|conn| {
-            let task =
-                get_task_internal(conn, task_id)?.ok_or_else(|| anyhow!("Task not found"))?;
-
-            let new_title = title.unwrap_or(task.title.clone());
-            let new_description = description.unwrap_or(task.description.clone());
-            let new_status = status.unwrap_or(task.status.clone());
-            let new_priority = priority.unwrap_or(task.priority);
-            let new_points = points.unwrap_or(task.points);
-            let new_tags = tags.unwrap_or(task.tags.clone());
-
-            // Validate the new status exists
-            if !states_config.is_valid_state(&new_status) {
-                return Err(anyhow!(
-                    "Invalid state '{}'. Valid states: {:?}",
-                    new_status,
-                    states_config.state_names()
-                ));
-            }
-
-            // Validate state transition if status changed
-            if task.status != new_status
-                && !states_config.is_valid_transition(&task.status, &new_status)
-            {
-                let exits = states_config.get_exits(&task.status);
-                return Err(anyhow!(
-                    "Invalid transition from '{}' to '{}'. Allowed transitions: {:?}. \
-Tasks must transition through a timed state (e.g. working) for time tracking; \
-skipping directly to a terminal state is not permitted.",
-                    task.status,
-                    new_status,
-                    exits
-                ));
-            }
-
-            // Handle status transitions for timestamps
-            // Set started_at when first entering a timed state
-            let started_at =
-                if task.started_at.is_none() && states_config.is_timed_state(&new_status) {
-                    Some(now)
-                } else {
-                    task.started_at
-                };
-
-            // Set completed_at when entering a completed state (terminal or with reopen capability)
-            let completed_at = if new_status == "completed" {
-                Some(now)
-            } else {
-                task.completed_at
-            };
-
-            // Record state transition if status changed (handles time accumulation)
-            if task.status != new_status {
-                record_state_transition(
-                    conn,
-                    task_id,
-                    &new_status,
-                    task.worker_id.as_deref(),
-                    None,
-                    states_config,
-                )?;
-            }
-
-            conn.execute(
-                "UPDATE tasks SET
-                    title = ?1, description = ?2, status = ?3, priority = ?4,
-                    points = ?5, started_at = ?6, completed_at = ?7, updated_at = ?8,
-                    tags = ?9
-                WHERE id = ?10",
-                params![
-                    new_title,
-                    new_description,
-                    new_status,
-                    new_priority.to_string(),
-                    new_points,
-                    started_at,
-                    completed_at,
-                    now,
-                    serde_json::to_string(&new_tags)?,
-                    task_id,
-                ],
-            )?;
-
-            Ok(Task {
-                id: task_id.to_string(),
-                title: new_title,
-                description: new_description,
-                status: new_status,
-                priority: new_priority,
-                points: new_points,
-                tags: new_tags,
-                started_at,
-                completed_at,
-                updated_at: now,
-                ..task
-            })
-        })
-    }
-
-    /// Update a task with unified claim/release logic.
-    /// - Transition to timed state = CLAIM (set owner, validate tags, check limit)
-    /// - Transition from timed to non-timed = RELEASE (clear owner)
-    /// - Transition to terminal = COMPLETE
-    /// - With assignee = ASSIGN (set owner to assignee, transition to 'assigned' state)
-    /// - Only the owner can update a claimed task (unless force=true)
-    ///
-    /// Returns (task, unblocked, auto_advanced):
-    /// - task: The updated task
-    /// - unblocked: Task IDs that are now ready (all dependencies satisfied)
-    /// - auto_advanced: Subset of unblocked that were actually transitioned
-    #[allow(clippy::too_many_arguments)]
-    pub fn update_task_unified(
-        &self,
-        task_id: &str,
-        agent_id: &str,
-        assignee: Option<&str>,
-        title: Option<String>,
-        description: Option<Option<String>>,
-        status: Option<String>,
-        phase: Option<String>,
-        priority: Option<Priority>,
-        points: Option<Option<i32>>,
-        tags: Option<Vec<String>>,
-        needed_tags: Option<Vec<String>>,
-        wanted_tags: Option<Vec<String>>,
-        time_estimate_ms: Option<i64>,
-        reason: Option<String>,
-        force: bool,
-        states_config: &StatesConfig,
-        deps_config: &DependenciesConfig,
-        auto_advance: &AutoAdvanceConfig,
+        worker_id: &str,
+        change: TaskChange,
+        states: &StatesConfig,
+        deps: &DependenciesConfig,
     ) -> Result<UpdateResult> {
-        let now = now_ms();
-
         self.with_conn_mut(|conn| {
             let tx = conn.transaction()?;
-
-            let task =
-                get_task_internal(&tx, task_id)?.ok_or_else(|| anyhow!("Task not found"))?;
-
-            // Owner-only validation: if task is claimed, only owner can update (unless force)
-            if let Some(ref current_owner) = task.worker_id
-                && current_owner != agent_id && !force {
-                    return Err(anyhow!(
-                        "Task is claimed by agent '{}'. Only the owner can update claimed tasks (use force=true to override)",
-                        current_owner
-                    ));
-                }
-
-            let new_title = title.unwrap_or(task.title.clone());
-            let new_description = description.unwrap_or(task.description.clone());
-            // If assignee is set but no explicit status, default to 'assigned' state
-            let new_status = if assignee.is_some() && status.is_none() {
-                "assigned".to_string()
-            } else {
-                status.unwrap_or(task.status.clone())
-            };
-            let new_priority = priority.unwrap_or(task.priority);
-            let new_points = points.unwrap_or(task.points);
-            let new_tags = tags.unwrap_or(task.tags.clone());
-            let new_needed_tags = needed_tags.unwrap_or(task.needed_tags.clone());
-            let new_wanted_tags = wanted_tags.unwrap_or(task.wanted_tags.clone());
-            let new_time_estimate_ms = time_estimate_ms.or(task.time_estimate_ms);
-            let new_phase = phase.or(task.phase.clone());
-
-            // Validate the new status exists
-            if !states_config.is_valid_state(&new_status) {
-                return Err(anyhow!(
-                    "Invalid state '{}'. Valid states: {:?}",
-                    new_status,
-                    states_config.state_names()
-                ));
-            }
-
-            // Validate state transition if status changed
-            if task.status != new_status
-                && !states_config.is_valid_transition(&task.status, &new_status) {
-                    let exits = states_config.get_exits(&task.status);
-                    return Err(anyhow!(
-                        "Invalid transition from '{}' to '{}'. Allowed transitions: {:?}. \
-Tasks must transition through a timed state (e.g. working) for time tracking; \
-skipping directly to a terminal state is not permitted.",
-                        task.status,
-                        new_status,
-                        exits
-                    ));
-                }
-
-            // Determine ownership changes based on state transition
-            let new_is_timed = states_config.is_timed_state(&new_status);
-            let new_is_terminal = states_config.is_terminal_state(&new_status);
-            let current_owner = task.worker_id.as_deref();
-            let is_owned_by_agent = current_owner == Some(agent_id);
-            let is_owned_by_other = current_owner.is_some() && !is_owned_by_agent;
-
-            let mut new_owner: Option<String> = task.worker_id.clone();
-            let mut new_claimed_at: Option<i64> = task.claimed_at;
-
-            // ASSIGN: Push coordination - coordinator assigns task to another agent
-            // Sets owner without starting the timer (assigned state is untimed)
-            if let Some(target_agent) = assignee {
-                // Verify task is not already claimed (unless force)
-                if is_owned_by_other && !force {
-                    return Err(anyhow!(
-                        "Task is already claimed by agent '{}'. Use force=true to reassign.",
-                        current_owner.unwrap()
-                    ));
-                }
-
-                // Verify the assignee exists
-                let target = get_worker_internal(&tx, target_agent)?
-                    .ok_or_else(|| anyhow!("Assignee agent '{}' not found", target_agent))?;
-
-                // Check tag affinity for the assignee
-                if !task.needed_tags.is_empty() {
-                    for needed in &task.needed_tags {
-                        if !target.tags.contains(needed) {
-                            return Err(anyhow!(
-                                "Assignee '{}' missing required tag: {}",
-                                target_agent,
-                                needed
-                            ));
-                        }
-                    }
-                }
-
-                if !task.wanted_tags.is_empty() {
-                    let has_any = task
-                        .wanted_tags
-                        .iter()
-                        .any(|wanted| target.tags.contains(wanted));
-                    if !has_any {
-                        return Err(anyhow!(
-                            "Assignee '{}' has none of the wanted tags: {:?}",
-                            target_agent,
-                            task.wanted_tags
-                        ));
-                    }
-                }
-
-                // Set ownership to the assignee
-                new_owner = Some(target_agent.to_string());
-                new_claimed_at = Some(now);
-            }
-
-            // CLAIM: Transitioning to a timed state and need to take ownership
-            // This handles: non-timed -> timed, OR timed (other owner) -> timed (force claim)
-            if new_is_timed && !is_owned_by_agent {
-                // Already claimed by someone else?
-                if is_owned_by_other && !force {
-                    return Err(anyhow!(
-                        "Task is already claimed by agent '{}'",
-                        current_owner.unwrap()
-                    ));
-                }
-
-                // Check for unsatisfied blocking dependencies (skip if force)
-                if !force {
-                    let unsatisfied_blockers = super::deps::get_unsatisfied_start_blockers_in_tx(
-                        &tx,
-                        task_id,
-                        states_config,
-                        deps_config,
-                    )?;
-                    if !unsatisfied_blockers.is_empty() {
-                        // Return structured error with blocking task IDs so clients
-                        // can monitor them and retry when they complete
-                        return Err(ToolError::deps_not_satisfied(&unsatisfied_blockers).into());
-                    }
-                }
-
-                // Get the agent
-                let agent = get_worker_internal(&tx, agent_id)?
-                    .ok_or_else(|| anyhow!("Agent not found"))?;
-
-                // Check tag affinity - needed_tags (AND - must have ALL)
-                if !task.needed_tags.is_empty() {
-                    for needed in &task.needed_tags {
-                        if !agent.tags.contains(needed) {
-                            return Err(anyhow!("Agent missing required tag: {}", needed));
-                        }
-                    }
-                }
-
-                // Check tag affinity - wanted_tags (OR - must have AT LEAST ONE)
-                if !task.wanted_tags.is_empty() {
-                    let has_any = task
-                        .wanted_tags
-                        .iter()
-                        .any(|wanted| agent.tags.contains(wanted));
-                    if !has_any {
-                        return Err(anyhow!("Agent has none of the wanted tags"));
-                    }
-                }
-
-                // Check max_claims limit
-                if !force {
-                    let claim_count = super::agents::get_claim_count_internal(&tx, agent_id, states_config)?;
-                    if claim_count >= agent.max_claims {
-                        return Err(anyhow!(
-                            "Agent '{}' has reached max_claims limit ({}/{}). Release a task first or use force=true to override.",
-                            agent_id, claim_count, agent.max_claims
-                        ));
-                    }
-                }
-
-                // Set ownership
-                new_owner = Some(agent_id.to_string());
-                new_claimed_at = Some(now);
-            }
-
-            // RELEASE: Transitioning to non-timed state (but not terminal)
-            if !new_is_timed && !new_is_terminal && task.worker_id.is_some() {
-                // Verify ownership (unless force)
-                if is_owned_by_other && !force {
-                    return Err(anyhow!("Task is not owned by this agent"));
-                }
-
-                // Clear ownership
-                new_owner = None;
-                new_claimed_at = None;
-            }
-
-            // COMPLETE: Transition to terminal state
-            if new_is_terminal {
-                // Verify ownership if task was claimed (unless force)
-                if let Some(ref current_owner) = task.worker_id
-                    && current_owner != agent_id && !force {
-                        return Err(anyhow!("Task is not owned by this agent"));
-                    }
-
-                // Clear ownership
-                new_owner = None;
-                new_claimed_at = None;
-
-            }
-
-            // Handle timestamps
-            let started_at =
-                if task.started_at.is_none() && new_is_timed {
-                    Some(now)
-                } else {
-                    task.started_at
-                };
-
-            // Set completed_at when entering completed status (even if it has reopen exits)
-            let completed_at = if new_status == "completed" {
-                Some(now)
-            } else {
-                task.completed_at
-            };
-
-            // Record state transition if status changed (with reason for audit)
-            let status_changed = task.status != new_status;
-            if status_changed {
-                record_state_transition(
-                    &tx,
-                    task_id,
-                    &new_status,
-                    new_owner.as_deref(),
-                    reason.as_deref(),
-                    states_config,
-                )?;
-            }
-
-            // Record phase transition if phase changed
-            let phase_changed = task.phase != new_phase;
-            if phase_changed {
-                super::state_transitions::record_phase_transition(
-                    &tx,
-                    task_id,
-                    new_phase.as_deref().unwrap_or(""),
-                    Some(agent_id),
-                    reason.as_deref(),
-                )?;
-            }
-
-            tx.execute(
-                "UPDATE tasks SET
-                    title = ?1, description = ?2, status = ?3, phase = ?4, priority = ?5,
-                    points = ?6, started_at = ?7, completed_at = ?8, updated_at = ?9,
-                    tags = ?10, worker_id = ?11, claimed_at = ?12,
-                    needed_tags = ?13, wanted_tags = ?14, time_estimate_ms = ?15
-                WHERE id = ?16",
-                params![
-                    new_title,
-                    new_description,
-                    new_status,
-                    new_phase,
-                    new_priority.to_string(),
-                    new_points,
-                    started_at,
-                    completed_at,
-                    now,
-                    serde_json::to_string(&new_tags)?,
-                    new_owner,
-                    new_claimed_at,
-                    serde_json::to_string(&new_needed_tags)?,
-                    serde_json::to_string(&new_wanted_tags)?,
-                    new_time_estimate_ms,
-                    task_id,
-                ],
-            )?;
-
-            // Sync tags to junction tables if changed
-            if new_tags != task.tags {
-                sync_task_tags(&tx, task_id, &new_tags)?;
-            }
-            if new_needed_tags != task.needed_tags {
-                sync_needed_tags(&tx, task_id, &new_needed_tags)?;
-            }
-            if new_wanted_tags != task.wanted_tags {
-                sync_wanted_tags(&tx, task_id, &new_wanted_tags)?;
-            }
-
-            // Check for unblocked tasks if this task transitioned FROM blocking TO non-blocking
-            let (unblocked, auto_advanced) = if status_changed {
-                let was_blocking = states_config.is_blocking_state(&task.status);
-                let is_blocking = states_config.is_blocking_state(&new_status);
-
-                if was_blocking && !is_blocking {
-                    super::deps::propagate_unblock_effects(
-                        &tx,
-                        task_id,
-                        Some(agent_id),
-                        states_config,
-                        deps_config,
-                        auto_advance,
-                    )?
-                } else {
-                    (vec![], vec![])
-                }
-            } else {
-                (vec![], vec![])
-            };
-
-            // Auto-rollup: if this task moved to a non-blocking state and auto_rollup is enabled,
-            // check if its parent (and recursively grandparents) should auto-complete.
-            // We check !is_blocking rather than is_terminal because "completed" and "failed"
-            // may have reopen exits but are still considered "done" for rollup purposes.
-            let new_is_non_blocking = !states_config.is_blocking_state(&new_status);
-            let auto_completed = if status_changed && new_is_non_blocking && auto_advance.auto_rollup {
-                propagate_auto_rollup(
-                    &tx,
-                    task_id,
-                    agent_id,
-                    states_config,
-                )?
-            } else {
-                vec![]
-            };
-
+            let result = change_task(&tx, task_id, worker_id, change, states, deps)?;
             tx.commit()?;
-
-            Ok((Task {
-                id: task_id.to_string(),
-                title: new_title,
-                description: new_description,
-                status: new_status,
-                phase: new_phase,
-                priority: new_priority,
-                points: new_points,
-                tags: new_tags,
-                needed_tags: new_needed_tags,
-                wanted_tags: new_wanted_tags,
-                time_estimate_ms: new_time_estimate_ms,
-                started_at,
-                completed_at,
-                updated_at: now,
-                worker_id: new_owner,
-                claimed_at: new_claimed_at,
-                ..task
-            }, unblocked, auto_advanced, auto_completed))
+            Ok(result)
         })
     }
 
-    /// Delete a task (soft delete by default, hard delete with obliterate=true).
-    ///
-    /// - `worker_id`: The worker attempting to delete (required for ownership check)
-    /// - `cascade`: Whether to delete children (default: false)
-    /// - `reason`: Optional reason for deletion
-    /// - `obliterate`: If true, permanently deletes the task; if false (default), soft deletes
-    /// - `force`: If true, allows deletion even if owned by another worker
+    /// Deletes a task: marks it as deleted, or with `obliterate` takes it out of the store for good.
     pub fn delete_task(
         &self,
         task_id: &str,
@@ -1011,964 +248,429 @@ skipping directly to a terminal state is not permitted.",
         obliterate: bool,
         force: bool,
     ) -> Result<()> {
-        let now = now_ms();
-
         self.with_conn_mut(|conn| {
             let tx = conn.transaction()?;
-
-            // Get the task to check ownership
-            let task = get_task_internal(&tx, task_id)?
-                .ok_or_else(|| anyhow!("Task not found"))?;
-
-            // Check ownership - reject if claimed by another worker (unless force)
-            if let Some(ref owner) = task.worker_id
-                && owner != worker_id && !force {
-                    return Err(anyhow!(
-                        "Task is claimed by worker '{}'. Use force=true to override.",
-                        owner
-                    ));
-                }
-
-            if obliterate {
-                // Hard delete - permanently remove from database
-                if cascade {
-                    // Collect all descendant IDs via recursive CTE, then delete them
-                    let mut stmt = tx.prepare(
-                        "WITH RECURSIVE descendants AS (
-                            SELECT ?1 AS id
-                            UNION ALL
-                            SELECT dep.to_task_id FROM dependencies dep
-                            INNER JOIN descendants d ON dep.from_task_id = d.id
-                            WHERE dep.dep_type = 'contains'
-                        )
-                        SELECT id FROM descendants",
-                    )?;
-                    let ids: Vec<String> = stmt
-                        .query_map(params![task_id], |row| row.get(0))?
-                        .collect::<Result<Vec<_>, _>>()?;
-                    drop(stmt);
-
-                    if !ids.is_empty() {
-                        let placeholders: String = ids.iter().enumerate()
-                            .map(|(i, _)| format!("?{}", i + 1))
-                            .collect::<Vec<_>>()
-                            .join(",");
-                        let sql_tasks = format!(
-                            "DELETE FROM tasks WHERE id IN ({})", placeholders
-                        );
-                        let params: Vec<&dyn rusqlite::types::ToSql> =
-                            ids.iter().map(|id| id as &dyn rusqlite::types::ToSql).collect();
-                        tx.execute(&sql_tasks, params.as_slice())?;
-                    }
-                } else {
-                    // Check for children via dependencies
-                    let child_count: i32 = tx.query_row(
-                        "SELECT COUNT(*) FROM dependencies WHERE from_task_id = ?1 AND dep_type = 'contains'",
-                        params![task_id],
-                        |row| row.get(0),
-                    )?;
-
-                    if child_count > 0 {
-                        return Err(anyhow!("Task has children; use cascade=true to delete"));
-                    }
-
-                    tx.execute("DELETE FROM tasks WHERE id = ?1", params![task_id])?;
-                }
-            } else {
-                // Soft delete - set deleted_at, deleted_by, deleted_reason
-                if cascade {
-                    // Soft delete all descendants
-                    tx.execute(
-                        "WITH RECURSIVE descendants AS (
-                            SELECT ?1 AS id
-                            UNION ALL
-                            SELECT dep.to_task_id FROM dependencies dep
-                            INNER JOIN descendants d ON dep.from_task_id = d.id
-                            WHERE dep.dep_type = 'contains'
-                        )
-                        UPDATE tasks SET deleted_at = ?2, deleted_by = ?3, deleted_reason = ?4, updated_at = ?2
-                        WHERE id IN (SELECT id FROM descendants) AND deleted_at IS NULL",
-                        params![task_id, now, worker_id, reason],
-                    )?;
-                } else {
-                    // Check for children via dependencies
-                    let child_count: i32 = tx.query_row(
-                        "SELECT COUNT(*) FROM dependencies WHERE from_task_id = ?1 AND dep_type = 'contains'",
-                        params![task_id],
-                        |row| row.get(0),
-                    )?;
-
-                    if child_count > 0 {
-                        return Err(anyhow!("Task has children; use cascade=true to delete"));
-                    }
-
-                    tx.execute(
-                        "UPDATE tasks SET deleted_at = ?1, deleted_by = ?2, deleted_reason = ?3, updated_at = ?1 WHERE id = ?4",
-                        params![now, worker_id, reason, task_id],
-                    )?;
-                }
+            let task = require_task(&tx, task_id)?;
+            if let Some(owner) = &task.worker_id
+                && owner != worker_id
+                && !force
+            {
+                bail!("Task is claimed by worker '{owner}'. Use force=true to override.");
             }
-
-            tx.commit()?;
-            Ok(())
-        })
-    }
-
-    /// List tasks with optional filters.
-    /// Returns full Task objects. Excludes soft-deleted tasks.
-    pub fn list_tasks(&self, query: ListTasksQuery<'_>) -> Result<Vec<Task>> {
-        let ListTasksQuery {
-            status,
-            phase,
-            owner,
-            parent_id,
-            limit,
-            offset,
-            sort_by,
-            sort_order,
-        } = query;
-        self.with_conn(|conn| {
-            let mut sql = String::from(
-                "SELECT t.* FROM tasks t WHERE t.deleted_at IS NULL",
-            );
-            let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-
-            if let Some(s) = status {
-                sql.push_str(" AND t.status = ?");
-                params_vec.push(Box::new(s.to_string()));
-            }
-
-            if let Some(p) = phase {
-                sql.push_str(" AND t.phase = ?");
-                params_vec.push(Box::new(p.to_string()));
-            }
-
-            if let Some(o) = owner {
-                sql.push_str(" AND t.worker_id = ?");
-                params_vec.push(Box::new(o.to_string()));
-            }
-
-            // Handle parent filtering via dependencies table
-            if let Some(p) = parent_id {
-                match p {
-                    Some(pid) => {
-                        sql.push_str(" AND t.id IN (SELECT to_task_id FROM dependencies WHERE from_task_id = ? AND dep_type = 'contains')");
-                        params_vec.push(Box::new(pid.to_string()));
-                    }
-                    None => {
-                        // Root tasks: not contained by any other task
-                        sql.push_str(" AND t.id NOT IN (SELECT to_task_id FROM dependencies WHERE dep_type = 'contains')");
-                    }
-                }
-            }
-
-            // Build ORDER BY clause
-            let order_clause = build_order_clause(sort_by, sort_order);
-            sql.push_str(&format!(" ORDER BY {}", order_clause));
-
-            if let Some(l) = limit {
-                sql.push_str(&format!(" LIMIT {}", l));
-            }
-
-            if offset > 0 {
-                sql.push_str(&format!(" OFFSET {}", offset));
-            }
-
-            let params_refs: Vec<&dyn rusqlite::ToSql> =
-                params_vec.iter().map(|b| b.as_ref()).collect();
-
-            let mut stmt = conn.prepare(&sql)?;
-            let tasks = stmt
-                .query_map(params_refs.as_slice(), parse_task_row)?
-                .filter_map(|r| r.ok())
-                .collect();
-
-            Ok(tasks)
-        })
-    }
-
-    /// Claim a task for an agent.
-    /// Uses the first timed state (typically "working") as the claiming state.
-    pub fn claim_task(
-        &self,
-        task_id: &str,
-        agent_id: &str,
-        states_config: &StatesConfig,
-    ) -> Result<Task> {
-        let now = now_ms();
-
-        // Find the first timed state to use for claiming (typically "working")
-        let claim_status = states_config
-            .definitions
-            .iter()
-            .find(|(_, def)| def.timed)
-            .map(|(name, _)| name.as_str())
-            .unwrap_or("working");
-
-        self.with_conn(|conn| {
-            // Get the task (using internal helper to avoid deadlock)
-            let task =
-                get_task_internal(conn, task_id)?.ok_or_else(|| anyhow!("Task not found"))?;
-
-            // Check if already claimed
-            if task.worker_id.is_some() {
-                return Err(anyhow!("Task is already claimed"));
-            }
-
-            // Validate state transition
-            if !states_config.is_valid_transition(&task.status, claim_status) {
-                let exits = states_config.get_exits(&task.status);
-                return Err(anyhow!(
-                    "Cannot claim task in state '{}'. Allowed transitions: {:?}. \
-Tasks must transition through a timed state (e.g. working) for time tracking.",
-                    task.status,
-                    exits
-                ));
-            }
-
-            // Get the agent (using internal helper to avoid deadlock)
-            let agent =
-                get_worker_internal(conn, agent_id)?.ok_or_else(|| anyhow!("Agent not found"))?;
-
-            // Check tag affinity - needed_tags (AND - must have ALL)
-            if !task.needed_tags.is_empty() {
-                for needed in &task.needed_tags {
-                    if !agent.tags.contains(needed) {
-                        return Err(anyhow!("Agent missing required tag: {}", needed));
-                    }
-                }
-            }
-
-            // Check tag affinity - wanted_tags (OR - must have AT LEAST ONE)
-            if !task.wanted_tags.is_empty() {
-                let has_any = task
-                    .wanted_tags
-                    .iter()
-                    .any(|wanted| agent.tags.contains(wanted));
-                if !has_any {
-                    return Err(anyhow!("Agent has none of the wanted tags"));
-                }
-            }
-
-            // Check max_claims limit
-            let claim_count = super::agents::get_claim_count_internal(conn, agent_id, states_config)?;
-            if claim_count >= agent.max_claims {
-                return Err(anyhow!(
-                    "Agent '{}' has reached max_claims limit ({}/{}). Release a task first or use force=true to override.",
-                    agent_id, claim_count, agent.max_claims
-                ));
-            }
-
-            conn.execute(
-                "UPDATE tasks SET worker_id = ?1, claimed_at = ?2, status = ?3, started_at = ?4, updated_at = ?5
-                 WHERE id = ?6",
-                params![agent_id, now, claim_status, now, now, task_id,],
-            )?;
-
-            // Record state transition (accumulates time if coming from timed state)
-            record_state_transition(
-                conn,
-                task_id,
-                claim_status,
-                Some(agent_id),
-                None,
-                states_config,
-            )?;
-
-            Ok(Task {
-                worker_id: Some(agent_id.to_string()),
-                claimed_at: Some(now),
-                status: claim_status.to_string(),
-                started_at: Some(now),
-                updated_at: now,
-                ..task
-            })
-        })
-    }
-
-    /// Release a task claim.
-    pub fn release_task(
-        &self,
-        task_id: &str,
-        agent_id: &str,
-        states_config: &StatesConfig,
-    ) -> Result<()> {
-        let now = now_ms();
-        let release_status = &states_config.initial;
-
-        self.with_conn(|conn| {
-            let task =
-                get_task_internal(conn, task_id)?.ok_or_else(|| anyhow!("Task not found"))?;
-
-            if task.worker_id.as_deref() != Some(agent_id) {
-                return Err(anyhow!("Task is not owned by this agent"));
-            }
-
-            // Record state transition (accumulates time if coming from timed state)
-            record_state_transition(
-                conn,
-                task_id,
-                release_status,
-                Some(agent_id),
-                None,
-                states_config,
-            )?;
-
-            conn.execute(
-                "UPDATE tasks SET worker_id = NULL, claimed_at = NULL, status = ?1, updated_at = ?2
-                 WHERE id = ?3",
-                params![release_status, now, task_id],
-            )?;
-
-            Ok(())
-        })
-    }
-
-    /// Force release a task regardless of owner.
-    pub fn force_release(&self, task_id: &str, states_config: &StatesConfig) -> Result<()> {
-        let now = now_ms();
-        let release_status = &states_config.initial;
-
-        self.with_conn(|conn| {
-            let task =
-                get_task_internal(conn, task_id)?.ok_or_else(|| anyhow!("Task not found"))?;
-
-            // Record state transition (accumulates time if coming from timed state)
-            record_state_transition(
-                conn,
-                task_id,
-                release_status,
-                task.worker_id.as_deref(),
-                None,
-                states_config,
-            )?;
-
-            conn.execute(
-                "UPDATE tasks SET worker_id = NULL, claimed_at = NULL, status = ?1, updated_at = ?2
-                 WHERE id = ?3",
-                params![release_status, now, task_id],
-            )?;
-
-            Ok(())
-        })
-    }
-
-    /// Force claim a task even if owned by another agent.
-    pub fn force_claim_task(
-        &self,
-        task_id: &str,
-        agent_id: &str,
-        states_config: &StatesConfig,
-    ) -> Result<Task> {
-        let now = now_ms();
-
-        // Find the first timed state to use for claiming (typically "working")
-        let claim_status = states_config
-            .definitions
-            .iter()
-            .find(|(_, def)| def.timed)
-            .map(|(name, _)| name.as_str())
-            .unwrap_or("working");
-
-        self.with_conn(|conn| {
-            // Get the task
-            let task =
-                get_task_internal(conn, task_id)?.ok_or_else(|| anyhow!("Task not found"))?;
-
-            // Get the agent
-            let agent =
-                get_worker_internal(conn, agent_id)?.ok_or_else(|| anyhow!("Agent not found"))?;
-
-            // Check tag affinity - needed_tags (AND)
-            if !task.needed_tags.is_empty() {
-                for needed in &task.needed_tags {
-                    if !agent.tags.contains(needed) {
-                        return Err(anyhow!("Agent missing required tag: {}", needed));
-                    }
-                }
-            }
-
-            // Check tag affinity - wanted_tags (OR)
-            if !task.wanted_tags.is_empty() {
-                let has_any = task
-                    .wanted_tags
-                    .iter()
-                    .any(|wanted| agent.tags.contains(wanted));
-                if !has_any {
-                    return Err(anyhow!("Agent has none of the wanted tags"));
-                }
-            }
-
-            conn.execute(
-                "UPDATE tasks SET worker_id = ?1, claimed_at = ?2, status = ?3, started_at = COALESCE(started_at, ?4), updated_at = ?5
-                 WHERE id = ?6",
-                params![agent_id, now, claim_status, now, now, task_id,],
-            )?;
-
-            // Record state transition (accumulates time if coming from timed state)
-            record_state_transition(
-                conn,
-                task_id,
-                claim_status,
-                Some(agent_id),
-                None,
-                states_config,
-            )?;
-
-            Ok(Task {
-                worker_id: Some(agent_id.to_string()),
-                claimed_at: Some(now),
-                status: claim_status.to_string(),
-                started_at: task.started_at.or(Some(now)),
-                updated_at: now,
-                ..task
-            })
-        })
-    }
-
-    /// Release a task claim with a specified state.
-    pub fn release_task_with_state(
-        &self,
-        task_id: &str,
-        agent_id: &str,
-        state: &str,
-        states_config: &StatesConfig,
-    ) -> Result<()> {
-        let now = now_ms();
-
-        self.with_conn(|conn| {
-            let task =
-                get_task_internal(conn, task_id)?.ok_or_else(|| anyhow!("Task not found"))?;
-
-            if task.worker_id.as_deref() != Some(agent_id) {
-                return Err(anyhow!("Task is not owned by this agent"));
-            }
-
-            // Validate state exists
-            if !states_config.is_valid_state(state) {
-                return Err(anyhow!(
-                    "Invalid state '{}'. Valid states: {:?}",
-                    state,
-                    states_config.state_names()
-                ));
-            }
-
-            // Validate transition
-            if !states_config.is_valid_transition(&task.status, state) {
-                let exits = states_config.get_exits(&task.status);
-                return Err(anyhow!(
-                    "Invalid transition from '{}' to '{}'. Allowed transitions: {:?}. \
-Tasks must transition through a timed state (e.g. working) for time tracking; \
-skipping directly to a terminal state is not permitted.",
-                    task.status,
-                    state,
-                    exits
-                ));
-            }
-
-            // Set completed_at when entering completed status (even if it has reopen exits)
-            let completed_at = if state == "completed" {
-                Some(now)
-            } else {
-                None
-            };
-
-            // Record state transition (accumulates time if coming from timed state)
-            record_state_transition(conn, task_id, state, Some(agent_id), None, states_config)?;
-
-            conn.execute(
-                "UPDATE tasks SET worker_id = NULL, claimed_at = NULL, status = ?1, completed_at = COALESCE(?2, completed_at), updated_at = ?3
-                 WHERE id = ?4",
-                params![state, completed_at, now, task_id],
-            )?;
-
-            Ok(())
-        })
-    }
-
-    /// Complete a task.
-    /// Uses "completed" state by default, which should be a terminal state.
-    /// Checks that all children (via 'contains' dependencies) are complete.
-    pub fn complete_task(
-        &self,
-        task_id: &str,
-        agent_id: &str,
-        states_config: &StatesConfig,
-    ) -> Result<Task> {
-        let now = now_ms();
-
-        // Find a terminal state to use (prefer "completed" if it exists)
-        let complete_status = if states_config.definitions.contains_key("completed") {
-            "completed"
-        } else {
-            // Find any terminal state
-            states_config
-                .definitions
-                .iter()
-                .find(|(_, def)| def.exits.is_empty())
-                .map(|(name, _)| name.as_str())
-                .unwrap_or("completed")
-        };
-
-        self.with_conn_mut(|conn| {
-            let tx = conn.transaction()?;
-
-            // Get the task
-            let mut stmt = tx.prepare("SELECT * FROM tasks WHERE id = ?1")?;
-            let task = stmt
-                .query_row(params![task_id], parse_task_row)
-                .map_err(|_| anyhow!("Task not found"))?;
-            drop(stmt);
-
-            // Verify ownership
-            if task.worker_id.as_deref() != Some(agent_id) {
-                return Err(anyhow!("Task is not owned by this agent"));
-            }
-
-            // Check for incomplete children (blocking completion)
-            let incomplete_children: i32 = tx.query_row(
-                "SELECT COUNT(*) FROM dependencies d
-                 INNER JOIN tasks child ON d.to_task_id = child.id
-                 WHERE d.from_task_id = ?1 AND d.dep_type = 'contains'
-                 AND child.status IN (SELECT value FROM json_each(?2))",
-                params![
-                    task_id,
-                    serde_json::to_string(&states_config.blocking_states)?
-                ],
+            let has_children: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM dependencies WHERE from_task_id = ?1 AND dep_type = 'contains')",
+                params![task_id],
                 |row| row.get(0),
             )?;
-
-            if incomplete_children > 0 {
-                return Err(anyhow!(
-                    "Cannot complete task: {} child task(s) are not complete",
-                    incomplete_children
-                ));
+            if has_children && !cascade {
+                bail!("Task has children; use cascade=true to delete");
             }
-
-            // Validate transition
-            if !states_config.is_valid_transition(&task.status, complete_status) {
-                let exits = states_config.get_exits(&task.status);
-                return Err(anyhow!(
-                    "Cannot complete task in state '{}'. Allowed transitions: {:?}. \
-Tasks must transition through a timed state (e.g. working) for time tracking.",
-                    task.status,
-                    exits
-                ));
-            }
-
-            // Record state transition (accumulates time from timed state)
-            record_state_transition(
-                &tx,
-                task_id,
-                complete_status,
-                Some(agent_id),
-                None,
-                states_config,
-            )?;
-
-            // Update task to completed
-            tx.execute(
-                "UPDATE tasks SET status = ?1, completed_at = ?2, updated_at = ?3,
-                 worker_id = NULL, claimed_at = NULL
-                 WHERE id = ?4",
-                params![complete_status, now, now, task_id],
-            )?;
-
-            tx.commit()?;
-
-            Ok(Task {
-                status: complete_status.to_string(),
-                completed_at: Some(now),
-                updated_at: now,
-                worker_id: None,
-                claimed_at: None,
-                ..task
-            })
-        })
-    }
-
-    /// Get all tasks. Excludes soft-deleted tasks.
-    pub fn get_all_tasks(&self) -> Result<Vec<Task>> {
-        self.with_conn(|conn| {
-            let mut stmt =
-                conn.prepare("SELECT * FROM tasks WHERE deleted_at IS NULL ORDER BY created_at")?;
-            let tasks = stmt
-                .query_map([], parse_task_row)?
-                .filter_map(|r| r.ok())
-                .collect();
-            Ok(tasks)
-        })
-    }
-
-    /// Get claimed tasks. Excludes soft-deleted tasks.
-    pub fn get_claimed_tasks(&self, agent_id: Option<&str>) -> Result<Vec<Task>> {
-        self.with_conn(|conn| {
-            let tasks = if let Some(aid) = agent_id {
-                let mut stmt = conn
-                    .prepare("SELECT * FROM tasks WHERE worker_id = ?1 AND deleted_at IS NULL ORDER BY claimed_at")?;
-                stmt.query_map(params![aid], parse_task_row)?
-                    .filter_map(|r| r.ok())
-                    .collect()
-            } else {
-                let mut stmt = conn.prepare(
-                    "SELECT * FROM tasks WHERE worker_id IS NOT NULL AND deleted_at IS NULL ORDER BY claimed_at",
+            // Without `cascade` there are no children, so the task and all below it is the same as the task.
+            if obliterate {
+                tx.execute(
+                    "WITH RECURSIVE tree(id) AS (
+                         SELECT ?1 UNION
+                         SELECT d.to_task_id FROM dependencies d JOIN tree ON d.from_task_id = tree.id
+                         WHERE d.dep_type = 'contains')
+                     DELETE FROM tasks WHERE id IN (SELECT id FROM tree)",
+                    params![task_id],
                 )?;
-                stmt.query_map([], parse_task_row)?
-                    .filter_map(|r| r.ok())
-                    .collect()
-            };
-
-            Ok(tasks)
+            } else {
+                tx.execute(
+                    "WITH RECURSIVE tree(id) AS (
+                         SELECT ?1 UNION
+                         SELECT d.to_task_id FROM dependencies d JOIN tree ON d.from_task_id = tree.id
+                         WHERE d.dep_type = 'contains')
+                     UPDATE tasks SET deleted_at = ?2, deleted_by = ?3, deleted_reason = ?4, updated_at = ?2
+                     WHERE id IN (SELECT id FROM tree) AND deleted_at IS NULL",
+                    params![task_id, now_ms(), worker_id, reason],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
         })
     }
 
-    /// Get a lightweight status summary: task counts grouped by state.
-    /// When `parent` is provided, counts only descendants of that task.
+    pub fn list_tasks(&self, query: ListTasksQuery<'_>) -> Result<Vec<Task>> {
+        let status = query.status.map(|s| vec![s.to_string()]);
+        self.list_tasks_with_tag_filters(status, None, None, query)
+    }
+
+    /// Lists tasks that have one of `tags_any`, all of `tags_all`, and one of the states.
+    pub fn list_tasks_with_tag_filters(
+        &self,
+        status: Option<Vec<String>>,
+        tags_any: Option<Vec<String>>,
+        tags_all: Option<Vec<String>>,
+        query: ListTasksQuery<'_>,
+    ) -> Result<Vec<Task>> {
+        let mut sql = String::from("SELECT t.* FROM tasks t WHERE t.deleted_at IS NULL");
+        let mut values: Vec<Box<dyn ToSql>> = Vec::new();
+        let mut filter = |condition: &str, value: Box<dyn ToSql>| {
+            sql.push_str(" AND ");
+            sql.push_str(condition);
+            values.push(value);
+        };
+        if let Some(states) = status.filter(|s| !s.is_empty()) {
+            filter(
+                "t.status IN (SELECT value FROM json_each(?))",
+                Box::new(json_list(&states)),
+            );
+        }
+        if let Some(owner) = query.owner {
+            filter("t.worker_id = ?", Box::new(owner.to_string()));
+        }
+        if let Some(Some(parent)) = query.parent_id {
+            filter(
+                "t.id IN (SELECT to_task_id FROM dependencies WHERE from_task_id = ? AND dep_type = 'contains')",
+                Box::new(parent.to_string()),
+            );
+        }
+        if let Some(tags) = tags_any.filter(|t| !t.is_empty()) {
+            filter(
+                "EXISTS (SELECT 1 FROM json_each(t.tags) WHERE value IN (SELECT value FROM json_each(?)))",
+                Box::new(json_list(&tags)),
+            );
+        }
+        for tag in tags_all.into_iter().flatten() {
+            filter(
+                "EXISTS (SELECT 1 FROM json_each(t.tags) WHERE value = ?)",
+                Box::new(tag),
+            );
+        }
+        if let Some(None) = query.parent_id {
+            sql.push_str(" AND t.id NOT IN (SELECT to_task_id FROM dependencies WHERE dep_type = 'contains')");
+        }
+        sql.push_str(&format!(
+            " ORDER BY {} LIMIT {} OFFSET {}",
+            order_clause(query.sort_by, query.sort_order),
+            query.limit.unwrap_or(-1), // -1: all of them
+            query.offset
+        ));
+        self.with_conn(|conn| {
+            rows(
+                conn,
+                &sql,
+                rusqlite::params_from_iter(values.iter()),
+                parse_task_row,
+            )
+        })
+    }
+
+    /// The tasks a worker holds, or that any worker holds.
+    pub fn get_claimed_tasks(&self, worker_id: Option<&str>) -> Result<Vec<Task>> {
+        self.with_conn(|conn| {
+            rows(
+                conn,
+                "SELECT * FROM tasks WHERE worker_id IS NOT NULL AND (?1 IS NULL OR worker_id = ?1)
+                 AND deleted_at IS NULL ORDER BY claimed_at",
+                params![worker_id],
+                parse_task_row,
+            )
+        })
+    }
+
+    /// How many tasks are in each state, of all or of a task and everything below it, and how many together.
     pub fn get_status_summary(
         &self,
         parent: Option<&str>,
-        states_config: &StatesConfig,
-    ) -> Result<(HashMap<String, i64>, i64)> {
-        self.with_conn(|conn| {
-            let (sql, param): (&str, Option<String>) = match parent {
-                Some(pid) => (
-                    "WITH RECURSIVE descendants AS (
-                        SELECT id FROM tasks WHERE id = ?1
-                        UNION ALL
-                        SELECT dep.to_task_id FROM dependencies dep
-                        INNER JOIN descendants d ON dep.from_task_id = d.id
-                        WHERE dep.dep_type = 'contains'
-                    )
-                    SELECT status, COUNT(*) as cnt FROM tasks
-                    WHERE id IN (SELECT id FROM descendants) GROUP BY status",
-                    Some(pid.to_string()),
-                ),
-                None => (
-                    "SELECT status, COUNT(*) as cnt FROM tasks GROUP BY status",
-                    None,
-                ),
-            };
-
-            let mut counts: HashMap<String, i64> = HashMap::new();
-
-            // Initialize all defined states to 0
-            for state in states_config.state_names() {
-                counts.insert(state.to_string(), 0);
-            }
-
-            let mut stmt = conn.prepare(sql)?;
-            let rows: Vec<(String, i64)> = if let Some(ref p) = param {
-                stmt.query_map(params![p], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-                })?
-                .filter_map(|r| r.ok())
-                .collect()
-            } else {
-                stmt.query_map([], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-                })?
-                .filter_map(|r| r.ok())
-                .collect()
-            };
-
-            for (status, count) in rows {
-                counts.insert(status, count);
-            }
-
-            let total: i64 = counts.values().sum();
-            Ok((counts, total))
-        })
-    }
-}
-
-/// Check if a task's parent should auto-complete because all children are terminal.
-/// Recursively checks grandparents too. Returns a list of (id, title) pairs for
-/// all parents that were auto-completed.
-fn propagate_auto_rollup(
-    conn: &Connection,
-    completed_task_id: &str,
-    agent_id: &str,
-    states_config: &StatesConfig,
-) -> Result<Vec<(String, String)>> {
-    let now = super::now_ms();
-    let mut auto_completed = Vec::new();
-
-    // Find the parent of the completed task (via 'contains' dependency)
-    let parent_id: Option<String> = conn
-        .query_row(
-            "SELECT from_task_id FROM dependencies WHERE to_task_id = ?1 AND dep_type = 'contains'",
-            params![completed_task_id],
-            |row| row.get(0),
-        )
-        .ok();
-
-    let parent_id = match parent_id {
-        Some(id) => id,
-        None => return Ok(auto_completed), // No parent, nothing to do
-    };
-
-    // Get the parent task
-    let parent = match get_task_internal(conn, &parent_id)? {
-        Some(t) => t,
-        None => return Ok(auto_completed),
-    };
-
-    // Skip if parent is already in a non-blocking (done) state
-    if !states_config.is_blocking_state(&parent.status) {
-        return Ok(auto_completed);
-    }
-
-    // Check if ALL children of the parent are in terminal states.
-    // blocking_states contains the non-terminal states, so children in those states
-    // are not yet done.
-    let non_terminal_children: i32 = conn.query_row(
-        "SELECT COUNT(*) FROM dependencies d
-         INNER JOIN tasks child ON d.to_task_id = child.id
-         WHERE d.from_task_id = ?1 AND d.dep_type = 'contains'
-         AND child.status IN (SELECT value FROM json_each(?2))",
-        params![
-            parent_id,
-            serde_json::to_string(&states_config.blocking_states)?
-        ],
-        |row| row.get(0),
-    )?;
-
-    if non_terminal_children > 0 {
-        return Ok(auto_completed); // Some children are still non-terminal
-    }
-
-    // All children are terminal -- auto-complete the parent.
-    // Find the first timed state (e.g., "working") for proper time tracking.
-    let first_timed = states_config
-        .definitions
-        .iter()
-        .find(|(_, def)| def.timed)
-        .map(|(name, _)| name.clone())
-        .unwrap_or_else(|| "working".to_string());
-
-    let parent_title = parent.title.clone();
-
-    // Determine the current effective state for transition validation
-    let mut current_state = parent.status.clone();
-
-    // If parent is in an initial/untimed state, transition through the timed state first
-    if !states_config.is_timed_state(&current_state) {
-        // Check the transition is valid: current -> timed
-        if states_config.is_valid_transition(&current_state, &first_timed) {
-            conn.execute(
-                "UPDATE tasks SET status = ?1, started_at = COALESCE(started_at, ?2), updated_at = ?2 WHERE id = ?3",
-                params![&first_timed, now, &parent_id],
-            )?;
-
-            record_state_transition(
+        states: &StatesConfig,
+    ) -> Result<(BTreeMap<String, i64>, i64)> {
+        let mut counts: BTreeMap<String, i64> = states
+            .state_names()
+            .into_iter()
+            .map(|state| (state.to_string(), 0))
+            .collect();
+        let found: Vec<(String, i64)> = self.with_conn(|conn| {
+            rows(
                 conn,
-                &parent_id,
-                &first_timed,
-                Some(agent_id),
-                Some("auto-rollup: transitioning to timed state before completion"),
-                states_config,
-            )?;
-
-            current_state = first_timed;
-        } else {
-            // Cannot transition to timed state -- skip auto-rollup for this parent
-            return Ok(auto_completed);
-        }
+                "WITH RECURSIVE tree(id) AS (
+                     SELECT ?1 UNION
+                     SELECT d.to_task_id FROM dependencies d JOIN tree ON d.from_task_id = tree.id
+                     WHERE d.dep_type = 'contains')
+                 SELECT status, COUNT(*) FROM tasks
+                 WHERE (?1 IS NULL OR id IN (SELECT id FROM tree)) GROUP BY status",
+                params![parent],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+        })?;
+        counts.extend(found);
+        let total = counts.values().sum();
+        Ok((counts, total))
     }
-
-    // Now transition from the current (timed) state to completed
-    let completed_state = "completed";
-    if !states_config.is_valid_transition(&current_state, completed_state) {
-        // Cannot transition to completed -- skip
-        return Ok(auto_completed);
-    }
-
-    conn.execute(
-        "UPDATE tasks SET status = ?1, completed_at = ?2, updated_at = ?2, worker_id = NULL, claimed_at = NULL WHERE id = ?3",
-        params![completed_state, now, &parent_id],
-    )?;
-
-    record_state_transition(
-        conn,
-        &parent_id,
-        completed_state,
-        Some(agent_id),
-        Some("auto-rollup: all children reached terminal state"),
-        states_config,
-    )?;
-
-    auto_completed.push((parent_id.clone(), parent_title));
-
-    // Recurse: check if completing this parent triggers its own parent to auto-complete
-    let mut grandparent_completed =
-        propagate_auto_rollup(conn, &parent_id, agent_id, states_config)?;
-    auto_completed.append(&mut grandparent_completed);
-
-    Ok(auto_completed)
 }
 
-/// Helper function to create task tree recursively within a transaction.
-/// Creates dependencies from parent to children using child_type.
-/// Creates dependencies between siblings using sibling_type.
-/// Supports referencing existing tasks via ref_id.
-#[allow(clippy::too_many_arguments)]
-fn create_tree_recursive(
-    conn: &Connection,
-    input: &TaskTreeInput,
-    parent_id: Option<&str>,
-    prev_sibling_id: Option<&str>,
-    child_type: Option<&str>,
-    sibling_type: Option<&str>,
-    all_ids: &mut Vec<String>,
-    phase_warnings: &mut Vec<String>,
-    tag_warnings: &mut Vec<String>,
-    states_config: &StatesConfig,
-    phases_config: &PhasesConfig,
-    tags_config: &TagsConfig,
-    ids_config: &IdsConfig,
-) -> Result<String> {
-    // Check if this node references an existing task
-    let task_id = if let Some(ref ref_id) = input.ref_id {
-        // Verify the referenced task exists
-        let exists: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ?1)",
-            params![ref_id],
-            |row| row.get(0),
-        )?;
-        if !exists {
-            return Err(anyhow::anyhow!("Referenced task '{}' not found", ref_id));
+fn change_task(
+    tx: &Connection,
+    task_id: &str,
+    worker_id: &str,
+    change: TaskChange,
+    states: &StatesConfig,
+    deps: &DependenciesConfig,
+) -> Result<UpdateResult> {
+    let now = now_ms();
+    let task = require_task(tx, task_id)?;
+    let force = change.force;
+
+    if let Some(owner) = &task.worker_id
+        && owner != worker_id
+        && !force
+    {
+        bail!(
+            "Task is already claimed by agent '{owner}'. Only the owner can update claimed tasks (use force=true to override)"
+        );
+    }
+
+    let status = match (change.status, &change.assignee) {
+        (Some(status), _) => status,
+        (None, Some(_)) => "assigned".to_string(),
+        (None, None) => task.status.clone(),
+    };
+    if !states.is_valid_state(&status) {
+        bail!(
+            "Invalid state '{}'. Valid states: {:?}",
+            status,
+            states.state_names()
+        );
+    }
+    let status_changed = task.status != status;
+    if status_changed && !states.is_valid_transition(&task.status, &status) {
+        bail!(
+            "Invalid transition from '{}' to '{}'. Allowed transitions: {:?}",
+            task.status,
+            status,
+            states.exits(&task.status)
+        );
+    }
+
+    // Who holds the task afterwards, and since when.
+    let (owner, claimed_at) = if states.is_timed_state(&status) {
+        if task.worker_id.as_deref() == Some(worker_id) {
+            (task.worker_id.clone(), task.claimed_at)
+        } else {
+            check_claim(tx, task_id, worker_id, force, states, deps)?;
+            (Some(worker_id.to_string()), Some(now))
         }
-        ref_id.clone()
+    } else if let Some(assignee) = change.assignee {
+        super::agents::require_worker(tx, &assignee)?;
+        (Some(assignee), Some(now))
+    } else if status_changed {
+        (None, None)
     } else {
-        // Create a new task
-        let task_id = input
-            .id
-            .clone()
-            .unwrap_or_else(|| generate_task_id(ids_config));
-        let now = now_ms();
-        let priority = clamp_priority(input.priority.unwrap_or(PRIORITY_DEFAULT));
-        let initial_status = &states_config.initial;
-
-        // Derive title: use explicit title, or derive from description, or empty
-        let title = input.title.clone().unwrap_or_else(|| {
-            input
-                .description
-                .as_deref()
-                .map(|d| crate::format::truncate_title(d).into_owned())
-                .unwrap_or_default()
-        });
-
-        // Check phase validity
-        if let Some(ref phase) = input.phase
-            && let Some(warning) = phases_config.check_phase(phase)?
-        {
-            phase_warnings.push(format!("Task '{}': {}", task_id, warning));
-        }
-
-        let needed_tags = input.needed_tags.clone().unwrap_or_default();
-        let wanted_tags = input.wanted_tags.clone().unwrap_or_default();
-        let tags = input.tags.clone().unwrap_or_default();
-
-        // Check tag validity for all tag types
-        for warning in tags_config.validate_tags(&tags)? {
-            tag_warnings.push(format!("Task '{}': {}", task_id, warning));
-        }
-        for warning in tags_config.validate_tags(&needed_tags)? {
-            tag_warnings.push(format!("Task '{}' needed_tags: {}", task_id, warning));
-        }
-        for warning in tags_config.validate_tags(&wanted_tags)? {
-            tag_warnings.push(format!("Task '{}' wanted_tags: {}", task_id, warning));
-        }
-
-        let needed_tags_json = serde_json::to_string(&needed_tags)?;
-        let wanted_tags_json = serde_json::to_string(&wanted_tags)?;
-        let tags_json = serde_json::to_string(&tags)?;
-
-        conn.execute(
-            "INSERT INTO tasks (
-                id, title, description, status, phase, priority,
-                needed_tags, wanted_tags, tags, points, time_estimate_ms, created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-            params![
-                &task_id,
-                &title,
-                &input.description,
-                initial_status,
-                &input.phase,
-                priority.to_string(),
-                needed_tags_json,
-                wanted_tags_json,
-                tags_json,
-                input.points,
-                input.time_estimate_ms,
-                now,
-                now,
-            ],
-        )?;
-
-        // Record initial state transition
-        record_state_transition(conn, &task_id, initial_status, None, None, states_config)?;
-
-        // Sync tags to junction tables for indexed lookups
-        sync_task_tags(conn, &task_id, &tags)?;
-        sync_needed_tags(conn, &task_id, &needed_tags)?;
-        sync_wanted_tags(conn, &task_id, &wanted_tags)?;
-
-        task_id
+        (task.worker_id.clone(), task.claimed_at)
     };
 
-    // Create dependency from parent if child_type is specified
-    if let (Some(pid), Some(ct)) = (parent_id, child_type) {
-        Database::add_dependency_internal(conn, pid, &task_id, ct)?;
+    let mut task = Task {
+        title: change.title.unwrap_or(task.title),
+        description: change.description.unwrap_or(task.description),
+        priority: clamp_priority(change.priority.unwrap_or(task.priority)),
+        points: change.points.unwrap_or(task.points),
+        time_estimate_ms: change.time_estimate_ms.or(task.time_estimate_ms),
+        tags: change.tags.unwrap_or(task.tags),
+        started_at: task
+            .started_at
+            .or(states.is_timed_state(&status).then_some(now)),
+        completed_at: if status == "completed" {
+            Some(now)
+        } else {
+            task.completed_at
+        },
+        updated_at: now,
+        worker_id: owner,
+        claimed_at,
+        ..task
+    };
+    tx.execute(
+        "UPDATE tasks SET title = ?1, description = ?2, status = ?3, priority = ?4, tags = ?5, worker_id = ?6,
+             claimed_at = ?7, started_at = ?8, completed_at = ?9, updated_at = ?10,
+             points = ?12, time_estimate_ms = ?13
+         WHERE id = ?11",
+        params![
+            task.title,
+            task.description,
+            status,
+            task.priority.to_string(),
+            serde_json::to_string(&task.tags)?,
+            task.worker_id,
+            task.claimed_at,
+            task.started_at,
+            task.completed_at,
+            now,
+            task_id,
+            task.points,
+            task.time_estimate_ms,
+        ],
+    )?;
+    sync_task_tags(tx, task_id, &task.tags)?;
+
+    let was_blocking = states.is_blocking_state(&task.status);
+    task.status = status;
+    if !status_changed {
+        return Ok((task, vec![], vec![]));
     }
-
-    // Create dependency from previous sibling if sibling_type is specified
-    if let (Some(prev_id), Some(st)) = (prev_sibling_id, sibling_type) {
-        Database::add_dependency_internal(conn, prev_id, &task_id, st)?;
+    record_state_transition(
+        tx,
+        task_id,
+        &task.status,
+        task.worker_id.as_deref(),
+        change.reason.as_deref(),
+        states,
+    )?;
+    if states.is_blocking_state(&task.status) {
+        return Ok((task, vec![], vec![]));
     }
+    let unblocked = if was_blocking {
+        newly_unblocked(tx, task_id, states, deps)?
+    } else {
+        vec![]
+    };
+    let completed_parents = complete_parents(tx, task_id, worker_id, states)?;
+    Ok((task, unblocked, completed_parents))
+}
 
-    all_ids.push(task_id.clone());
-
-    // Create blocked_by dependencies: each referenced task "blocks" this task
-    for blocker_id in &input.blocked_by {
-        // Check if blocker exists in previously created tree nodes or in the database
-        let blocker_exists = all_ids.iter().any(|id| id == blocker_id) || {
-            let exists: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ?1)",
-                params![blocker_id],
-                |row| row.get(0),
-            )?;
-            exists
-        };
-        if !blocker_exists {
-            return Err(anyhow::anyhow!(
-                "blocked_by task '{}' not found (not created earlier in tree and not in database)",
-                blocker_id
-            ));
+/// Refuses a claim when the task waits for others, or the worker is unknown or holds as many tasks as it may.
+fn check_claim(
+    tx: &Connection,
+    task_id: &str,
+    worker_id: &str,
+    force: bool,
+    states: &StatesConfig,
+    deps: &DependenciesConfig,
+) -> Result<()> {
+    if !force {
+        let blockers = unsatisfied_start_blockers(tx, task_id, states, deps)?;
+        if !blockers.is_empty() {
+            return Err(ToolError::deps_not_satisfied(&blockers).into());
         }
-        Database::add_dependency_internal(conn, blocker_id, &task_id, "blocks")?;
     }
+    let worker = super::agents::require_worker(tx, worker_id)?;
+    let held = super::agents::claim_count(tx, worker_id, states)?;
+    if !force && held >= worker.max_claims {
+        bail!(
+            "Agent '{}' has reached max_claims limit ({}/{}). Release a task first or use force=true to override.",
+            worker_id,
+            held,
+            worker.max_claims
+        );
+    }
+    Ok(())
+}
 
-    // Create children with dependencies based on child_type and sibling_type
-    let mut prev_child_id: Option<String> = None;
-    for child in input.children.iter() {
-        let child_id = create_tree_recursive(
-            conn,
+/// Completes the parent of a task when all its children are done, then the parent's parent, and so on. Returns the id
+/// and title of each.
+fn complete_parents(
+    tx: &Connection,
+    task_id: &str,
+    worker_id: &str,
+    states: &StatesConfig,
+) -> Result<Vec<(String, String)>> {
+    let mut completed = Vec::new();
+    let mut child = task_id.to_string();
+    while let Some(parent_id) = super::deps::parent_of(tx, &child)? {
+        let parent = require_task(tx, &parent_id)?;
+        if !states.is_blocking_state(&parent.status) {
+            break;
+        }
+        let unfinished: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM dependencies d JOIN tasks child ON d.to_task_id = child.id
+             WHERE d.from_task_id = ?1 AND d.dep_type = 'contains'
+             AND child.status IN (SELECT value FROM json_each(?2)))",
+            params![parent_id, json_list(&states.blocking_states)],
+            |row| row.get(0),
+        )?;
+        if unfinished {
+            break;
+        }
+        // It goes through the state in which work is done, as any task does.
+        let working = states.claim_state()?;
+        let mut steps = Vec::new();
+        if !states.is_timed_state(&parent.status) {
+            steps.push(working);
+        }
+        steps.push("completed");
+        let mut from = parent.status.as_str();
+        if !steps.iter().all(|to| {
+            let allowed = states.is_valid_transition(from, to);
+            from = to;
+            allowed
+        }) {
+            break;
+        }
+        for status in steps {
+            record_state_transition(
+                tx,
+                &parent_id,
+                status,
+                Some(worker_id),
+                Some("all children are done"),
+                states,
+            )?;
+        }
+        let now = now_ms();
+        tx.execute(
+            "UPDATE tasks SET status = 'completed', started_at = COALESCE(started_at, ?1), completed_at = ?1,
+                 updated_at = ?1, worker_id = NULL, claimed_at = NULL
+             WHERE id = ?2",
+            params![now, parent_id],
+        )?;
+        completed.push((parent_id.clone(), parent.title));
+        child = parent_id;
+    }
+    Ok(completed)
+}
+
+fn insert_tree(
+    tx: &Connection,
+    node: TaskTreeInput,
+    parent: Option<&str>,
+    child_type: &str,
+    sibling_type: Option<&str>,
+    states: &StatesConfig,
+    ids: &mut Vec<String>,
+) -> Result<String> {
+    let task_id = match node.ref_id {
+        Some(id) => require_task(tx, &id)?.id,
+        None => {
+            let title = match (node.title, &node.description) {
+                (Some(title), _) => title,
+                (None, Some(description)) => crate::types::title_from(description),
+                (None, None) => return Err(ToolError::missing_field("title or description").into()),
+            };
+            let new = NewTask {
+                id: node.id,
+                title,
+                description: node.description,
+                parent: None,
+                priority: node.priority,
+                points: node.points,
+                time_estimate_ms: node.time_estimate_ms,
+                tags: node.tags,
+            };
+            insert_task(tx, new, states)?.id
+        }
+    };
+    if let Some(parent) = parent {
+        link(tx, parent, &task_id, child_type)?;
+    }
+    ids.push(task_id.clone());
+    for blocker in &node.blocked_by {
+        link(tx, blocker, &task_id, "blocks")?;
+    }
+    let mut previous: Option<String> = None;
+    for child in node.children {
+        let child_id = insert_tree(
+            tx,
             child,
             Some(&task_id),
-            prev_child_id.as_deref(),
             child_type,
             sibling_type,
-            all_ids,
-            phase_warnings,
-            tag_warnings,
-            states_config,
-            phases_config,
-            tags_config,
-            ids_config,
+            states,
+            ids,
         )?;
-        prev_child_id = Some(child_id);
+        if let (Some(previous), Some(sibling_type)) = (&previous, sibling_type) {
+            link(tx, previous, &child_id, sibling_type)?;
+        }
+        previous = Some(child_id);
     }
-
     Ok(task_id)
 }

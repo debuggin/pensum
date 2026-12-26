@@ -1,11 +1,2 @@
 /target
-.claude/
-.serena/
-.pensum/
-.ac/
-nul
-*.db
-*.db-shm
-*.db-wal
-*.log
-.mcpregistry_*
+/data

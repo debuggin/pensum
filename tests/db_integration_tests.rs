@@ -3,54 +3,105 @@
 //! These tests verify the core database operations using an in-memory SQLite database.
 //! Tests are organized by module and functionality.
 
-use pensum::config::workflows::WorkflowsConfig;
-use pensum::config::{
-    AppConfig, AttachmentsConfig, AutoAdvanceConfig, DependenciesConfig, FeedbackConfig, IdsConfig,
-    PhasesConfig, StatesConfig, TagsConfig,
-};
+use anyhow::Result;
+use pensum::config::{Config, DependenciesConfig, StatesConfig};
 use pensum::db::Database;
-use pensum::db::tasks::ListTasksQuery;
-use pensum::types::PRIORITY_DEFAULT;
-use std::sync::Arc;
+use pensum::db::tasks::{ListTasksQuery, NewTask, TaskChange};
+use pensum::types::{PRIORITY_DEFAULT, Task};
 
-/// Helper to create a fresh in-memory database for testing.
 fn setup_db() -> Database {
     Database::open_in_memory().expect("Failed to create in-memory database")
 }
 
-/// Helper to create a default StatesConfig for testing.
 fn default_states_config() -> StatesConfig {
-    StatesConfig::default()
+    Config::default().states
 }
 
-/// Helper to create a default DependenciesConfig for testing.
 fn default_deps_config() -> DependenciesConfig {
-    DependenciesConfig::default()
+    Config::default().dependencies
 }
 
-/// Helper to create a default AutoAdvanceConfig for testing (disabled).
-fn default_auto_advance() -> AutoAdvanceConfig {
-    AutoAdvanceConfig::default()
+/// The steps in the life of a task by name; each is one update.
+trait Steps {
+    fn step(
+        &self,
+        id: &str,
+        worker: &str,
+        to: &str,
+        force: bool,
+        states: &StatesConfig,
+    ) -> Result<Task>;
+    fn set(&self, id: &str, change: TaskChange, states: &StatesConfig) -> Result<Task>;
+    fn time_working(&self, id: &str) -> i64;
+
+    fn claim_task(&self, id: &str, worker: &str, states: &StatesConfig) -> Result<Task> {
+        self.step(id, worker, "working", false, states)
+    }
+    fn force_claim_task(&self, id: &str, worker: &str, states: &StatesConfig) -> Result<Task> {
+        self.step(id, worker, "working", true, states)
+    }
+    fn release_task(&self, id: &str, worker: &str, states: &StatesConfig) -> Result<Task> {
+        self.step(id, worker, "pending", false, states)
+    }
+    fn release_task_with_state(
+        &self,
+        id: &str,
+        worker: &str,
+        to: &str,
+        states: &StatesConfig,
+    ) -> Result<Task> {
+        self.step(id, worker, to, false, states)
+    }
+    fn force_release(&self, id: &str, states: &StatesConfig) -> Result<Task> {
+        self.step(id, "somebody", "pending", true, states)
+    }
+    fn complete_task(&self, id: &str, worker: &str, states: &StatesConfig) -> Result<Task> {
+        self.step(id, worker, "completed", false, states)
+    }
 }
 
-/// Helper to create a default IdsConfig for testing.
-fn default_ids_config() -> IdsConfig {
-    IdsConfig::default()
-}
+impl Steps for Database {
+    fn step(
+        &self,
+        id: &str,
+        worker: &str,
+        to: &str,
+        force: bool,
+        states: &StatesConfig,
+    ) -> Result<Task> {
+        let change = TaskChange {
+            status: Some(to.to_string()),
+            force,
+            ..Default::default()
+        };
+        Ok(self
+            .update_task(id, worker, change, states, &default_deps_config())?
+            .0)
+    }
 
-/// Helper to create a default AppConfig for testing.
-fn default_app_config() -> AppConfig {
-    AppConfig::new(
-        Arc::new(StatesConfig::default()),
-        Arc::new(PhasesConfig::default()),
-        Arc::new(DependenciesConfig::default()),
-        Arc::new(AutoAdvanceConfig::default()),
-        Arc::new(AttachmentsConfig::default()),
-        Arc::new(TagsConfig::default()),
-        Arc::new(IdsConfig::default()),
-        Arc::new(WorkflowsConfig::default()),
-        Arc::new(FeedbackConfig::default()),
-    )
+    /// A change by a worker of its own that goes over every claim.
+    fn set(&self, id: &str, change: TaskChange, states: &StatesConfig) -> Result<Task> {
+        if self.get_worker("changer")?.is_none() {
+            self.register_worker(Some("changer".to_string()), false, Some(0), states)?;
+        }
+        let change = TaskChange {
+            force: true,
+            ..change
+        };
+        Ok(self
+            .update_task(id, "changer", change, states, &default_deps_config())?
+            .0)
+    }
+
+    /// The milliseconds a task has spent in the state working, as its history says.
+    fn time_working(&self, id: &str) -> i64 {
+        let history = self.get_task_state_history(id).unwrap();
+        history
+            .iter()
+            .filter(|e| e.status == "working")
+            .map(|e| e.end_timestamp.unwrap() - e.timestamp)
+            .sum()
+    }
 }
 
 mod agent_tests {
@@ -61,41 +112,11 @@ mod agent_tests {
         let db = setup_db();
 
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .expect("Failed to register agent");
 
-        assert!(agent.tags.is_empty());
         assert_eq!(agent.max_claims, i32::MAX); // unlimited by default
         assert!(agent.registered_at > 0);
-        assert!(agent.last_heartbeat > 0);
-    }
-
-    #[test]
-    fn register_worker_with_custom_tags() {
-        let db = setup_db();
-
-        let agent = db
-            .register_worker(
-                None,
-                vec!["rust".to_string(), "backend".to_string()],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
-            .expect("Failed to register agent");
-
-        assert_eq!(agent.tags, vec!["rust", "backend"]);
-        assert_eq!(agent.max_claims, i32::MAX); // unlimited by default
     }
 
     #[test]
@@ -105,12 +126,9 @@ mod agent_tests {
         let agent = db
             .register_worker(
                 Some("my-custom-agent".to_string()),
-                vec![],
                 false,
-                &default_ids_config(),
-                None,
-                vec![],
                 Some(0),
+                &default_states_config(),
             )
             .expect("Failed to register agent with custom ID");
 
@@ -126,12 +144,9 @@ mod agent_tests {
                 "this-worker-id-is-definitely-way-too-long-and-should-be-rejected-by-system"
                     .to_string(),
             ),
-            vec![],
             false,
-            &default_ids_config(),
-            None,
-            vec![],
             Some(0),
+            &default_states_config(),
         );
 
         assert!(result.is_err());
@@ -143,12 +158,9 @@ mod agent_tests {
 
         let result = db.register_worker(
             Some("".to_string()),
-            vec![],
             false,
-            &default_ids_config(),
-            None,
-            vec![],
             Some(0),
+            &default_states_config(),
         );
 
         assert!(result.is_err());
@@ -161,24 +173,18 @@ mod agent_tests {
         // First registration should succeed
         let result = db.register_worker(
             Some("duplicate-agent".to_string()),
-            vec![],
             false,
-            &default_ids_config(),
-            None,
-            vec![],
             Some(0),
+            &default_states_config(),
         );
         assert!(result.is_ok());
 
         // Second registration with same ID should fail
         let result = db.register_worker(
             Some("duplicate-agent".to_string()),
-            vec![],
             false,
-            &default_ids_config(),
-            None,
-            vec![],
             Some(0),
+            &default_states_config(),
         );
         assert!(result.is_err());
         assert!(
@@ -197,62 +203,45 @@ mod agent_tests {
         let agent1 = db
             .register_worker(
                 Some("force-agent".to_string()),
-                vec!["old-tag".to_string()],
                 false,
-                &default_ids_config(),
-                None,
-                vec![],
                 Some(0),
+                &default_states_config(),
             )
             .unwrap();
-        assert_eq!(agent1.tags, vec!["old-tag"]);
+        assert_eq!(agent1.id, "force-agent");
 
         // Second registration without force should fail
         let result = db.register_worker(
             Some("force-agent".to_string()),
-            vec!["new-tag".to_string()],
             false,
-            &default_ids_config(),
-            None,
-            vec![],
             Some(0),
+            &default_states_config(),
         );
         assert!(result.is_err());
 
-        // Third registration with force=true should succeed and update tags
+        // Third registration with force=true should succeed
         let agent2 = db
             .register_worker(
                 Some("force-agent".to_string()),
-                vec!["new-tag".to_string()],
                 true,
-                &default_ids_config(),
-                None,
-                vec![],
                 Some(0),
+                &default_states_config(),
             )
             .unwrap();
-        assert_eq!(agent2.tags, vec!["new-tag"]);
+        assert_eq!(agent2.id, agent1.id);
     }
 
     #[test]
     fn get_worker_returns_registered_agent() {
         let db = setup_db();
         let agent = db
-            .register_worker(
-                None,
-                vec!["finder".to_string()],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
 
         let found = db.get_worker(&agent.id).unwrap();
 
         assert!(found.is_some());
-        assert_eq!(found.unwrap().tags, vec!["finder"]);
+        assert_eq!(found.unwrap().id, agent.id);
     }
 
     #[test]
@@ -265,44 +254,14 @@ mod agent_tests {
     }
 
     #[test]
-    fn update_worker_modifies_properties() {
-        let db = setup_db();
-        let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
-            .unwrap();
-
-        let updated = db
-            .update_worker(&agent.id, Some(vec!["new-tag".to_string()]), Some(3))
-            .unwrap();
-
-        assert_eq!(updated.tags, vec!["new-tag"]);
-        assert_eq!(updated.max_claims, 3);
-    }
-
-    #[test]
     fn unregister_worker_removes_agent() {
         let db = setup_db();
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
 
-        db.unregister_worker(&agent.id, "pending").unwrap();
+        db.unregister_worker(&agent.id, "pending", &default_states_config())
+            .unwrap();
 
         let found = db.get_worker(&agent.id).unwrap();
         assert!(found.is_none());
@@ -311,28 +270,12 @@ mod agent_tests {
     #[test]
     fn list_workers_returns_all_registered_agents() {
         let db = setup_db();
-        db.register_worker(
-            None,
-            vec!["agent1".to_string()],
-            false,
-            &default_ids_config(),
-            None,
-            vec![],
-            Some(0),
-        )
-        .unwrap();
-        db.register_worker(
-            None,
-            vec!["agent2".to_string()],
-            false,
-            &default_ids_config(),
-            None,
-            vec![],
-            Some(0),
-        )
-        .unwrap();
+        db.register_worker(None, false, Some(0), &default_states_config())
+            .unwrap();
+        db.register_worker(None, false, Some(0), &default_states_config())
+            .unwrap();
 
-        let agents = db.list_workers().unwrap();
+        let agents = db.list_workers(&default_states_config()).unwrap();
 
         assert_eq!(agents.len(), 2);
     }
@@ -343,37 +286,13 @@ mod agent_tests {
 
         // Register multiple workers without specifying IDs
         let agent1 = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let agent2 = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let agent3 = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
 
         // All IDs should be unique
@@ -381,10 +300,10 @@ mod agent_tests {
         assert_ne!(agent2.id, agent3.id);
         assert_ne!(agent1.id, agent3.id);
 
-        // IDs should be human-readable petnames (PascalCase by default for agents)
+        // IDs should be human-readable petnames
         assert!(
-            agent1.id.chars().next().unwrap().is_uppercase(),
-            "Expected PascalCase petname, got: {}",
+            agent1.id.contains('-'),
+            "Expected two words, got: {}",
             agent1.id
         );
         assert!(
@@ -401,616 +320,7 @@ mod agent_tests {
         );
     }
 
-    #[test]
-    fn register_worker_stores_workflow_name() {
-        let db = setup_db();
-
-        // Register a worker with a workflow name
-        let agent = db
-            .register_worker(
-                Some("workflow-worker".to_string()),
-                vec![],
-                false,
-                &default_ids_config(),
-                Some("swarm".to_string()),
-                vec![],
-                Some(0),
-            )
-            .expect("Failed to register agent with workflow");
-
-        // Verify workflow is stored correctly
-        assert_eq!(agent.workflow, Some("swarm".to_string()));
-    }
-
-    #[test]
-    fn register_worker_without_workflow_stores_none() {
-        let db = setup_db();
-
-        // Register a worker without a workflow
-        let agent = db
-            .register_worker(
-                Some("no-workflow-worker".to_string()),
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
-            .expect("Failed to register agent without workflow");
-
-        // Verify workflow is None
-        assert!(agent.workflow.is_none());
-    }
-
-    #[test]
-    fn get_worker_returns_workflow_in_worker_struct() {
-        let db = setup_db();
-
-        // Register a worker with a workflow
-        let agent = db
-            .register_worker(
-                Some("get-workflow-worker".to_string()),
-                vec!["test-tag".to_string()],
-                false,
-                &default_ids_config(),
-                Some("coordinator".to_string()),
-                vec![],
-                Some(0),
-            )
-            .expect("Failed to register agent");
-
-        // Retrieve the worker and verify workflow is returned
-        let found = db
-            .get_worker(&agent.id)
-            .expect("Failed to get worker")
-            .expect("Worker not found");
-
-        assert_eq!(found.workflow, Some("coordinator".to_string()));
-        assert_eq!(found.tags, vec!["test-tag"]);
-    }
-
-    #[test]
-    fn workflow_persists_across_force_reconnection() {
-        let db = setup_db();
-
-        // First registration with workflow "alpha"
-        let agent1 = db
-            .register_worker(
-                Some("reconnect-workflow-worker".to_string()),
-                vec!["old-tag".to_string()],
-                false,
-                &default_ids_config(),
-                Some("alpha".to_string()),
-                vec![],
-                Some(0),
-            )
-            .expect("Failed to register agent initially");
-        assert_eq!(agent1.workflow, Some("alpha".to_string()));
-
-        // Force reconnect with workflow "beta"
-        let agent2 = db
-            .register_worker(
-                Some("reconnect-workflow-worker".to_string()),
-                vec!["new-tag".to_string()],
-                true,
-                &default_ids_config(),
-                Some("beta".to_string()),
-                vec![],
-                Some(0),
-            )
-            .expect("Failed to force reconnect");
-
-        // Verify workflow was updated to the new value
-        assert_eq!(agent2.workflow, Some("beta".to_string()));
-        assert_eq!(agent2.tags, vec!["new-tag"]);
-
-        // Verify via get_worker that the database has the updated workflow
-        let found = db
-            .get_worker("reconnect-workflow-worker")
-            .expect("Failed to get worker")
-            .expect("Worker not found");
-        assert_eq!(found.workflow, Some("beta".to_string()));
-    }
-
-    #[test]
-    fn workflow_can_be_cleared_on_force_reconnection() {
-        let db = setup_db();
-
-        // First registration with a workflow
-        let agent1 = db
-            .register_worker(
-                Some("clear-workflow-worker".to_string()),
-                vec![],
-                false,
-                &default_ids_config(),
-                Some("initial-workflow".to_string()),
-                vec![],
-                Some(0),
-            )
-            .expect("Failed to register agent");
-        assert_eq!(agent1.workflow, Some("initial-workflow".to_string()));
-
-        // Force reconnect with no workflow (None)
-        let agent2 = db
-            .register_worker(
-                Some("clear-workflow-worker".to_string()),
-                vec![],
-                true,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
-            .expect("Failed to force reconnect");
-
-        // Verify workflow was cleared
-        assert!(agent2.workflow.is_none());
-
-        // Verify via get_worker
-        let found = db
-            .get_worker("clear-workflow-worker")
-            .expect("Failed to get worker")
-            .expect("Worker not found");
-        assert!(found.workflow.is_none());
-    }
-
-    #[test]
-    fn list_workers_returns_workflow_in_results() {
-        let db = setup_db();
-
-        // Register workers with different workflows
-        db.register_worker(
-            Some("list-worker-1".to_string()),
-            vec!["team-a".to_string()],
-            false,
-            &default_ids_config(),
-            Some("workflow-alpha".to_string()),
-            vec![],
-            Some(0),
-        )
-        .expect("Failed to register first worker");
-
-        db.register_worker(
-            Some("list-worker-2".to_string()),
-            vec!["team-b".to_string()],
-            false,
-            &default_ids_config(),
-            Some("workflow-beta".to_string()),
-            vec![],
-            Some(0),
-        )
-        .expect("Failed to register second worker");
-
-        db.register_worker(
-            Some("list-worker-3".to_string()),
-            vec!["team-c".to_string()],
-            false,
-            &default_ids_config(),
-            None, // No workflow
-            vec![],
-            Some(0),
-        )
-        .expect("Failed to register third worker");
-
-        // List all workers
-        let workers = db.list_workers().expect("Failed to list workers");
-
-        assert_eq!(workers.len(), 3);
-
-        // Find each worker and verify their workflow
-        let worker1 = workers.iter().find(|w| w.id == "list-worker-1");
-        let worker2 = workers.iter().find(|w| w.id == "list-worker-2");
-        let worker3 = workers.iter().find(|w| w.id == "list-worker-3");
-
-        assert!(worker1.is_some());
-        assert!(worker2.is_some());
-        assert!(worker3.is_some());
-
-        assert_eq!(
-            worker1.unwrap().workflow,
-            Some("workflow-alpha".to_string())
-        );
-        assert_eq!(worker2.unwrap().workflow, Some("workflow-beta".to_string()));
-        assert!(worker3.unwrap().workflow.is_none());
-    }
-
     // --- Overlay DB persistence tests ---
-
-    #[test]
-    fn register_worker_with_overlays_stores_them() {
-        let db = setup_db();
-
-        let agent = db
-            .register_worker(
-                Some("overlay-worker".to_string()),
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec!["git".to_string(), "troubleshooting".to_string()],
-                Some(0),
-            )
-            .expect("Failed to register agent with overlays");
-
-        assert_eq!(
-            agent.overlays,
-            vec!["git".to_string(), "troubleshooting".to_string()]
-        );
-    }
-
-    #[test]
-    fn register_worker_without_overlays_stores_empty() {
-        let db = setup_db();
-
-        let agent = db
-            .register_worker(
-                Some("no-overlay-worker".to_string()),
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
-            .expect("Failed to register agent without overlays");
-
-        assert!(agent.overlays.is_empty());
-    }
-
-    #[test]
-    fn get_worker_returns_overlays_in_worker_struct() {
-        let db = setup_db();
-
-        db.register_worker(
-            Some("get-overlay-worker".to_string()),
-            vec!["test-tag".to_string()],
-            false,
-            &default_ids_config(),
-            None,
-            vec!["git".to_string()],
-            Some(0),
-        )
-        .expect("Failed to register agent");
-
-        let found = db
-            .get_worker("get-overlay-worker")
-            .expect("Failed to get worker")
-            .expect("Worker not found");
-
-        assert_eq!(found.overlays, vec!["git".to_string()]);
-        assert_eq!(found.tags, vec!["test-tag"]);
-    }
-
-    #[test]
-    fn get_worker_returns_empty_overlays_when_none_stored() {
-        let db = setup_db();
-
-        db.register_worker(
-            Some("no-overlay-get-worker".to_string()),
-            vec![],
-            false,
-            &default_ids_config(),
-            None,
-            vec![],
-            Some(0),
-        )
-        .expect("Failed to register agent");
-
-        let found = db
-            .get_worker("no-overlay-get-worker")
-            .expect("Failed to get worker")
-            .expect("Worker not found");
-
-        assert!(found.overlays.is_empty());
-    }
-
-    #[test]
-    fn update_worker_overlays_round_trip() {
-        let db = setup_db();
-
-        // Register with no overlays
-        db.register_worker(
-            Some("update-overlay-worker".to_string()),
-            vec![],
-            false,
-            &default_ids_config(),
-            None,
-            vec![],
-            Some(0),
-        )
-        .expect("Failed to register agent");
-
-        // Update overlays
-        let updated = db
-            .update_worker_overlays(
-                "update-overlay-worker",
-                vec!["git".to_string(), "user-request".to_string()],
-            )
-            .expect("Failed to update overlays");
-
-        assert_eq!(
-            updated.overlays,
-            vec!["git".to_string(), "user-request".to_string()]
-        );
-
-        // Verify via get_worker (DB round-trip)
-        let found = db
-            .get_worker("update-overlay-worker")
-            .expect("Failed to get worker")
-            .expect("Worker not found");
-
-        assert_eq!(
-            found.overlays,
-            vec!["git".to_string(), "user-request".to_string()]
-        );
-    }
-
-    #[test]
-    fn update_worker_overlays_with_empty_list_stores_null() {
-        let db = setup_db();
-
-        // Register with overlays
-        db.register_worker(
-            Some("clear-overlay-worker".to_string()),
-            vec![],
-            false,
-            &default_ids_config(),
-            None,
-            vec!["git".to_string()],
-            Some(0),
-        )
-        .expect("Failed to register agent");
-
-        // Clear overlays by passing empty vec
-        let updated = db
-            .update_worker_overlays("clear-overlay-worker", vec![])
-            .expect("Failed to clear overlays");
-
-        assert!(updated.overlays.is_empty());
-
-        // Verify via get_worker (the NULL in DB parses back to empty vec)
-        let found = db
-            .get_worker("clear-overlay-worker")
-            .expect("Failed to get worker")
-            .expect("Worker not found");
-
-        assert!(found.overlays.is_empty());
-    }
-
-    #[test]
-    fn update_worker_overlays_fails_for_unknown_worker() {
-        let db = setup_db();
-
-        let result = db.update_worker_overlays("nonexistent-worker", vec!["git".to_string()]);
-
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("Worker not found"));
-    }
-
-    #[test]
-    fn overlays_persist_across_force_reconnection() {
-        let db = setup_db();
-
-        // First registration with overlays
-        let agent1 = db
-            .register_worker(
-                Some("reconnect-overlay-worker".to_string()),
-                vec!["old-tag".to_string()],
-                false,
-                &default_ids_config(),
-                None,
-                vec!["git".to_string()],
-                Some(0),
-            )
-            .expect("Failed to register agent initially");
-        assert_eq!(agent1.overlays, vec!["git".to_string()]);
-
-        // Force reconnect with different overlays
-        let agent2 = db
-            .register_worker(
-                Some("reconnect-overlay-worker".to_string()),
-                vec!["new-tag".to_string()],
-                true,
-                &default_ids_config(),
-                None,
-                vec!["troubleshooting".to_string(), "user-request".to_string()],
-                Some(0),
-            )
-            .expect("Failed to force reconnect");
-
-        assert_eq!(
-            agent2.overlays,
-            vec!["troubleshooting".to_string(), "user-request".to_string()]
-        );
-        assert_eq!(agent2.tags, vec!["new-tag"]);
-
-        // Verify via get_worker that the database has the updated overlays
-        let found = db
-            .get_worker("reconnect-overlay-worker")
-            .expect("Failed to get worker")
-            .expect("Worker not found");
-        assert_eq!(
-            found.overlays,
-            vec!["troubleshooting".to_string(), "user-request".to_string()]
-        );
-    }
-
-    #[test]
-    fn overlays_can_be_cleared_on_force_reconnection() {
-        let db = setup_db();
-
-        // First registration with overlays
-        let agent1 = db
-            .register_worker(
-                Some("clear-overlay-reconnect".to_string()),
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec!["git".to_string(), "troubleshooting".to_string()],
-                Some(0),
-            )
-            .expect("Failed to register agent");
-        assert_eq!(agent1.overlays.len(), 2);
-
-        // Force reconnect with no overlays (empty vec)
-        let agent2 = db
-            .register_worker(
-                Some("clear-overlay-reconnect".to_string()),
-                vec![],
-                true,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
-            .expect("Failed to force reconnect");
-
-        assert!(agent2.overlays.is_empty());
-
-        // Verify via get_worker
-        let found = db
-            .get_worker("clear-overlay-reconnect")
-            .expect("Failed to get worker")
-            .expect("Worker not found");
-        assert!(found.overlays.is_empty());
-    }
-
-    #[test]
-    fn list_workers_returns_overlays_in_results() {
-        let db = setup_db();
-
-        db.register_worker(
-            Some("list-overlay-1".to_string()),
-            vec![],
-            false,
-            &default_ids_config(),
-            None,
-            vec!["git".to_string()],
-            Some(0),
-        )
-        .expect("Failed to register first worker");
-
-        db.register_worker(
-            Some("list-overlay-2".to_string()),
-            vec![],
-            false,
-            &default_ids_config(),
-            None,
-            vec!["git".to_string(), "troubleshooting".to_string()],
-            Some(0),
-        )
-        .expect("Failed to register second worker");
-
-        db.register_worker(
-            Some("list-overlay-3".to_string()),
-            vec![],
-            false,
-            &default_ids_config(),
-            None,
-            vec![], // No overlays
-            Some(0),
-        )
-        .expect("Failed to register third worker");
-
-        let workers = db.list_workers().expect("Failed to list workers");
-        assert_eq!(workers.len(), 3);
-
-        let worker1 = workers.iter().find(|w| w.id == "list-overlay-1");
-        let worker2 = workers.iter().find(|w| w.id == "list-overlay-2");
-        let worker3 = workers.iter().find(|w| w.id == "list-overlay-3");
-
-        assert!(worker1.is_some());
-        assert!(worker2.is_some());
-        assert!(worker3.is_some());
-
-        assert_eq!(worker1.unwrap().overlays, vec!["git".to_string()]);
-        assert_eq!(
-            worker2.unwrap().overlays,
-            vec!["git".to_string(), "troubleshooting".to_string()]
-        );
-        assert!(worker3.unwrap().overlays.is_empty());
-    }
-
-    #[test]
-    fn update_worker_overlays_preserves_other_fields() {
-        let db = setup_db();
-
-        // Register with tags, workflow, and no overlays
-        db.register_worker(
-            Some("preserve-fields-worker".to_string()),
-            vec!["rust".to_string(), "backend".to_string()],
-            false,
-            &default_ids_config(),
-            Some("swarm".to_string()),
-            vec![],
-            Some(0),
-        )
-        .expect("Failed to register agent");
-
-        // Update only overlays
-        let updated = db
-            .update_worker_overlays("preserve-fields-worker", vec!["git".to_string()])
-            .expect("Failed to update overlays");
-
-        // Verify overlays updated
-        assert_eq!(updated.overlays, vec!["git".to_string()]);
-        // Verify other fields are preserved
-        assert_eq!(
-            updated.tags,
-            vec!["rust".to_string(), "backend".to_string()]
-        );
-        assert_eq!(updated.workflow, Some("swarm".to_string()));
-        assert_eq!(updated.id, "preserve-fields-worker");
-    }
-
-    #[test]
-    fn update_worker_overlays_multiple_times() {
-        let db = setup_db();
-
-        db.register_worker(
-            Some("multi-overlay-worker".to_string()),
-            vec![],
-            false,
-            &default_ids_config(),
-            None,
-            vec![],
-            Some(0),
-        )
-        .expect("Failed to register agent");
-
-        // First update: add one overlay
-        let updated1 = db
-            .update_worker_overlays("multi-overlay-worker", vec!["git".to_string()])
-            .expect("Failed to update overlays first time");
-        assert_eq!(updated1.overlays, vec!["git".to_string()]);
-
-        // Second update: add a second overlay
-        let updated2 = db
-            .update_worker_overlays(
-                "multi-overlay-worker",
-                vec!["git".to_string(), "troubleshooting".to_string()],
-            )
-            .expect("Failed to update overlays second time");
-        assert_eq!(
-            updated2.overlays,
-            vec!["git".to_string(), "troubleshooting".to_string()]
-        );
-
-        // Third update: remove one overlay
-        let updated3 = db
-            .update_worker_overlays("multi-overlay-worker", vec!["troubleshooting".to_string()])
-            .expect("Failed to update overlays third time");
-        assert_eq!(updated3.overlays, vec!["troubleshooting".to_string()]);
-
-        // Verify final state via get_worker
-        let found = db
-            .get_worker("multi-overlay-worker")
-            .expect("Failed to get worker")
-            .expect("Worker not found");
-        assert_eq!(found.overlays, vec!["troubleshooting".to_string()]);
-    }
 }
 
 mod task_tests {
@@ -1023,19 +333,11 @@ mod task_tests {
 
         let task = db
             .create_task(
-                None,                    // id
-                "Test Task".to_string(), // title
-                None,                    // description
-                None,                    // parent_id
-                None,                    // phase
-                None,                    // priority
-                None,                    // points
-                None,                    // time_estimate
-                None,                    // needed_tags
-                None,                    // wanted_tags
-                None,                    // tags
+                NewTask {
+                    title: "Test Task".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -1053,29 +355,18 @@ mod task_tests {
 
         let task = db
             .create_task(
-                None,                                  // id
-                "Full Task - Description".to_string(), // title
-                None,                                  // description
-                None,                                  // parent_id
-                None,                                  // phase
-                Some(8),
-                Some(5),
-                Some(3600000),
-                Some(vec!["rust".to_string()]),    // needed_tags
-                Some(vec!["backend".to_string()]), // wanted_tags
-                None,                              // tags
+                NewTask {
+                    title: "Full Task - Description".to_string(),
+                    priority: Some(8),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
         assert_eq!(task.title, "Full Task - Description");
         assert_eq!(task.description, None);
         assert_eq!(task.priority, 8);
-        assert_eq!(task.points, Some(5));
-        assert_eq!(task.time_estimate_ms, Some(3600000));
-        assert_eq!(task.needed_tags, vec!["rust"]);
-        assert_eq!(task.wanted_tags, vec!["backend"]);
     }
 
     #[test]
@@ -1084,54 +375,32 @@ mod task_tests {
         let states_config = default_states_config();
         let parent = db
             .create_task(
-                None,
-                "Parent".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Parent".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
         let child1 = db
             .create_task(
-                None,
-                "Child 1".to_string(),
-                None,
-                Some(parent.id.clone()),
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Child 1".to_string(),
+                    parent: Some(parent.id.clone()),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let child2 = db
             .create_task(
-                None,
-                "Child 2".to_string(),
-                None,
-                Some(parent.id.clone()),
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Child 2".to_string(),
+                    parent: Some(parent.id.clone()),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -1148,19 +417,11 @@ mod task_tests {
         let states_config = default_states_config();
         let task = db
             .create_task(
-                None,
-                "Find Me".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Find Me".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -1186,31 +447,24 @@ mod task_tests {
         let states_config = default_states_config();
         let task = db
             .create_task(
-                None,
-                "Original".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Original".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
         let updated = db
-            .update_task(
+            .set(
                 &task.id,
-                Some("Updated".to_string()),
-                Some(Some("New Description".to_string())),
-                Some("working".to_string()),
-                Some(8),
-                None,
-                None,
+                TaskChange {
+                    title: Some("Updated".to_string()),
+                    description: Some(Some("New Description".to_string())),
+                    status: Some("working".to_string()),
+                    priority: Some(8),
+                    ..Default::default()
+                },
                 &states_config,
             )
             .unwrap();
@@ -1227,44 +481,32 @@ mod task_tests {
         let states_config = default_states_config();
         let task = db
             .create_task(
-                None,
-                "Complete Me".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Complete Me".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         assert!(task.completed_at.is_none());
 
         // Need to transition through working first (pending -> working -> completed)
-        db.update_task(
+        db.set(
             &task.id,
-            None,
-            None,
-            Some("working".to_string()),
-            None,
-            None,
-            None,
+            TaskChange {
+                status: Some("working".to_string()),
+                ..Default::default()
+            },
             &states_config,
         )
         .unwrap();
         let updated = db
-            .update_task(
+            .set(
                 &task.id,
-                None,
-                None,
-                Some("completed".to_string()),
-                None,
-                None,
-                None,
+                TaskChange {
+                    status: Some("completed".to_string()),
+                    ..Default::default()
+                },
                 &states_config,
             )
             .unwrap();
@@ -1278,19 +520,11 @@ mod task_tests {
         let states_config = default_states_config();
         let task = db
             .create_task(
-                None,
-                "Delete Me".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Delete Me".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -1308,35 +542,20 @@ mod task_tests {
         let states_config = default_states_config();
         let parent = db
             .create_task(
-                None,
-                "Parent".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Parent".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         db.create_task(
-            None,
-            "Child".to_string(),
-            None,
-            Some(parent.id.clone()),
-            None, // phase
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            NewTask {
+                title: "Child".to_string(),
+                parent: Some(parent.id.clone()),
+                ..Default::default()
+            },
             &states_config,
-            &default_ids_config(),
         )
         .unwrap();
 
@@ -1352,36 +571,21 @@ mod task_tests {
         let states_config = default_states_config();
         let parent = db
             .create_task(
-                None,
-                "Parent".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Parent".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let child = db
             .create_task(
-                None,
-                "Child".to_string(),
-                None,
-                Some(parent.id.clone()),
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Child".to_string(),
+                    parent: Some(parent.id.clone()),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -1400,46 +604,28 @@ mod task_tests {
         let agent = db
             .register_worker(
                 Some("test-worker".to_string()),
-                vec![],
                 false,
-                &default_ids_config(),
-                None,
-                vec![],
                 Some(0),
+                &default_states_config(),
             )
             .unwrap();
         let parent = db
             .create_task(
-                None,
-                "Parent".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Parent".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let child = db
             .create_task(
-                None,
-                "Child".to_string(),
-                None,
-                Some(parent.id.clone()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Child".to_string(),
+                    parent: Some(parent.id.clone()),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -1457,51 +643,29 @@ mod task_tests {
         let states_config = default_states_config();
         let parent = db
             .create_task(
-                None,
-                "Parent".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Parent".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         db.create_task(
-            None,
-            "Child 1".to_string(),
-            None,
-            Some(parent.id.clone()),
-            None, // phase
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            NewTask {
+                title: "Child 1".to_string(),
+                parent: Some(parent.id.clone()),
+                ..Default::default()
+            },
             &states_config,
-            &default_ids_config(),
         )
         .unwrap();
         db.create_task(
-            None,
-            "Child 2".to_string(),
-            None,
-            Some(parent.id.clone()),
-            None, // phase
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            NewTask {
+                title: "Child 2".to_string(),
+                parent: Some(parent.id.clone()),
+                ..Default::default()
+            },
             &states_config,
-            &default_ids_config(),
         )
         .unwrap();
 
@@ -1518,58 +682,38 @@ mod task_tests {
         let db = setup_db();
         let states_config = default_states_config();
         db.create_task(
-            None,
-            "Pending".to_string(),
-            None,
-            None,
-            None, // phase
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            NewTask {
+                title: "Pending".to_string(),
+                ..Default::default()
+            },
             &states_config,
-            &default_ids_config(),
         )
         .unwrap();
         let task2 = db
             .create_task(
-                None,
-                "Completed".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Completed".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         // Transition through working to completed
-        db.update_task(
+        db.set(
             &task2.id,
-            None,
-            None,
-            Some("working".to_string()),
-            None,
-            None,
-            None,
+            TaskChange {
+                status: Some("working".to_string()),
+                ..Default::default()
+            },
             &states_config,
         )
         .unwrap();
-        db.update_task(
+        db.set(
             &task2.id,
-            None,
-            None,
-            Some("completed".to_string()),
-            None,
-            None,
-            None,
+            TaskChange {
+                status: Some("completed".to_string()),
+                ..Default::default()
+            },
             &states_config,
         )
         .unwrap();
@@ -1601,24 +745,16 @@ mod task_tests {
     /// Returns the IDs in creation order (oldest first).
     fn create_n_tasks(db: &Database, n: usize) -> Vec<String> {
         let states_config = default_states_config();
-        let ids_config = default_ids_config();
         let mut ids = Vec::with_capacity(n);
         for i in 0..n {
             let id = format!("page-task-{}", i);
             db.create_task(
-                Some(id.clone()),
-                format!("Task {}", i),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    id: Some(id.clone()),
+                    title: format!("Task {}", i),
+                    ..Default::default()
+                },
                 &states_config,
-                &ids_config,
             )
             .unwrap();
             ids.push(id);
@@ -1798,14 +934,12 @@ mod task_tests {
 
         // Move two tasks to working state
         for id in &ids[0..2] {
-            db.update_task(
+            db.set(
                 id,
-                None,
-                None,
-                Some("working".to_string()),
-                None,
-                None,
-                None,
+                TaskChange {
+                    status: Some("working".to_string()),
+                    ..Default::default()
+                },
                 &states_config,
             )
             .unwrap();
@@ -1835,7 +969,6 @@ mod task_tests {
     /// to determine has_more, then truncates to limit.
     #[test]
     fn list_tasks_tool_has_more_true_when_more_results_exist() {
-        use pensum::format::OutputFormat;
         use pensum::tools::tasks::list_tasks;
         use serde_json::json;
 
@@ -1849,17 +982,14 @@ mod task_tests {
             &db,
             &states_config,
             &deps_config,
-            OutputFormat::Json,
             json!({
                 "limit": 3,
                 "offset": 0,
                 "sort_by": "created_at",
-                "sort_order": "asc",
-                "format": "json"
+                "sort_order": "asc"
             }),
         )
-        .unwrap()
-        .into_json();
+        .unwrap();
 
         let tasks = result["tasks"].as_array().unwrap();
         assert_eq!(tasks.len(), 3);
@@ -1870,7 +1000,6 @@ mod task_tests {
 
     #[test]
     fn list_tasks_tool_has_more_false_at_end() {
-        use pensum::format::OutputFormat;
         use pensum::tools::tasks::list_tasks;
         use serde_json::json;
 
@@ -1884,17 +1013,14 @@ mod task_tests {
             &db,
             &states_config,
             &deps_config,
-            OutputFormat::Json,
             json!({
                 "limit": 3,
                 "offset": 3,
                 "sort_by": "created_at",
-                "sort_order": "asc",
-                "format": "json"
+                "sort_order": "asc"
             }),
         )
-        .unwrap()
-        .into_json();
+        .unwrap();
 
         let tasks = result["tasks"].as_array().unwrap();
         assert_eq!(tasks.len(), 2);
@@ -1905,7 +1031,6 @@ mod task_tests {
 
     #[test]
     fn list_tasks_tool_has_more_false_exact_fit() {
-        use pensum::format::OutputFormat;
         use pensum::tools::tasks::list_tasks;
         use serde_json::json;
 
@@ -1919,17 +1044,14 @@ mod task_tests {
             &db,
             &states_config,
             &deps_config,
-            OutputFormat::Json,
             json!({
                 "limit": 3,
                 "offset": 3,
                 "sort_by": "created_at",
-                "sort_order": "asc",
-                "format": "json"
+                "sort_order": "asc"
             }),
         )
-        .unwrap()
-        .into_json();
+        .unwrap();
 
         let tasks = result["tasks"].as_array().unwrap();
         assert_eq!(tasks.len(), 3);
@@ -1939,7 +1061,6 @@ mod task_tests {
 
     #[test]
     fn list_tasks_tool_paging_covers_all_results() {
-        use pensum::format::OutputFormat;
         use pensum::tools::tasks::list_tasks;
         use serde_json::json;
 
@@ -1957,17 +1078,14 @@ mod task_tests {
                 &db,
                 &states_config,
                 &deps_config,
-                OutputFormat::Json,
                 json!({
                     "limit": 2,
                     "offset": current_offset,
                     "sort_by": "created_at",
-                    "sort_order": "asc",
-                    "format": "json"
+                    "sort_order": "asc"
                 }),
             )
-            .unwrap()
-            .into_json();
+            .unwrap();
 
             let tasks = result["tasks"].as_array().unwrap();
             for t in tasks {
@@ -1990,7 +1108,6 @@ mod task_tests {
 
     #[test]
     fn list_tasks_tool_no_limit_returns_all_with_has_more_false() {
-        use pensum::format::OutputFormat;
         use pensum::tools::tasks::list_tasks;
         use serde_json::json;
 
@@ -2004,15 +1121,12 @@ mod task_tests {
             &db,
             &states_config,
             &deps_config,
-            OutputFormat::Json,
             json!({
                 "sort_by": "created_at",
-                "sort_order": "asc",
-                "format": "json"
+                "sort_order": "asc"
             }),
         )
-        .unwrap()
-        .into_json();
+        .unwrap();
 
         let tasks = result["tasks"].as_array().unwrap();
         assert_eq!(tasks.len(), 5);
@@ -2022,7 +1136,6 @@ mod task_tests {
 
     #[test]
     fn list_tasks_tool_has_more_with_offset_in_middle() {
-        use pensum::format::OutputFormat;
         use pensum::tools::tasks::list_tasks;
         use serde_json::json;
 
@@ -2036,60 +1149,20 @@ mod task_tests {
             &db,
             &states_config,
             &deps_config,
-            OutputFormat::Json,
             json!({
                 "limit": 4,
                 "offset": 3,
                 "sort_by": "created_at",
-                "sort_order": "asc",
-                "format": "json"
+                "sort_order": "asc"
             }),
         )
-        .unwrap()
-        .into_json();
+        .unwrap();
 
         let tasks = result["tasks"].as_array().unwrap();
         assert_eq!(tasks.len(), 4);
         assert_eq!(tasks[0]["id"].as_str().unwrap(), ids[3]);
         assert_eq!(tasks[3]["id"].as_str().unwrap(), ids[6]);
         assert_eq!(result["has_more"], json!(true));
-    }
-
-    /// Test that the tool-level list_tasks correctly reports next_offset in markdown mode.
-    #[test]
-    fn list_tasks_tool_markdown_shows_more_results_hint() {
-        use pensum::format::OutputFormat;
-        use pensum::tools::tasks::list_tasks;
-        use serde_json::json;
-
-        let db = setup_db();
-        let _ids = create_n_tasks(&db, 5);
-        let states_config = default_states_config();
-        let deps_config = default_deps_config();
-
-        // Request limit=2 from 5 total tasks in markdown format
-        let result = list_tasks(
-            &db,
-            &states_config,
-            &deps_config,
-            OutputFormat::Markdown,
-            json!({
-                "limit": 2,
-                "offset": 0,
-                "sort_by": "created_at",
-                "sort_order": "asc",
-                "format": "markdown"
-            }),
-        )
-        .unwrap()
-        .into_raw();
-
-        // Markdown result is returned as raw text
-        assert!(
-            result.contains("offset=2"),
-            "Markdown output should hint at next offset, got: {}",
-            result
-        );
     }
 
     // =========================================================================
@@ -2100,7 +1173,6 @@ mod task_tests {
     /// The ready path fetches all matching tasks then applies offset in-memory via split_off.
     #[test]
     fn list_tasks_tool_offset_with_ready_path() {
-        use pensum::format::OutputFormat;
         use pensum::tools::tasks::list_tasks;
         use serde_json::json;
 
@@ -2115,18 +1187,15 @@ mod task_tests {
             &db,
             &states_config,
             &deps_config,
-            OutputFormat::Json,
             json!({
                 "ready": true,
                 "limit": 2,
                 "offset": 2,
                 "sort_by": "created_at",
-                "sort_order": "asc",
-                "format": "json"
+                "sort_order": "asc"
             }),
         )
-        .unwrap()
-        .into_json();
+        .unwrap();
 
         let tasks = result["tasks"].as_array().unwrap();
         assert_eq!(tasks.len(), 2);
@@ -2140,7 +1209,6 @@ mod task_tests {
     /// Test that offset with ready=true returns empty when offset exceeds total.
     #[test]
     fn list_tasks_tool_offset_exceeding_ready_results_returns_empty() {
-        use pensum::format::OutputFormat;
         use pensum::tools::tasks::list_tasks;
         use serde_json::json;
 
@@ -2154,18 +1222,15 @@ mod task_tests {
             &db,
             &states_config,
             &deps_config,
-            OutputFormat::Json,
             json!({
                 "ready": true,
                 "limit": 10,
                 "offset": 100,
                 "sort_by": "created_at",
-                "sort_order": "asc",
-                "format": "json"
+                "sort_order": "asc"
             }),
         )
-        .unwrap()
-        .into_json();
+        .unwrap();
 
         let tasks = result["tasks"].as_array().unwrap();
         assert!(tasks.is_empty());
@@ -2176,7 +1241,6 @@ mod task_tests {
     /// With 5 ready tasks, offset=1, limit=2 => 4 remaining, return 2, has_more=true.
     #[test]
     fn list_tasks_tool_has_more_with_ready_offset() {
-        use pensum::format::OutputFormat;
         use pensum::tools::tasks::list_tasks;
         use serde_json::json;
 
@@ -2190,18 +1254,15 @@ mod task_tests {
             &db,
             &states_config,
             &deps_config,
-            OutputFormat::Json,
             json!({
                 "ready": true,
                 "limit": 2,
                 "offset": 1,
                 "sort_by": "created_at",
-                "sort_order": "asc",
-                "format": "json"
+                "sort_order": "asc"
             }),
         )
-        .unwrap()
-        .into_json();
+        .unwrap();
 
         let tasks = result["tasks"].as_array().unwrap();
         assert_eq!(tasks.len(), 2);
@@ -2214,18 +1275,15 @@ mod task_tests {
             &db,
             &states_config,
             &deps_config,
-            OutputFormat::Json,
             json!({
                 "ready": true,
                 "limit": 2,
                 "offset": 3,
                 "sort_by": "created_at",
-                "sort_order": "asc",
-                "format": "json"
+                "sort_order": "asc"
             }),
         )
-        .unwrap()
-        .into_json();
+        .unwrap();
 
         let tasks2 = result2["tasks"].as_array().unwrap();
         assert_eq!(tasks2.len(), 2);
@@ -2238,31 +1296,22 @@ mod task_tests {
     /// Create tasks with unsatisfied blocking dependencies so they appear as blocked.
     #[test]
     fn list_tasks_tool_offset_with_blocked_path() {
-        use pensum::format::OutputFormat;
         use pensum::tools::tasks::list_tasks;
         use serde_json::json;
 
         let db = setup_db();
         let states_config = default_states_config();
         let deps_config = default_deps_config();
-        let ids_config = default_ids_config();
 
         // Create a blocker task that stays in "pending" (a blocking state)
         let blocker = db
             .create_task(
-                Some("blocker".to_string()),
-                "Blocker Task".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    id: Some("blocker".to_string()),
+                    title: "Blocker Task".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &ids_config,
             )
             .unwrap();
 
@@ -2271,19 +1320,12 @@ mod task_tests {
         for i in 0..4 {
             let id = format!("blocked-{}", i);
             db.create_task(
-                Some(id.clone()),
-                format!("Blocked Task {}", i),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    id: Some(id.clone()),
+                    title: format!("Blocked Task {}", i),
+                    ..Default::default()
+                },
                 &states_config,
-                &ids_config,
             )
             .unwrap();
             // Add "blocks" dependency: blocker blocks blocked-N
@@ -2297,18 +1339,15 @@ mod task_tests {
             &db,
             &states_config,
             &deps_config,
-            OutputFormat::Json,
             json!({
                 "blocked": true,
                 "limit": 2,
                 "offset": 1,
                 "sort_by": "created_at",
-                "sort_order": "asc",
-                "format": "json"
+                "sort_order": "asc"
             }),
         )
-        .unwrap()
-        .into_json();
+        .unwrap();
 
         let tasks = result["tasks"].as_array().unwrap();
         assert_eq!(tasks.len(), 2);
@@ -2322,69 +1361,45 @@ mod task_tests {
     /// When a blocker task is completed, it should no longer appear in blocked_by.
     #[test]
     fn list_tasks_filters_satisfied_blockers() {
-        use pensum::format::OutputFormat;
         use pensum::tools::tasks::list_tasks;
         use serde_json::json;
 
         let db = setup_db();
         let states_config = default_states_config();
         let deps_config = default_deps_config();
-        let ids_config = default_ids_config();
-        let auto_advance = default_auto_advance();
 
         // Create two blocker tasks
         let blocker_a = db
             .create_task(
-                Some("blocker-a".to_string()),
-                "Blocker A".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    id: Some("blocker-a".to_string()),
+                    title: "Blocker A".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &ids_config,
             )
             .unwrap();
 
         let blocker_b = db
             .create_task(
-                Some("blocker-b".to_string()),
-                "Blocker B".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    id: Some("blocker-b".to_string()),
+                    title: "Blocker B".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &ids_config,
             )
             .unwrap();
 
         // Create a task that is blocked by both
         let blocked_task = db
             .create_task(
-                Some("blocked-task".to_string()),
-                "Blocked Task".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    id: Some("blocked-task".to_string()),
+                    title: "Blocked Task".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &ids_config,
             )
             .unwrap();
 
@@ -2399,14 +1414,11 @@ mod task_tests {
             &db,
             &states_config,
             &deps_config,
-            OutputFormat::Json,
             json!({
-                "status": "pending",
-                "format": "json"
+                "status": "pending"
             }),
         )
-        .unwrap()
-        .into_json();
+        .unwrap();
 
         let tasks = result["tasks"].as_array().unwrap();
         let blocked = tasks
@@ -2422,35 +1434,22 @@ mod task_tests {
         let worker = db
             .register_worker(
                 Some("test-worker".to_string()),
-                vec![],
                 false,
-                &ids_config,
                 None,
-                vec![],
-                None,
+                &default_states_config(),
             )
             .unwrap();
         db.claim_task(&blocker_a.id, &worker.id, &states_config)
             .unwrap();
-        db.update_task_unified(
+        db.update_task(
             &blocker_a.id,
             &worker.id,
-            None,                          // assignee
-            None,                          // title
-            None,                          // description
-            Some("completed".to_string()), // status
-            None,                          // phase
-            None,                          // priority
-            None,                          // points
-            None,                          // tags
-            None,                          // needed_tags
-            None,                          // wanted_tags
-            None,                          // time_estimate_ms
-            None,                          // reason
-            false,                         // force
+            TaskChange {
+                status: Some("completed".to_string()),
+                ..Default::default()
+            },
             &states_config,
             &deps_config,
-            &auto_advance,
         )
         .unwrap();
 
@@ -2459,14 +1458,11 @@ mod task_tests {
             &db,
             &states_config,
             &deps_config,
-            OutputFormat::Json,
             json!({
-                "status": "pending",
-                "format": "json"
+                "status": "pending"
             }),
         )
-        .unwrap()
-        .into_json();
+        .unwrap();
 
         let tasks = result["tasks"].as_array().unwrap();
         let blocked = tasks
@@ -2485,25 +1481,15 @@ mod task_tests {
         // Now complete blocker-b too
         db.claim_task(&blocker_b.id, &worker.id, &states_config)
             .unwrap();
-        db.update_task_unified(
+        db.update_task(
             &blocker_b.id,
             &worker.id,
-            None,                          // assignee
-            None,                          // title
-            None,                          // description
-            Some("completed".to_string()), // status
-            None,                          // phase
-            None,                          // priority
-            None,                          // points
-            None,                          // tags
-            None,                          // needed_tags
-            None,                          // wanted_tags
-            None,                          // time_estimate_ms
-            None,                          // reason
-            false,                         // force
+            TaskChange {
+                status: Some("completed".to_string()),
+                ..Default::default()
+            },
             &states_config,
             &deps_config,
-            &auto_advance,
         )
         .unwrap();
 
@@ -2512,14 +1498,11 @@ mod task_tests {
             &db,
             &states_config,
             &deps_config,
-            OutputFormat::Json,
             json!({
-                "status": "pending",
-                "format": "json"
+                "status": "pending"
             }),
         )
-        .unwrap()
-        .into_json();
+        .unwrap();
 
         let tasks = result["tasks"].as_array().unwrap();
         let blocked = tasks
@@ -2535,161 +1518,24 @@ mod task_tests {
         assert_eq!(blocked["blocked"].as_bool().unwrap(), false);
     }
 
-    /// Test that list_tasks markdown output hides satisfied blockers.
-    /// When all blockers are completed, the [blocked by ...] annotation should not appear.
-    #[test]
-    fn list_tasks_markdown_hides_satisfied_blockers() {
-        use pensum::format::OutputFormat;
-        use pensum::tools::tasks::list_tasks;
-        use serde_json::json;
-
-        let db = setup_db();
-        let states_config = default_states_config();
-        let deps_config = default_deps_config();
-        let ids_config = default_ids_config();
-        let auto_advance = default_auto_advance();
-
-        // Create blocker and blocked task
-        let blocker = db
-            .create_task(
-                Some("md-blocker".to_string()),
-                "MD Blocker".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                &states_config,
-                &ids_config,
-            )
-            .unwrap();
-
-        db.create_task(
-            Some("md-blocked".to_string()),
-            "MD Blocked Task".to_string(),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            &states_config,
-            &ids_config,
-        )
-        .unwrap();
-
-        db.add_dependency(&blocker.id, "md-blocked", "blocks", &deps_config)
-            .unwrap();
-
-        // Markdown should show blocker while it's pending
-        let result = list_tasks(
-            &db,
-            &states_config,
-            &deps_config,
-            OutputFormat::Markdown,
-            json!({
-                "status": "pending",
-                "format": "markdown"
-            }),
-        )
-        .unwrap()
-        .into_raw();
-        assert!(
-            result.contains("[blocked by"),
-            "Should show blocked annotation when blocker is pending"
-        );
-
-        // Complete the blocker
-        let worker = db
-            .register_worker(
-                Some("md-worker".to_string()),
-                vec![],
-                false,
-                &ids_config,
-                None,
-                vec![],
-                None,
-            )
-            .unwrap();
-        db.claim_task(&blocker.id, &worker.id, &states_config)
-            .unwrap();
-        db.update_task_unified(
-            &blocker.id,
-            &worker.id,
-            None,                          // assignee
-            None,                          // title
-            None,                          // description
-            Some("completed".to_string()), // status
-            None,                          // phase
-            None,                          // priority
-            None,                          // points
-            None,                          // tags
-            None,                          // needed_tags
-            None,                          // wanted_tags
-            None,                          // time_estimate_ms
-            None,                          // reason
-            false,                         // force
-            &states_config,
-            &deps_config,
-            &auto_advance,
-        )
-        .unwrap();
-
-        // Now markdown should NOT show blocked annotation for md-blocked
-        let result = list_tasks(
-            &db,
-            &states_config,
-            &deps_config,
-            OutputFormat::Markdown,
-            json!({
-                "status": "pending",
-                "format": "markdown"
-            }),
-        )
-        .unwrap()
-        .into_raw();
-
-        // The md-blocked task should exist but without blocked annotation
-        assert!(
-            result.contains("MD Blocked Task"),
-            "Should still show the blocked task"
-        );
-        assert!(
-            !result.contains("[blocked by"),
-            "Should NOT show blocked annotation after blocker is completed"
-        );
-    }
-
     /// Test that offset works correctly with the claimed=true path.
     /// Claim tasks so they appear in the claimed path, then paginate with offset.
     #[test]
     fn list_tasks_tool_offset_with_claimed_path() {
-        use pensum::format::OutputFormat;
         use pensum::tools::tasks::list_tasks;
         use serde_json::json;
 
         let db = setup_db();
         let states_config = default_states_config();
         let deps_config = default_deps_config();
-        let ids_config = default_ids_config();
 
         // Register an agent
         let agent = db
             .register_worker(
                 Some("claimer".to_string()),
-                vec![],
                 false,
-                &ids_config,
-                None,
-                vec![],
                 Some(0),
+                &default_states_config(),
             )
             .unwrap();
 
@@ -2698,19 +1544,12 @@ mod task_tests {
         for i in 0..4 {
             let id = format!("claim-task-{}", i);
             db.create_task(
-                Some(id.clone()),
-                format!("Claimed Task {}", i),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    id: Some(id.clone()),
+                    title: format!("Claimed Task {}", i),
+                    ..Default::default()
+                },
                 &states_config,
-                &ids_config,
             )
             .unwrap();
             db.claim_task(&id, &agent.id, &states_config).unwrap();
@@ -2722,16 +1561,13 @@ mod task_tests {
             &db,
             &states_config,
             &deps_config,
-            OutputFormat::Json,
             json!({
                 "claimed": true,
                 "limit": 10,
-                "offset": 2,
-                "format": "json"
+                "offset": 2
             }),
         )
-        .unwrap()
-        .into_json();
+        .unwrap();
 
         let tasks = result["tasks"].as_array().unwrap();
         // 4 claimed tasks, offset=2 => 2 remaining
@@ -2744,7 +1580,6 @@ mod task_tests {
     /// can use to compute the next_offset = offset + limit.
     #[test]
     fn list_tasks_tool_json_next_offset_fields() {
-        use pensum::format::OutputFormat;
         use pensum::tools::tasks::list_tasks;
         use serde_json::json;
 
@@ -2758,17 +1593,14 @@ mod task_tests {
             &db,
             &states_config,
             &deps_config,
-            OutputFormat::Json,
             json!({
                 "limit": 3,
                 "offset": 0,
                 "sort_by": "created_at",
-                "sort_order": "asc",
-                "format": "json"
+                "sort_order": "asc"
             }),
         )
-        .unwrap()
-        .into_json();
+        .unwrap();
 
         assert_eq!(result["offset"], json!(0));
         assert_eq!(result["limit"], json!(3));
@@ -2782,17 +1614,14 @@ mod task_tests {
             &db,
             &states_config,
             &deps_config,
-            OutputFormat::Json,
             json!({
                 "limit": 3,
                 "offset": 3,
                 "sort_by": "created_at",
-                "sort_order": "asc",
-                "format": "json"
+                "sort_order": "asc"
             }),
         )
-        .unwrap()
-        .into_json();
+        .unwrap();
 
         assert_eq!(result2["offset"], json!(3));
         assert_eq!(result2["limit"], json!(3));
@@ -2805,92 +1634,20 @@ mod task_tests {
             &db,
             &states_config,
             &deps_config,
-            OutputFormat::Json,
             json!({
                 "limit": 3,
                 "offset": 6,
                 "sort_by": "created_at",
-                "sort_order": "asc",
-                "format": "json"
+                "sort_order": "asc"
             }),
         )
-        .unwrap()
-        .into_json();
+        .unwrap();
 
         assert_eq!(result3["offset"], json!(6));
         assert_eq!(result3["limit"], json!(3));
         assert_eq!(result3["has_more"], json!(false));
         let tasks3 = result3["tasks"].as_array().unwrap();
         assert_eq!(tasks3.len(), 2);
-    }
-
-    /// Test that the markdown next_offset hint uses the correct computed value
-    /// across multiple pages (not just the first page).
-    #[test]
-    fn list_tasks_tool_markdown_next_offset_on_second_page() {
-        use pensum::format::OutputFormat;
-        use pensum::tools::tasks::list_tasks;
-        use serde_json::json;
-
-        let db = setup_db();
-        let _ids = create_n_tasks(&db, 10);
-        let states_config = default_states_config();
-        let deps_config = default_deps_config();
-
-        // Page 2: offset=3, limit=3 with 10 tasks => has_more, next_offset=6
-        let result = list_tasks(
-            &db,
-            &states_config,
-            &deps_config,
-            OutputFormat::Markdown,
-            json!({
-                "limit": 3,
-                "offset": 3,
-                "sort_by": "created_at",
-                "sort_order": "asc",
-                "format": "markdown"
-            }),
-        )
-        .unwrap()
-        .into_raw();
-
-        assert!(
-            result.contains("offset=6"),
-            "Second page should hint at next_offset=6 (3+3), got: {}",
-            result
-        );
-    }
-
-    /// Test that the tool-level create function properly handles needed_tags and wanted_tags.
-    /// This is a regression test for BUG-001 where these parameters were silently ignored.
-    #[test]
-    fn create_tool_stores_needed_and_wanted_tags() {
-        use pensum::tools::tasks::create;
-        use serde_json::json;
-
-        let db = setup_db();
-        let app_config = default_app_config();
-
-        // Call the tool-level create function with needed_tags and wanted_tags
-        let args = json!({
-            "description": "Task with tags",
-            "needed_tags": ["backend", "admin"],
-            "wanted_tags": ["testing", "senior"]
-        });
-
-        let result = create(&db, &app_config, args).expect("create should succeed");
-
-        // Extract the task ID from the result
-        let task_id = result
-            .get("id")
-            .and_then(|v| v.as_str())
-            .expect("result should have id");
-
-        // Fetch the task and verify the tags were stored
-        let task = db.get_task(task_id).unwrap().expect("task should exist");
-
-        assert_eq!(task.needed_tags, vec!["backend", "admin"]);
-        assert_eq!(task.wanted_tags, vec!["testing", "senior"]);
     }
 }
 
@@ -2902,31 +1659,15 @@ mod task_claiming_tests {
         let db = setup_db();
         let states_config = default_states_config();
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let task = db
             .create_task(
-                None,
-                "Claim Me".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Claim Me".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -2943,42 +1684,18 @@ mod task_claiming_tests {
         let db = setup_db();
         let states_config = default_states_config();
         let agent1 = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let agent2 = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let task = db
             .create_task(
-                None,
-                "Claimed".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Claimed".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -2989,149 +1706,19 @@ mod task_claiming_tests {
     }
 
     #[test]
-    fn claim_task_fails_if_agent_missing_needed_tag() {
-        let db = setup_db();
-        let states_config = default_states_config();
-        let agent = db
-            .register_worker(
-                None,
-                vec!["python".to_string()],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
-            .unwrap();
-        let task = db
-            .create_task(
-                None,
-                "Rust Task".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                Some(vec!["rust".to_string()]), // needs rust tag
-                None,
-                None,
-                &states_config,
-                &default_ids_config(),
-            )
-            .unwrap();
-
-        let result = db.claim_task(&task.id, &agent.id, &states_config);
-
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn claim_task_succeeds_if_agent_has_needed_tags() {
-        let db = setup_db();
-        let states_config = default_states_config();
-        let agent = db
-            .register_worker(
-                None,
-                vec!["rust".to_string(), "backend".to_string()],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
-            .unwrap();
-        let task = db
-            .create_task(
-                None,
-                "Rust Task".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                Some(vec!["rust".to_string()]),
-                None,
-                None,
-                &states_config,
-                &default_ids_config(),
-            )
-            .unwrap();
-
-        let result = db.claim_task(&task.id, &agent.id, &states_config);
-
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn claim_task_fails_if_agent_has_none_of_wanted_tags() {
-        let db = setup_db();
-        let states_config = default_states_config();
-        let agent = db
-            .register_worker(
-                None,
-                vec!["python".to_string()],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
-            .unwrap();
-        let task = db
-            .create_task(
-                None,
-                "Flexible Task".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                Some(vec!["rust".to_string(), "go".to_string()]), // wants rust OR go
-                None,
-                &states_config,
-                &default_ids_config(),
-            )
-            .unwrap();
-
-        let result = db.claim_task(&task.id, &agent.id, &states_config);
-
-        assert!(result.is_err());
-    }
-
-    #[test]
     fn release_task_clears_owner_and_resets_status() {
         let db = setup_db();
         let states_config = default_states_config();
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let task = db
             .create_task(
-                None,
-                "Release Me".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Release Me".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         db.claim_task(&task.id, &agent.id, &states_config).unwrap();
@@ -3149,42 +1736,18 @@ mod task_claiming_tests {
         let db = setup_db();
         let states_config = default_states_config();
         let agent1 = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let agent2 = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let task = db
             .create_task(
-                None,
-                "Owned".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Owned".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         db.claim_task(&task.id, &agent1.id, &states_config).unwrap();
@@ -3199,31 +1762,15 @@ mod task_claiming_tests {
         let db = setup_db();
         let states_config = default_states_config();
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let task = db
             .create_task(
-                None,
-                "Force".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Force".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         db.claim_task(&task.id, &agent.id, &states_config).unwrap();
@@ -3240,64 +1787,36 @@ mod task_claiming_tests {
         let db = setup_db();
         let states_config = default_states_config();
         let deps_config = default_deps_config();
-        let auto_advance = default_auto_advance();
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let task = db
             .create_task(
-                None,
-                "Update Claim".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Update Claim".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
         // Update to working (timed state) should claim the task
-        let (updated, _unblocked, auto_advanced, _auto_completed) = db
-            .update_task_unified(
+        let (updated, _unblocked, _auto_completed) = db
+            .update_task(
                 &task.id,
                 &agent.id,
-                None, // assignee
-                None,
-                None,
-                Some("working".to_string()),
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None, // needed_tags, wanted_tags, time_estimate_ms, reason
-                false,
+                TaskChange {
+                    status: Some("working".to_string()),
+                    ..Default::default()
+                },
                 &states_config,
                 &deps_config,
-                &auto_advance,
             )
             .unwrap();
 
         assert_eq!(updated.status, "working");
         assert_eq!(updated.worker_id, Some(agent.id.clone()));
         assert!(updated.claimed_at.is_some());
-        assert!(auto_advanced.is_empty()); // No auto-advance with default config
     }
 
     #[test]
@@ -3305,80 +1824,43 @@ mod task_claiming_tests {
         let db = setup_db();
         let states_config = default_states_config();
         let deps_config = default_deps_config();
-        let auto_advance = default_auto_advance();
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let task = db
             .create_task(
-                None,
-                "Update Release".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Update Release".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
         // First claim via update
-        db.update_task_unified(
+        db.update_task(
             &task.id,
             &agent.id,
-            None, // assignee
-            None,
-            None,
-            Some("working".to_string()),
-            None, // phase
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None, // needed_tags, wanted_tags, time_estimate_ms, reason
-            false,
+            TaskChange {
+                status: Some("working".to_string()),
+                ..Default::default()
+            },
             &states_config,
             &deps_config,
-            &auto_advance,
         )
         .unwrap();
 
         // Update back to pending (non-timed) should release
-        let (updated, _, _, _) = db
-            .update_task_unified(
+        let (updated, _, _) = db
+            .update_task(
                 &task.id,
                 &agent.id,
-                None, // assignee
-                None,
-                None,
-                Some("pending".to_string()),
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None, // needed_tags, wanted_tags, time_estimate_ms, reason
-                false,
+                TaskChange {
+                    status: Some("pending".to_string()),
+                    ..Default::default()
+                },
                 &states_config,
                 &deps_config,
-                &auto_advance,
             )
             .unwrap();
 
@@ -3392,44 +1874,19 @@ mod task_claiming_tests {
         let db = setup_db();
         let states_config = default_states_config();
         let deps_config = default_deps_config();
-        let auto_advance = default_auto_advance();
         let agent1 = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let agent2 = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let task = db
             .create_task(
-                None,
-                "Force Update".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Force Update".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -3437,26 +1894,17 @@ mod task_claiming_tests {
         db.claim_task(&task.id, &agent1.id, &states_config).unwrap();
 
         // Agent2 force claims via update
-        let (updated, _, _, _) = db
-            .update_task_unified(
+        let (updated, _, _) = db
+            .update_task(
                 &task.id,
                 &agent2.id,
-                None, // assignee
-                None,
-                None,
-                Some("working".to_string()),
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None, // needed_tags, wanted_tags, time_estimate_ms, reason
-                true, // force
+                TaskChange {
+                    status: Some("working".to_string()),
+                    force: true,
+                    ..Default::default()
+                },
                 &states_config,
                 &deps_config,
-                &auto_advance,
             )
             .unwrap();
 
@@ -3468,44 +1916,19 @@ mod task_claiming_tests {
         let db = setup_db();
         let states_config = default_states_config();
         let deps_config = default_deps_config();
-        let auto_advance = default_auto_advance();
         let agent1 = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let agent2 = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let task = db
             .create_task(
-                None,
-                "No Force".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "No Force".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -3513,85 +1936,15 @@ mod task_claiming_tests {
         db.claim_task(&task.id, &agent1.id, &states_config).unwrap();
 
         // Agent2 tries to claim without force - should fail
-        let result = db.update_task_unified(
+        let result = db.update_task(
             &task.id,
             &agent2.id,
-            None, // assignee
-            None,
-            None,
-            Some("working".to_string()),
-            None, // phase
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,  // needed_tags, wanted_tags, time_estimate_ms, reason
-            false, // no force
+            TaskChange {
+                status: Some("working".to_string()),
+                ..Default::default()
+            },
             &states_config,
             &deps_config,
-            &auto_advance,
-        );
-
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn update_validates_tag_affinity_on_claim() {
-        let db = setup_db();
-        let states_config = default_states_config();
-        let deps_config = default_deps_config();
-        let auto_advance = default_auto_advance();
-        let agent = db
-            .register_worker(
-                None,
-                vec!["python".to_string()],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
-            .unwrap();
-        let task = db
-            .create_task(
-                None,
-                "Needs Rust".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                Some(vec!["rust".to_string()]), // needed_tags
-                None,
-                None,
-                &states_config,
-                &default_ids_config(),
-            )
-            .unwrap();
-
-        // Update to claim should fail due to missing tag
-        let result = db.update_task_unified(
-            &task.id,
-            &agent.id,
-            None, // assignee
-            None,
-            None,
-            Some("working".to_string()),
-            None, // phase
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None, // needed_tags, wanted_tags, time_estimate_ms, reason
-            false,
-            &states_config,
-            &deps_config,
-            &auto_advance,
         );
 
         assert!(result.is_err());
@@ -3602,33 +1955,16 @@ mod task_claiming_tests {
         let db = setup_db();
         let states_config = default_states_config();
         let deps_config = default_deps_config();
-        let auto_advance = default_auto_advance();
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let task = db
             .create_task(
-                None,
-                "Complete Me".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Complete Me".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -3636,26 +1972,16 @@ mod task_claiming_tests {
         db.claim_task(&task.id, &agent.id, &states_config).unwrap();
 
         // Complete via update
-        let (updated, _, _, _) = db
-            .update_task_unified(
+        let (updated, _, _) = db
+            .update_task(
                 &task.id,
                 &agent.id,
-                None, // assignee
-                None,
-                None,
-                Some("completed".to_string()),
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None, // needed_tags, wanted_tags, time_estimate_ms, reason
-                false,
+                TaskChange {
+                    status: Some("completed".to_string()),
+                    ..Default::default()
+                },
                 &states_config,
                 &deps_config,
-                &auto_advance,
             )
             .unwrap();
 
@@ -3667,14 +1993,13 @@ mod task_claiming_tests {
     #[test]
     fn update_between_two_timed_states_preserves_ownership() {
         use pensum::config::StateDefinition;
-        use std::collections::HashMap;
+        use std::collections::BTreeMap;
 
         let db = setup_db();
         let deps_config = default_deps_config();
-        let auto_advance = default_auto_advance();
 
         // Create a custom StatesConfig with two timed states
-        let mut definitions = HashMap::new();
+        let mut definitions = BTreeMap::new();
         definitions.insert(
             "pending".to_string(),
             StateDefinition {
@@ -3739,55 +2064,29 @@ mod task_claiming_tests {
         };
 
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let task = db
             .create_task(
-                None,
-                "Timed to Timed".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Timed to Timed".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
         // Claim via transition to first timed state
-        let (updated, _, _, _) = db
-            .update_task_unified(
+        let (updated, _, _) = db
+            .update_task(
                 &task.id,
                 &agent.id,
-                None, // assignee
-                None,
-                None,
-                Some("working".to_string()),
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
+                TaskChange {
+                    status: Some("working".to_string()),
+                    ..Default::default()
+                },
                 &states_config,
                 &deps_config,
-                &auto_advance,
             )
             .unwrap();
 
@@ -3795,26 +2094,16 @@ mod task_claiming_tests {
         assert_eq!(updated.worker_id, Some(agent.id.clone()));
 
         // Transition to second timed state - should preserve ownership
-        let (updated, _, _, _) = db
-            .update_task_unified(
+        let (updated, _, _) = db
+            .update_task(
                 &task.id,
                 &agent.id,
-                None, // assignee
-                None,
-                None,
-                Some("reviewing".to_string()),
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
+                TaskChange {
+                    status: Some("reviewing".to_string()),
+                    ..Default::default()
+                },
                 &states_config,
                 &deps_config,
-                &auto_advance,
             )
             .unwrap();
 
@@ -3831,10 +2120,7 @@ mod task_claiming_tests {
             history.len()
         );
 
-        let states: Vec<&str> = history
-            .iter()
-            .map(|e| e.status.as_deref().unwrap_or(""))
-            .collect();
+        let states: Vec<&str> = history.iter().map(|e| e.status.as_str()).collect();
         assert!(
             states.contains(&"pending"),
             "History should contain 'pending'"
@@ -3854,33 +2140,16 @@ mod task_claiming_tests {
         let db = setup_db();
         let states_config = default_states_config();
         let deps_config = default_deps_config();
-        let auto_advance = default_auto_advance();
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let task = db
             .create_task(
-                None,
-                "Same State".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Same State".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -3891,26 +2160,16 @@ mod task_claiming_tests {
         assert_eq!(claimed.status, "working");
 
         // Update to the same state (working -> working)
-        let (updated, _, _, _) = db
-            .update_task_unified(
+        let (updated, _, _) = db
+            .update_task(
                 &task.id,
                 &agent.id,
-                None, // assignee
-                None,
-                None,
-                Some("working".to_string()),
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
+                TaskChange {
+                    status: Some("working".to_string()),
+                    ..Default::default()
+                },
                 &states_config,
                 &deps_config,
-                &auto_advance,
             )
             .unwrap();
 
@@ -3920,10 +2179,7 @@ mod task_claiming_tests {
         // Verify no additional history was recorded (status didn't change)
         let history = db.get_task_state_history(&task.id).unwrap();
         // Should have: pending (initial), working (from claim) - but NOT another working
-        let working_count = history
-            .iter()
-            .filter(|e| e.status.as_deref() == Some("working"))
-            .count();
+        let working_count = history.iter().filter(|e| e.status == "working").count();
         assert_eq!(
             working_count, 1,
             "Should only have one working entry, not duplicates"
@@ -3935,58 +2191,31 @@ mod task_claiming_tests {
         let db = setup_db();
         let states_config = default_states_config();
         let deps_config = default_deps_config();
-        let auto_advance = default_auto_advance();
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let task = db
             .create_task(
-                None,
-                "Untimed to Untimed".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Untimed to Untimed".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
         // Claim and then fail the task to get to 'failed' state
         db.claim_task(&task.id, &agent.id, &states_config).unwrap();
-        let (failed_task, _, _, _) = db
-            .update_task_unified(
+        let (failed_task, _, _) = db
+            .update_task(
                 &task.id,
                 &agent.id,
-                None, // assignee
-                None,
-                None,
-                Some("failed".to_string()),
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
+                TaskChange {
+                    status: Some("failed".to_string()),
+                    ..Default::default()
+                },
                 &states_config,
                 &deps_config,
-                &auto_advance,
             )
             .unwrap();
 
@@ -3994,26 +2223,16 @@ mod task_claiming_tests {
         assert!(failed_task.worker_id.is_none()); // Released on transition to terminal-ish state
 
         // Now transition from failed (untimed) to pending (untimed)
-        let (updated, _, _, _) = db
-            .update_task_unified(
+        let (updated, _, _) = db
+            .update_task(
                 &task.id,
                 &agent.id,
-                None, // assignee
-                None,
-                None,
-                Some("pending".to_string()),
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
+                TaskChange {
+                    status: Some("pending".to_string()),
+                    ..Default::default()
+                },
                 &states_config,
                 &deps_config,
-                &auto_advance,
             )
             .unwrap();
 
@@ -4030,10 +2249,7 @@ mod task_claiming_tests {
             history.len()
         );
 
-        let states: Vec<&str> = history
-            .iter()
-            .map(|e| e.status.as_deref().unwrap_or(""))
-            .collect();
+        let states: Vec<&str> = history.iter().map(|e| e.status.as_str()).collect();
         assert!(
             states.contains(&"failed"),
             "History should contain 'failed'"
@@ -4052,52 +2268,27 @@ mod task_claiming_tests {
         let db = setup_db();
         let states_config = default_states_config();
         let deps_config = default_deps_config();
-        let auto_advance = default_auto_advance();
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
 
         // Create two tasks: A blocks B
         let task_a = db
             .create_task(
-                None,
-                "Task A".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Task A".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let task_b = db
             .create_task(
-                None,
-                "Task B".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Task B".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -4105,25 +2296,15 @@ mod task_claiming_tests {
             .unwrap();
 
         // Attempt to claim B (which is blocked by A)
-        let result = db.update_task_unified(
+        let result = db.update_task(
             &task_b.id,
             &agent.id,
-            None,
-            None,
-            None,
-            Some("working".to_string()),
-            None, // phase
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            false,
+            TaskChange {
+                status: Some("working".to_string()),
+                ..Default::default()
+            },
             &states_config,
             &deps_config,
-            &auto_advance,
         );
 
         assert!(
@@ -4144,69 +2325,36 @@ mod task_claiming_tests {
         let db = setup_db();
         let states_config = default_states_config();
         let deps_config = default_deps_config();
-        let auto_advance = default_auto_advance();
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
 
         // Create chain: A blocks B, B blocks C
         let task_a = db
             .create_task(
-                None,
-                "Task A".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Task A".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let task_b = db
             .create_task(
-                None,
-                "Task B".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Task B".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let task_c = db
             .create_task(
-                None,
-                "Task C".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Task C".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -4216,25 +2364,15 @@ mod task_claiming_tests {
             .unwrap();
 
         // Attempt to claim C (which is blocked by B which is blocked by A)
-        let result = db.update_task_unified(
+        let result = db.update_task(
             &task_c.id,
             &agent.id,
-            None,
-            None,
-            None,
-            Some("working".to_string()),
-            None, // phase
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            false,
+            TaskChange {
+                status: Some("working".to_string()),
+                ..Default::default()
+            },
             &states_config,
             &deps_config,
-            &auto_advance,
         );
 
         assert!(
@@ -4255,52 +2393,27 @@ mod task_claiming_tests {
         let db = setup_db();
         let states_config = default_states_config();
         let deps_config = default_deps_config();
-        let auto_advance = default_auto_advance();
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
 
         // Create two tasks: A blocks B
         let task_a = db
             .create_task(
-                None,
-                "Task A".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Task A".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let task_b = db
             .create_task(
-                None,
-                "Task B".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Task B".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -4310,55 +2423,35 @@ mod task_claiming_tests {
         // Complete task A
         db.claim_task(&task_a.id, &agent.id, &states_config)
             .unwrap();
-        db.update_task_unified(
+        db.update_task(
             &task_a.id,
             &agent.id,
-            None,
-            None,
-            None,
-            Some("completed".to_string()),
-            None, // phase
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            false,
+            TaskChange {
+                status: Some("completed".to_string()),
+                ..Default::default()
+            },
             &states_config,
             &deps_config,
-            &auto_advance,
         )
         .unwrap();
 
         // Now claim B should succeed
-        let result = db.update_task_unified(
+        let result = db.update_task(
             &task_b.id,
             &agent.id,
-            None,
-            None,
-            None,
-            Some("working".to_string()),
-            None, // phase
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            false,
+            TaskChange {
+                status: Some("working".to_string()),
+                ..Default::default()
+            },
             &states_config,
             &deps_config,
-            &auto_advance,
         );
 
         assert!(
             result.is_ok(),
             "Claim should succeed after blocking task is completed"
         );
-        let (task, _, _, _) = result.unwrap();
+        let (task, _, _) = result.unwrap();
         assert_eq!(task.status, "working");
         assert_eq!(task.worker_id.as_deref(), Some(agent.id.as_str()));
     }
@@ -4369,52 +2462,27 @@ mod task_claiming_tests {
         let db = setup_db();
         let states_config = default_states_config();
         let deps_config = default_deps_config();
-        let auto_advance = default_auto_advance();
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
 
         // Create two tasks: A blocks B
         let task_a = db
             .create_task(
-                None,
-                "Task A".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Task A".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let task_b = db
             .create_task(
-                None,
-                "Task B".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Task B".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -4422,32 +2490,23 @@ mod task_claiming_tests {
             .unwrap();
 
         // Claim B with force=true should succeed despite being blocked
-        let result = db.update_task_unified(
+        let result = db.update_task(
             &task_b.id,
             &agent.id,
-            None,
-            None,
-            None,
-            Some("working".to_string()),
-            None, // phase
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            true, // force=true
+            TaskChange {
+                status: Some("working".to_string()),
+                force: true,
+                ..Default::default()
+            },
             &states_config,
             &deps_config,
-            &auto_advance,
         );
 
         assert!(
             result.is_ok(),
             "Claim with force=true should succeed even when task has unsatisfied dependencies"
         );
-        let (task, _, _, _) = result.unwrap();
+        let (task, _, _) = result.unwrap();
         assert_eq!(task.status, "working");
     }
 }
@@ -4462,43 +2521,27 @@ mod dependency_tests {
         let deps_config = default_deps_config();
         let task1 = db
             .create_task(
-                None,
-                "Task 1".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Task 1".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let task2 = db
             .create_task(
-                None,
-                "Task 2".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Task 2".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
         db.add_dependency(&task1.id, &task2.id, "blocks", &deps_config)
             .unwrap();
 
-        let blockers = db.get_blockers(&task2.id).unwrap();
+        let blockers = db.get_blockers(&task2.id, &default_deps_config()).unwrap();
         assert_eq!(blockers.len(), 1);
         assert_eq!(blockers[0], task1.id);
     }
@@ -4510,36 +2553,20 @@ mod dependency_tests {
         let deps_config = default_deps_config();
         let task1 = db
             .create_task(
-                None,
-                "Task 1".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Task 1".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let task2 = db
             .create_task(
-                None,
-                "Task 2".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Task 2".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -4558,53 +2585,29 @@ mod dependency_tests {
         let deps_config = default_deps_config();
         let task1 = db
             .create_task(
-                None,
-                "Task 1".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Task 1".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let task2 = db
             .create_task(
-                None,
-                "Task 2".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Task 2".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let task3 = db
             .create_task(
-                None,
-                "Task 3".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Task 3".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -4625,45 +2628,29 @@ mod dependency_tests {
         let deps_config = default_deps_config();
         let task1 = db
             .create_task(
-                None,
-                "Task 1".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Task 1".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let task2 = db
             .create_task(
-                None,
-                "Task 2".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Task 2".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         db.add_dependency(&task1.id, &task2.id, "blocks", &deps_config)
             .unwrap();
 
-        db.remove_dependency(&task1.id, &task2.id, "blocks")
+        db.remove_dependencies(Some(&task1.id), Some(&task2.id), "blocks")
             .unwrap();
 
-        let blockers = db.get_blockers(&task2.id).unwrap();
+        let blockers = db.get_blockers(&task2.id, &default_deps_config()).unwrap();
         assert!(blockers.is_empty());
     }
 
@@ -4674,43 +2661,27 @@ mod dependency_tests {
         let deps_config = default_deps_config();
         let task1 = db
             .create_task(
-                None,
-                "Blocker".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Blocker".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let task2 = db
             .create_task(
-                None,
-                "Blocked".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Blocked".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         db.add_dependency(&task1.id, &task2.id, "blocks", &deps_config)
             .unwrap();
 
         let ready = db
-            .get_ready_tasks(None, &states_config, &deps_config, None, None)
+            .get_ready_tasks(&states_config, &deps_config, None, None)
             .unwrap();
 
         // task1 is ready, task2 is blocked
@@ -4725,67 +2696,47 @@ mod dependency_tests {
         let deps_config = default_deps_config();
         let task1 = db
             .create_task(
-                None,
-                "Blocker".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Blocker".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let task2 = db
             .create_task(
-                None,
-                "Blocked".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Blocked".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         db.add_dependency(&task1.id, &task2.id, "blocks", &deps_config)
             .unwrap();
 
         // Complete blocker (need to transition through working first)
-        db.update_task(
+        db.set(
             &task1.id,
-            None,
-            None,
-            Some("working".to_string()),
-            None,
-            None,
-            None,
+            TaskChange {
+                status: Some("working".to_string()),
+                ..Default::default()
+            },
             &states_config,
         )
         .unwrap();
-        db.update_task(
+        db.set(
             &task1.id,
-            None,
-            None,
-            Some("completed".to_string()),
-            None,
-            None,
-            None,
+            TaskChange {
+                status: Some("completed".to_string()),
+                ..Default::default()
+            },
             &states_config,
         )
         .unwrap();
 
         let ready = db
-            .get_ready_tasks(None, &states_config, &deps_config, None, None)
+            .get_ready_tasks(&states_config, &deps_config, None, None)
             .unwrap();
 
         // Now task2 is ready
@@ -4802,80 +2753,50 @@ mod dependency_tests {
         // Create a container/category task (will have children)
         let container = db
             .create_task(
-                None,
-                "Stream A: Core Features".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Stream A: Core Features".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
         // Create child tasks under the container (creates 'contains' dependency)
         let child1 = db
             .create_task(
-                None,
-                "Implement feature X".to_string(),
-                None,
-                Some(container.id.clone()),
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Implement feature X".to_string(),
+                    parent: Some(container.id.clone()),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
         let child2 = db
             .create_task(
-                None,
-                "Implement feature Y".to_string(),
-                None,
-                Some(container.id.clone()),
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Implement feature Y".to_string(),
+                    parent: Some(container.id.clone()),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
         // Create a standalone leaf task (no children)
         let leaf = db
             .create_task(
-                None,
-                "Fix bug Z".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Fix bug Z".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
         let ready = db
-            .get_ready_tasks(None, &states_config, &deps_config, None, None)
+            .get_ready_tasks(&states_config, &deps_config, None, None)
             .unwrap();
 
         // Container task should NOT appear in ready results (it has children)
@@ -4909,43 +2830,28 @@ mod dependency_tests {
         // Create a task that initially has a child
         let parent = db
             .create_task(
-                None,
-                "Was a container".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Was a container".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
         let child = db
             .create_task(
-                None,
-                "Child task".to_string(),
-                None,
-                Some(parent.id.clone()),
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Child task".to_string(),
+                    parent: Some(parent.id.clone()),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
         // Parent should NOT be ready (it's a container)
         let ready = db
-            .get_ready_tasks(None, &states_config, &deps_config, None, None)
+            .get_ready_tasks(&states_config, &deps_config, None, None)
             .unwrap();
         let ready_ids: Vec<&str> = ready.iter().map(|t| t.id.as_str()).collect();
         assert!(
@@ -4958,12 +2864,12 @@ mod dependency_tests {
         );
 
         // Remove the contains dependency (soft-delete)
-        db.remove_dependency(&parent.id, &child.id, "contains")
+        db.remove_dependencies(Some(&parent.id), Some(&child.id), "contains")
             .unwrap();
 
         // Now parent should be ready (no longer a container)
         let ready = db
-            .get_ready_tasks(None, &states_config, &deps_config, None, None)
+            .get_ready_tasks(&states_config, &deps_config, None, None)
             .unwrap();
         let ready_ids: Vec<&str> = ready.iter().map(|t| t.id.as_str()).collect();
         assert!(
@@ -4984,26 +2890,18 @@ mod state_transition_tests {
         let states_config = default_states_config();
         let task = db
             .create_task(
-                None,
-                "Test".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Test".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
         let history = db.get_task_state_history(&task.id).unwrap();
 
         assert_eq!(history.len(), 1);
-        assert_eq!(history[0].status.as_deref().unwrap(), "pending");
+        assert_eq!(history[0].status, "pending");
         assert!(history[0].end_timestamp.is_none()); // Still open
     }
 
@@ -5012,31 +2910,15 @@ mod state_transition_tests {
         let db = setup_db();
         let states_config = default_states_config();
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let task = db
             .create_task(
-                None,
-                "Test".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Test".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -5044,9 +2926,9 @@ mod state_transition_tests {
 
         let history = db.get_task_state_history(&task.id).unwrap();
         assert_eq!(history.len(), 2);
-        assert_eq!(history[0].status.as_deref().unwrap(), "pending");
+        assert_eq!(history[0].status, "pending");
         assert!(history[0].end_timestamp.is_some()); // Closed by claim
-        assert_eq!(history[1].status.as_deref().unwrap(), "working");
+        assert_eq!(history[1].status, "working");
         assert!(history[1].worker_id.is_some());
     }
 
@@ -5055,31 +2937,15 @@ mod state_transition_tests {
         let db = setup_db();
         let states_config = default_states_config();
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let task = db
             .create_task(
-                None,
-                "Test".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Test".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -5088,12 +2954,11 @@ mod state_transition_tests {
         db.complete_task(&task.id, &agent.id, &states_config)
             .unwrap();
 
-        let updated = db.get_task(&task.id).unwrap().unwrap();
-        assert!(updated.time_actual_ms.unwrap() >= 100);
+        assert!(db.time_working(&task.id) >= 100);
 
         let history = db.get_task_state_history(&task.id).unwrap();
         assert_eq!(history.len(), 3);
-        assert_eq!(history[2].status.as_deref().unwrap(), "completed");
+        assert_eq!(history[2].status, "completed");
     }
 
     #[test]
@@ -5101,31 +2966,15 @@ mod state_transition_tests {
         let db = setup_db();
         let states_config = default_states_config();
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let task = db
             .create_task(
-                None,
-                "Test".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Test".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -5142,9 +2991,8 @@ mod state_transition_tests {
         db.complete_task(&task.id, &agent.id, &states_config)
             .unwrap();
 
-        let updated = db.get_task(&task.id).unwrap().unwrap();
         // Should have accumulated time from both working periods
-        assert!(updated.time_actual_ms.unwrap() >= 100);
+        assert!(db.time_working(&task.id) >= 100);
 
         let history = db.get_task_state_history(&task.id).unwrap();
         // pending -> working -> pending -> working -> completed
@@ -5156,31 +3004,15 @@ mod state_transition_tests {
         let db = setup_db();
         let states_config = default_states_config();
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let task = db
             .create_task(
-                None,
-                "Test".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Test".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -5189,8 +3021,7 @@ mod state_transition_tests {
         db.release_task_with_state(&task.id, &agent.id, "failed", &states_config)
             .unwrap();
 
-        let updated = db.get_task(&task.id).unwrap().unwrap();
-        assert!(updated.time_actual_ms.unwrap() >= 100);
+        assert!(db.time_working(&task.id) >= 100);
     }
 
     #[test]
@@ -5198,31 +3029,15 @@ mod state_transition_tests {
         let db = setup_db();
         let states_config = default_states_config();
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
         let task = db
             .create_task(
-                None,
-                "Test".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Test".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -5249,38 +3064,28 @@ mod state_transition_tests {
         let states_config = default_states_config();
         let task = db
             .create_task(
-                None,
-                "Test".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Test".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
-        db.update_task(
+        db.set(
             &task.id,
-            None,
-            None,
-            Some("cancelled".to_string()),
-            None,
-            None,
-            None,
+            TaskChange {
+                status: Some("cancelled".to_string()),
+                ..Default::default()
+            },
             &states_config,
         )
         .unwrap();
 
         let history = db.get_task_state_history(&task.id).unwrap();
         assert_eq!(history.len(), 2);
-        assert_eq!(history[0].status.as_deref().unwrap(), "pending");
-        assert_eq!(history[1].status.as_deref().unwrap(), "cancelled");
+        assert_eq!(history[0].status, "pending");
+        assert_eq!(history[1].status, "cancelled");
     }
 
     #[test]
@@ -5288,35 +3093,18 @@ mod state_transition_tests {
         let db = setup_db();
         let states_config = default_states_config();
         let deps_config = default_deps_config();
-        let auto_advance = default_auto_advance();
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
 
         // Create and complete a task
         let task = db
             .create_task(
-                None,
-                "Test reopen".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Test reopen".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -5329,26 +3117,17 @@ mod state_transition_tests {
         assert_eq!(completed_task.status, "completed");
 
         // Now reopen it to pending
-        let (updated, _, _, _) = db
-            .update_task_unified(
+        let (updated, _, _) = db
+            .update_task(
                 &task.id,
                 &agent.id,
-                None, // assignee
-                None,
-                None,
-                Some("pending".to_string()),
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some("Task needs rework".to_string()), // reason
-                false,
+                TaskChange {
+                    status: Some("pending".to_string()),
+                    reason: Some("Task needs rework".to_string()),
+                    ..Default::default()
+                },
                 &states_config,
                 &deps_config,
-                &auto_advance,
             )
             .unwrap();
 
@@ -5357,10 +3136,7 @@ mod state_transition_tests {
 
         // Verify state history includes the reopen transition
         let history = db.get_task_state_history(&task.id).unwrap();
-        let states: Vec<&str> = history
-            .iter()
-            .map(|e| e.status.as_deref().unwrap_or(""))
-            .collect();
+        let states: Vec<&str> = history.iter().map(|e| e.status.as_str()).collect();
         assert!(
             states.contains(&"pending")
                 && states.contains(&"working")
@@ -5371,74 +3147,40 @@ mod state_transition_tests {
 
         // The last transition should be back to pending
         let last_event = history.last().unwrap();
-        assert_eq!(last_event.status.as_deref().unwrap(), "pending");
+        assert_eq!(last_event.status, "pending");
         assert_eq!(last_event.reason.as_deref(), Some("Task needs rework"));
     }
 }
 
-mod auto_advance_tests {
+mod unblocking_tests {
     use super::*;
 
-    /// Helper to create an auto-advance config with a specific target state.
-    fn auto_advance_enabled(target_state: &str) -> AutoAdvanceConfig {
-        AutoAdvanceConfig {
-            enabled: true,
-            target_state: Some(target_state.to_string()),
-            auto_rollup: false,
-        }
-    }
-
     #[test]
-    fn unblocked_reported_even_when_auto_advance_disabled() {
+    fn unblocked_tasks_are_reported() {
         let db = setup_db();
         let states_config = default_states_config();
         let deps_config = default_deps_config();
-        let auto_advance = default_auto_advance(); // disabled by default
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
 
         // Create two tasks where task1 blocks task2
         let task1 = db
             .create_task(
-                None,
-                "Blocker".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Blocker".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let task2 = db
             .create_task(
-                None,
-                "Blocked".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Blocked".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -5447,26 +3189,16 @@ mod auto_advance_tests {
 
         // Claim and complete task1
         db.claim_task(&task1.id, &agent.id, &states_config).unwrap();
-        let (_, unblocked, auto_advanced, _) = db
-            .update_task_unified(
+        let (_, unblocked, _) = db
+            .update_task(
                 &task1.id,
                 &agent.id,
-                None, // assignee
-                None,
-                None,
-                Some("completed".to_string()),
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
+                TaskChange {
+                    status: Some("completed".to_string()),
+                    ..Default::default()
+                },
                 &states_config,
                 &deps_config,
-                &auto_advance,
             )
             .unwrap();
 
@@ -5474,586 +3206,69 @@ mod auto_advance_tests {
         assert_eq!(unblocked.len(), 1);
         assert_eq!(unblocked[0], task2.id);
 
-        // auto_advanced should be empty because auto_advance is disabled
-        assert!(auto_advanced.is_empty());
-
         // task2 should still be in pending state (not transitioned)
         let task2_updated = db.get_task(&task2.id).unwrap().unwrap();
         assert_eq!(task2_updated.status, "pending");
-    }
-
-    #[test]
-    fn auto_advance_single_blocker_completes() {
-        let db = setup_db();
-        let states_config = default_states_config();
-        let deps_config = default_deps_config();
-        // Note: We need a "ready" state that tasks can transition to.
-        // By default, StatesConfig may not have "ready" as a valid state.
-        // Let's use the initial state transitions. We'll need to check what's valid.
-        // Actually, for this test, let's just use working since it should be a valid transition.
-        // But working is timed, which would require claiming.
-        // Let's check if pending can go to cancelled (non-timed) for testing.
-        // Actually the plan suggests adding a "ready" state, but we should test with existing states.
-        // We can test by checking if auto_advance returns the list even if the state is the same.
-        // Let's create a custom config for this test.
-
-        // For now, let's test that when enabled with no valid target state, nothing happens.
-        // In a real scenario, you'd configure states to have a "ready" state.
-        // Let's just verify the list is returned when a dependency is satisfied.
-
-        // Test with completed as target - but that's terminal and not a valid transition from pending
-        // Let's use working as target - but that would claim the task
-        // The issue is the default state machine doesn't have a non-timed intermediate state
-
-        // For this test, let's just verify the auto_advanced list is populated
-        // by using cancelled as target (since pending -> cancelled is valid)
-        let auto_advance = auto_advance_enabled("cancelled");
-        let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
-            .unwrap();
-
-        // Create two tasks where task1 blocks task2
-        let task1 = db
-            .create_task(
-                None,
-                "Blocker".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                &states_config,
-                &default_ids_config(),
-            )
-            .unwrap();
-        let task2 = db
-            .create_task(
-                None,
-                "Blocked".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                &states_config,
-                &default_ids_config(),
-            )
-            .unwrap();
-
-        db.add_dependency(&task1.id, &task2.id, "blocks", &deps_config)
-            .unwrap();
-
-        // Claim and complete task1
-        db.claim_task(&task1.id, &agent.id, &states_config).unwrap();
-        let (_, unblocked, auto_advanced, _) = db
-            .update_task_unified(
-                &task1.id,
-                &agent.id,
-                None, // assignee
-                None,
-                None,
-                Some("completed".to_string()),
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
-                &states_config,
-                &deps_config,
-                &auto_advance,
-            )
-            .unwrap();
-
-        // unblocked should contain task2
-        assert_eq!(unblocked.len(), 1);
-        assert_eq!(unblocked[0], task2.id);
-
-        // auto_advanced should also contain task2 (it was transitioned)
-        assert_eq!(auto_advanced.len(), 1);
-        assert_eq!(auto_advanced[0], task2.id);
-
-        let task2_updated = db.get_task(&task2.id).unwrap().unwrap();
-        assert_eq!(task2_updated.status, "cancelled");
-    }
-
-    #[test]
-    fn auto_advance_multiple_blockers_waits_for_all() {
-        let db = setup_db();
-        let states_config = default_states_config();
-        let deps_config = default_deps_config();
-        let auto_advance = auto_advance_enabled("cancelled");
-        let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
-            .unwrap();
-
-        // Create three tasks: task1 and task3 both block task2
-        let task1 = db
-            .create_task(
-                None,
-                "Blocker 1".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                &states_config,
-                &default_ids_config(),
-            )
-            .unwrap();
-        let task2 = db
-            .create_task(
-                None,
-                "Blocked".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                &states_config,
-                &default_ids_config(),
-            )
-            .unwrap();
-        let task3 = db
-            .create_task(
-                None,
-                "Blocker 2".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                &states_config,
-                &default_ids_config(),
-            )
-            .unwrap();
-
-        db.add_dependency(&task1.id, &task2.id, "blocks", &deps_config)
-            .unwrap();
-        db.add_dependency(&task3.id, &task2.id, "blocks", &deps_config)
-            .unwrap();
-
-        // Complete task1 - task2 should NOT advance yet (task3 still blocking)
-        db.claim_task(&task1.id, &agent.id, &states_config).unwrap();
-        let (_, _, auto_advanced_1, _) = db
-            .update_task_unified(
-                &task1.id,
-                &agent.id,
-                None, // assignee
-                None,
-                None,
-                Some("completed".to_string()),
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
-                &states_config,
-                &deps_config,
-                &auto_advance,
-            )
-            .unwrap();
-
-        assert!(auto_advanced_1.is_empty());
-        let task2_status = db.get_task(&task2.id).unwrap().unwrap();
-        assert_eq!(task2_status.status, "pending");
-
-        // Complete task3 - NOW task2 should advance
-        db.claim_task(&task3.id, &agent.id, &states_config).unwrap();
-        let (_, _, auto_advanced_2, _) = db
-            .update_task_unified(
-                &task3.id,
-                &agent.id,
-                None, // assignee
-                None,
-                None,
-                Some("completed".to_string()),
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
-                &states_config,
-                &deps_config,
-                &auto_advance,
-            )
-            .unwrap();
-
-        assert_eq!(auto_advanced_2.len(), 1);
-        assert_eq!(auto_advanced_2[0], task2.id);
-        let task2_updated = db.get_task(&task2.id).unwrap().unwrap();
-        assert_eq!(task2_updated.status, "cancelled");
-    }
-
-    #[test]
-    fn auto_advance_skips_non_initial_state_tasks() {
-        let db = setup_db();
-        let states_config = default_states_config();
-        let deps_config = default_deps_config();
-        let auto_advance = auto_advance_enabled("cancelled");
-        let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
-            .unwrap();
-
-        // Create two tasks where task1 blocks task2
-        let task1 = db
-            .create_task(
-                None,
-                "Blocker".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                &states_config,
-                &default_ids_config(),
-            )
-            .unwrap();
-        let task2 = db
-            .create_task(
-                None,
-                "Blocked".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                &states_config,
-                &default_ids_config(),
-            )
-            .unwrap();
-
-        db.add_dependency(&task1.id, &task2.id, "blocks", &deps_config)
-            .unwrap();
-
-        // Manually move task2 to working (not initial state)
-        db.claim_task(&task2.id, &agent.id, &states_config).unwrap();
-
-        // Complete task1
-        db.claim_task(&task1.id, &agent.id, &states_config).unwrap();
-        let (_, _, auto_advanced, _) = db
-            .update_task_unified(
-                &task1.id,
-                &agent.id,
-                None, // assignee
-                None,
-                None,
-                Some("completed".to_string()),
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
-                &states_config,
-                &deps_config,
-                &auto_advance,
-            )
-            .unwrap();
-
-        // task2 should NOT be auto-advanced because it's not in initial state
-        assert!(auto_advanced.is_empty());
-        let task2_updated = db.get_task(&task2.id).unwrap().unwrap();
-        assert_eq!(task2_updated.status, "working"); // Unchanged
-    }
-
-    #[test]
-    fn auto_advance_cascading_chain() {
-        let db = setup_db();
-        let states_config = default_states_config();
-        let deps_config = default_deps_config();
-        let auto_advance = auto_advance_enabled("cancelled");
-        let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
-            .unwrap();
-
-        // Create a chain: task1 -> task2 -> task3
-        let task1 = db
-            .create_task(
-                None,
-                "Task 1".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                &states_config,
-                &default_ids_config(),
-            )
-            .unwrap();
-        let task2 = db
-            .create_task(
-                None,
-                "Task 2".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                &states_config,
-                &default_ids_config(),
-            )
-            .unwrap();
-        let task3 = db
-            .create_task(
-                None,
-                "Task 3".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                &states_config,
-                &default_ids_config(),
-            )
-            .unwrap();
-
-        db.add_dependency(&task1.id, &task2.id, "blocks", &deps_config)
-            .unwrap();
-        db.add_dependency(&task2.id, &task3.id, "blocks", &deps_config)
-            .unwrap();
-
-        // Complete task1 - task2 should auto-advance (but not task3 since task2 just changed)
-        db.claim_task(&task1.id, &agent.id, &states_config).unwrap();
-        let (_, _, auto_advanced, _) = db
-            .update_task_unified(
-                &task1.id,
-                &agent.id,
-                None, // assignee
-                None,
-                None,
-                Some("completed".to_string()),
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
-                &states_config,
-                &deps_config,
-                &auto_advance,
-            )
-            .unwrap();
-
-        // task2 should be auto-advanced to cancelled
-        // task3 should NOT be auto-advanced because "cancelled" is not a blocking state
-        // Wait, cancelled is not in blocking_states (which is [pending, working] by default)
-        // So task2 transitioning to cancelled should NOT trigger task3 to auto-advance
-        // in the same transaction - it would need a separate update
-        assert_eq!(auto_advanced.len(), 1);
-        assert_eq!(auto_advanced[0], task2.id);
-
-        // Verify states
-        let task2_updated = db.get_task(&task2.id).unwrap().unwrap();
-        assert_eq!(task2_updated.status, "cancelled");
-
-        // task3 should still be pending since task2's transition to cancelled
-        // doesn't count as "completing" in the cascade - it's in a separate scope
-        // Actually task2 -> cancelled is a non-blocking state, so task3 might advance too
-        // Let me check - "cancelled" is not in blocking_states, so task2 is no longer blocking task3
-        // But the cascade only happens in the same update_task_unified call
-        // So task3 should still be pending
-        let task3_updated = db.get_task(&task3.id).unwrap().unwrap();
-        assert_eq!(task3_updated.status, "pending"); // Still pending - cascade doesn't happen recursively
     }
 }
 
 mod auto_rollup_tests {
     use super::*;
 
-    /// Helper to create an auto-advance config with rollup enabled.
-    fn rollup_config() -> AutoAdvanceConfig {
-        AutoAdvanceConfig {
-            enabled: false,
-            target_state: None,
-            auto_rollup: true,
-        }
-    }
-
     #[test]
     fn parent_auto_completes_when_all_children_finish() {
         let db = setup_db();
-        let states_config = StatesConfig::default();
-        let deps_config = DependenciesConfig::default();
-        let auto_advance = rollup_config();
+        let states_config = default_states_config();
+        let deps_config = default_deps_config();
 
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
 
         let parent = db
             .create_task(
-                None,
-                "Parent Task".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Parent Task".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
         let child1 = db
             .create_task(
-                None,
-                "Child 1".to_string(),
-                None,
-                Some(parent.id.clone()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Child 1".to_string(),
+                    parent: Some(parent.id.clone()),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let child2 = db
             .create_task(
-                None,
-                "Child 2".to_string(),
-                None,
-                Some(parent.id.clone()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Child 2".to_string(),
+                    parent: Some(parent.id.clone()),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
         // Complete child1: claim then complete
         db.claim_task(&child1.id, &agent.id, &states_config)
             .unwrap();
-        let (_, _, _, auto_completed_1) = db
-            .update_task_unified(
+        let (_, _, auto_completed_1) = db
+            .update_task(
                 &child1.id,
                 &agent.id,
-                None,
-                None,
-                None,
-                Some("completed".to_string()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
+                TaskChange {
+                    status: Some("completed".to_string()),
+                    ..Default::default()
+                },
                 &states_config,
                 &deps_config,
-                &auto_advance,
             )
             .unwrap();
 
@@ -6065,26 +3280,16 @@ mod auto_rollup_tests {
         // Complete child2
         db.claim_task(&child2.id, &agent.id, &states_config)
             .unwrap();
-        let (_, _, _, auto_completed_2) = db
-            .update_task_unified(
+        let (_, _, auto_completed_2) = db
+            .update_task(
                 &child2.id,
                 &agent.id,
-                None,
-                None,
-                None,
-                Some("completed".to_string()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
+                TaskChange {
+                    status: Some("completed".to_string()),
+                    ..Default::default()
+                },
                 &states_config,
                 &deps_config,
-                &auto_advance,
             )
             .unwrap();
 
@@ -6101,79 +3306,45 @@ mod auto_rollup_tests {
     #[test]
     fn rollup_enabled_by_default() {
         let db = setup_db();
-        let states_config = StatesConfig::default();
-        let deps_config = DependenciesConfig::default();
-        let auto_advance = AutoAdvanceConfig::default(); // rollup enabled by default
+        let states_config = default_states_config();
+        let deps_config = default_deps_config();
 
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
 
         let parent = db
             .create_task(
-                None,
-                "Parent".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Parent".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let child = db
             .create_task(
-                None,
-                "Child".to_string(),
-                None,
-                Some(parent.id.clone()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Child".to_string(),
+                    parent: Some(parent.id.clone()),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
         // Complete the only child
         db.claim_task(&child.id, &agent.id, &states_config).unwrap();
-        let (_, _, _, auto_completed) = db
-            .update_task_unified(
+        let (_, _, auto_completed) = db
+            .update_task(
                 &child.id,
                 &agent.id,
-                None,
-                None,
-                None,
-                Some("completed".to_string()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
+                TaskChange {
+                    status: Some("completed".to_string()),
+                    ..Default::default()
+                },
                 &states_config,
                 &deps_config,
-                &auto_advance,
             )
             .unwrap();
 
@@ -6184,185 +3355,58 @@ mod auto_rollup_tests {
     }
 
     #[test]
-    fn rollup_can_be_explicitly_disabled() {
-        let db = setup_db();
-        let states_config = StatesConfig::default();
-        let deps_config = DependenciesConfig::default();
-        let auto_advance = AutoAdvanceConfig {
-            auto_rollup: false,
-            ..Default::default()
-        };
-
-        let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
-            .unwrap();
-
-        let parent = db
-            .create_task(
-                None,
-                "Parent".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                &states_config,
-                &default_ids_config(),
-            )
-            .unwrap();
-        let child = db
-            .create_task(
-                None,
-                "Child".to_string(),
-                None,
-                Some(parent.id.clone()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                &states_config,
-                &default_ids_config(),
-            )
-            .unwrap();
-
-        db.claim_task(&child.id, &agent.id, &states_config).unwrap();
-        let (_, _, _, auto_completed) = db
-            .update_task_unified(
-                &child.id,
-                &agent.id,
-                None,
-                None,
-                None,
-                Some("completed".to_string()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
-                &states_config,
-                &deps_config,
-                &auto_advance,
-            )
-            .unwrap();
-
-        assert!(auto_completed.is_empty());
-        let parent_check = db.get_task(&parent.id).unwrap().unwrap();
-        assert_eq!(parent_check.status, "pending");
-    }
-
-    #[test]
     fn recursive_rollup_grandparent() {
         let db = setup_db();
-        let states_config = StatesConfig::default();
-        let deps_config = DependenciesConfig::default();
-        let auto_advance = rollup_config();
+        let states_config = default_states_config();
+        let deps_config = default_deps_config();
 
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
 
         // Create grandparent -> parent -> child
         let grandparent = db
             .create_task(
-                None,
-                "Grandparent".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Grandparent".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let parent = db
             .create_task(
-                None,
-                "Parent".to_string(),
-                None,
-                Some(grandparent.id.clone()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Parent".to_string(),
+                    parent: Some(grandparent.id.clone()),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let child = db
             .create_task(
-                None,
-                "Child".to_string(),
-                None,
-                Some(parent.id.clone()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Child".to_string(),
+                    parent: Some(parent.id.clone()),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
         // Complete the child -- should cascade through parent to grandparent
         db.claim_task(&child.id, &agent.id, &states_config).unwrap();
-        let (_, _, _, auto_completed) = db
-            .update_task_unified(
+        let (_, _, auto_completed) = db
+            .update_task(
                 &child.id,
                 &agent.id,
-                None,
-                None,
-                None,
-                Some("completed".to_string()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
+                TaskChange {
+                    status: Some("completed".to_string()),
+                    ..Default::default()
+                },
                 &states_config,
                 &deps_config,
-                &auto_advance,
             )
             .unwrap();
 
@@ -6381,120 +3425,69 @@ mod auto_rollup_tests {
     #[test]
     fn cancelled_children_count_as_terminal() {
         let db = setup_db();
-        let states_config = StatesConfig::default();
-        let deps_config = DependenciesConfig::default();
-        let auto_advance = rollup_config();
+        let states_config = default_states_config();
+        let deps_config = default_deps_config();
 
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
 
         let parent = db
             .create_task(
-                None,
-                "Parent".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Parent".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let child1 = db
             .create_task(
-                None,
-                "Child 1".to_string(),
-                None,
-                Some(parent.id.clone()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Child 1".to_string(),
+                    parent: Some(parent.id.clone()),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let child2 = db
             .create_task(
-                None,
-                "Child 2".to_string(),
-                None,
-                Some(parent.id.clone()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Child 2".to_string(),
+                    parent: Some(parent.id.clone()),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
         // Complete child1
         db.claim_task(&child1.id, &agent.id, &states_config)
             .unwrap();
-        db.update_task_unified(
+        db.update_task(
             &child1.id,
             &agent.id,
-            None,
-            None,
-            None,
-            Some("completed".to_string()),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            false,
+            TaskChange {
+                status: Some("completed".to_string()),
+                ..Default::default()
+            },
             &states_config,
             &deps_config,
-            &auto_advance,
         )
         .unwrap();
 
         // Cancel child2 (pending -> cancelled is valid)
-        let (_, _, _, auto_completed) = db
-            .update_task_unified(
+        let (_, _, auto_completed) = db
+            .update_task(
                 &child2.id,
                 &agent.id,
-                None,
-                None,
-                None,
-                Some("cancelled".to_string()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
+                TaskChange {
+                    status: Some("cancelled".to_string()),
+                    ..Default::default()
+                },
                 &states_config,
                 &deps_config,
-                &auto_advance,
             )
             .unwrap();
 
@@ -6507,104 +3500,61 @@ mod auto_rollup_tests {
     #[test]
     fn parent_already_terminal_no_rollup() {
         let db = setup_db();
-        let states_config = StatesConfig::default();
-        let deps_config = DependenciesConfig::default();
-        let auto_advance = rollup_config();
+        let states_config = default_states_config();
+        let deps_config = default_deps_config();
 
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
 
         let parent = db
             .create_task(
-                None,
-                "Parent".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Parent".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let child = db
             .create_task(
-                None,
-                "Child".to_string(),
-                None,
-                Some(parent.id.clone()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Child".to_string(),
+                    parent: Some(parent.id.clone()),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
         // Manually complete the parent first
         db.claim_task(&parent.id, &agent.id, &states_config)
             .unwrap();
-        db.update_task_unified(
+        db.update_task(
             &parent.id,
             &agent.id,
-            None,
-            None,
-            None,
-            Some("completed".to_string()),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            true, // force to bypass child check
+            TaskChange {
+                status: Some("completed".to_string()),
+                force: true,
+                ..Default::default()
+            },
             &states_config,
             &deps_config,
-            &auto_advance,
         )
         .unwrap();
 
         // Now complete the child
         db.claim_task(&child.id, &agent.id, &states_config).unwrap();
-        let (_, _, _, auto_completed) = db
-            .update_task_unified(
+        let (_, _, auto_completed) = db
+            .update_task(
                 &child.id,
                 &agent.id,
-                None,
-                None,
-                None,
-                Some("completed".to_string()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
+                TaskChange {
+                    status: Some("completed".to_string()),
+                    ..Default::default()
+                },
                 &states_config,
                 &deps_config,
-                &auto_advance,
             )
             .unwrap();
 
@@ -6615,54 +3565,30 @@ mod auto_rollup_tests {
     #[test]
     fn parent_in_working_state_completes_directly() {
         let db = setup_db();
-        let states_config = StatesConfig::default();
-        let deps_config = DependenciesConfig::default();
-        let auto_advance = rollup_config();
+        let states_config = default_states_config();
+        let deps_config = default_deps_config();
 
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
 
         let parent = db
             .create_task(
-                None,
-                "Parent".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Parent".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let child = db
             .create_task(
-                None,
-                "Child".to_string(),
-                None,
-                Some(parent.id.clone()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Child".to_string(),
+                    parent: Some(parent.id.clone()),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -6675,26 +3601,16 @@ mod auto_rollup_tests {
 
         // Complete the child
         db.claim_task(&child.id, &agent.id, &states_config).unwrap();
-        let (_, _, _, auto_completed) = db
-            .update_task_unified(
+        let (_, _, auto_completed) = db
+            .update_task(
                 &child.id,
                 &agent.id,
-                None,
-                None,
-                None,
-                Some("completed".to_string()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
+                TaskChange {
+                    status: Some("completed".to_string()),
+                    ..Default::default()
+                },
                 &states_config,
                 &deps_config,
-                &auto_advance,
             )
             .unwrap();
 
@@ -6713,72 +3629,41 @@ mod auto_rollup_tests {
     #[test]
     fn pending_parent_auto_transitions_through_working_to_completed() {
         let db = setup_db();
-        let states_config = StatesConfig::default();
-        let deps_config = DependenciesConfig::default();
-        let auto_advance = rollup_config(); // auto_rollup: true
+        let states_config = default_states_config();
+        let deps_config = default_deps_config();
 
         let agent = db
-            .register_worker(
-                None,
-                vec![],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                Some(0),
-            )
+            .register_worker(None, false, Some(0), &default_states_config())
             .unwrap();
 
         // Create parent with two children (mimicking create_tree)
         let parent = db
             .create_task(
-                None,
-                "Rollup Parent".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Rollup Parent".to_string(),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let child1 = db
             .create_task(
-                None,
-                "Rollup Child 1".to_string(),
-                None,
-                Some(parent.id.clone()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Rollup Child 1".to_string(),
+                    parent: Some(parent.id.clone()),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
         let child2 = db
             .create_task(
-                None,
-                "Rollup Child 2".to_string(),
-                None,
-                Some(parent.id.clone()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Rollup Child 2".to_string(),
+                    parent: Some(parent.id.clone()),
+                    ..Default::default()
+                },
                 &states_config,
-                &default_ids_config(),
             )
             .unwrap();
 
@@ -6788,26 +3673,16 @@ mod auto_rollup_tests {
         // Complete child1
         db.claim_task(&child1.id, &agent.id, &states_config)
             .unwrap();
-        let (_, _, _, auto_completed_1) = db
-            .update_task_unified(
+        let (_, _, auto_completed_1) = db
+            .update_task(
                 &child1.id,
                 &agent.id,
-                None,
-                None,
-                None,
-                Some("completed".to_string()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
+                TaskChange {
+                    status: Some("completed".to_string()),
+                    ..Default::default()
+                },
                 &states_config,
                 &deps_config,
-                &auto_advance,
             )
             .unwrap();
 
@@ -6818,26 +3693,16 @@ mod auto_rollup_tests {
         // Complete child2
         db.claim_task(&child2.id, &agent.id, &states_config)
             .unwrap();
-        let (_, _, _, auto_completed_2) = db
-            .update_task_unified(
+        let (_, _, auto_completed_2) = db
+            .update_task(
                 &child2.id,
                 &agent.id,
-                None,
-                None,
-                None,
-                Some("completed".to_string()),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
+                TaskChange {
+                    status: Some("completed".to_string()),
+                    ..Default::default()
+                },
                 &states_config,
                 &deps_config,
-                &auto_advance,
             )
             .unwrap();
 
@@ -6853,7 +3718,7 @@ mod auto_rollup_tests {
 
         // Verify the history shows both transitions
         let history = db.get_task_state_history(&parent.id).unwrap();
-        let statuses: Vec<String> = history.iter().filter_map(|h| h.status.clone()).collect();
+        let statuses: Vec<String> = history.iter().map(|h| h.status.clone()).collect();
         assert!(
             statuses.iter().any(|s| s == "working"),
             "should have working transition"
@@ -6871,19 +3736,11 @@ mod attachment_tests {
     /// Helper to create a task for attachment tests.
     fn create_test_task(db: &Database) -> pensum::types::Task {
         db.create_task(
-            None,
-            "Attachment Test".to_string(),
-            None,
-            None,
-            None, // phase
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            NewTask {
+                title: "Attachment Test".to_string(),
+                ..Default::default()
+            },
             &default_states_config(),
-            &default_ids_config(),
         )
         .unwrap()
     }
@@ -7056,608 +3913,5 @@ mod attachment_tests {
 
         let all = db.get_attachments_filtered(&task.id, None, None).unwrap();
         assert_eq!(all.len(), 2);
-    }
-}
-
-mod claim_prompt_delivery_tests {
-    use super::*;
-    use serde_json::json;
-
-    /// Helper to load a workflow config with assigned state (like hierarchical/push)
-    fn hierarchical_workflows() -> WorkflowsConfig {
-        let yaml = r#"
-name: test-hierarchical
-settings:
-  initial_state: pending
-  blocking_states: [pending, assigned, working]
-states:
-  pending:
-    exits: [assigned, working, cancelled]
-    timed: false
-  assigned:
-    exits: [working, pending, cancelled]
-    timed: false
-    prompts:
-      enter: "Task assigned by coordinator. Review context before claiming."
-  working:
-    exits: [completed, failed, pending]
-    timed: true
-    prompts:
-      enter: "Now working. Follow the workflow guidance."
-      exit: "Unmark files and attach results."
-  completed:
-    exits: [pending]
-    timed: false
-    prompts:
-      enter: "Task completed."
-  failed:
-    exits: [pending]
-    timed: false
-  cancelled:
-    exits: []
-    timed: false
-phases:
-  implement:
-    prompts:
-      enter: "Implement phase."
-combos:
-  assigned+implement:
-    enter: "Implementation assigned. Read design spec before claiming."
-  working+implement:
-    enter: "Working on implementation."
-roles:
-  coordinator:
-    tags: [coordinator, lead]
-    can_assign: true
-  worker:
-    tags: [worker]
-role_prompts:
-  worker:
-    claiming: "After claiming, review prompts for workflow guidance."
-    reporting: "Use thinking() for visibility."
-"#;
-        serde_yaml::from_str(yaml).expect("Failed to parse test workflow YAML")
-    }
-
-    #[test]
-    fn claim_from_assigned_delivers_exit_assigned_and_enter_working_prompts() {
-        let db = setup_db();
-        let workflows = hierarchical_workflows();
-        let states_config: StatesConfig = (&workflows).into();
-        let config = default_app_config();
-
-        // Register coordinator and worker
-        let coordinator = db
-            .register_worker(
-                Some("coordinator-1".to_string()),
-                vec!["coordinator".to_string(), "lead".to_string()],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                None,
-            )
-            .unwrap();
-
-        let worker = db
-            .register_worker(
-                Some("worker-1".to_string()),
-                vec!["worker".to_string()],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                None,
-            )
-            .unwrap();
-
-        // Create a task
-        let task = db
-            .create_task(
-                Some("test-task-1".to_string()),
-                "Test prompt delivery".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                &states_config,
-                &default_ids_config(),
-            )
-            .unwrap();
-
-        // Coordinator assigns the task to the worker (pending -> assigned)
-        let deps_config = default_deps_config();
-        let auto_advance = default_auto_advance();
-        db.update_task_unified(
-            &task.id,
-            &coordinator.id,
-            Some(&worker.id), // assignee
-            None,
-            None,
-            None, // status defaults to "assigned"
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            false,
-            &states_config,
-            &deps_config,
-            &auto_advance,
-        )
-        .unwrap();
-
-        // Verify task is now in "assigned" state
-        let assigned_task = db.get_task("test-task-1").unwrap().unwrap();
-        assert_eq!(assigned_task.status, "assigned");
-        assert_eq!(assigned_task.worker_id, Some("worker-1".to_string()));
-
-        // Worker claims the task
-        let result = pensum::tools::claiming::claim(
-            &db,
-            &config,
-            &workflows,
-            json!({
-                "worker_id": "worker-1",
-                "task": "test-task-1"
-            }),
-        )
-        .unwrap();
-
-        // Verify the response includes prompts
-        let prompts = result
-            .get("prompts")
-            .expect("claim response should have prompts");
-        let prompts_arr = prompts.as_array().expect("prompts should be an array");
-
-        // Should include exit~assigned and enter~working transition prompts
-        let all_prompts_text: String = prompts_arr
-            .iter()
-            .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        // The enter~working prompt should be present
-        assert!(
-            all_prompts_text.contains("Now working"),
-            "Should include enter~working prompt. Got: {}",
-            all_prompts_text
-        );
-
-        // Verify the pre-claim status is included in the response
-        assert_eq!(
-            result.get("pre_claim_status").and_then(|v| v.as_str()),
-            Some("assigned"),
-            "Response should include pre_claim_status"
-        );
-    }
-
-    #[test]
-    fn claim_from_assigned_with_phase_delivers_combo_prompts() {
-        let db = setup_db();
-        let workflows = hierarchical_workflows();
-        let states_config: StatesConfig = (&workflows).into();
-        let config = default_app_config();
-
-        let coordinator = db
-            .register_worker(
-                Some("coord-2".to_string()),
-                vec!["coordinator".to_string(), "lead".to_string()],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                None,
-            )
-            .unwrap();
-
-        let worker = db
-            .register_worker(
-                Some("worker-2".to_string()),
-                vec!["worker".to_string()],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                None,
-            )
-            .unwrap();
-
-        let task = db
-            .create_task(
-                Some("phase-task".to_string()),
-                "Phase combo test".to_string(),
-                None,
-                None,
-                Some("implement".to_string()), // Set phase at creation
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                &states_config,
-                &default_ids_config(),
-            )
-            .unwrap();
-
-        // Coordinator assigns the task
-        let deps_config = default_deps_config();
-        let auto_advance = default_auto_advance();
-        db.update_task_unified(
-            &task.id,
-            &coordinator.id,
-            Some(&worker.id),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            false,
-            &states_config,
-            &deps_config,
-            &auto_advance,
-        )
-        .unwrap();
-
-        // Worker claims the task
-        let result = pensum::tools::claiming::claim(
-            &db,
-            &config,
-            &workflows,
-            json!({
-                "worker_id": "worker-2",
-                "task": "phase-task"
-            }),
-        )
-        .unwrap();
-
-        let prompts = result.get("prompts").expect("should have prompts");
-        let prompts_arr = prompts.as_array().expect("prompts should be an array");
-        let all_prompts_text: String = prompts_arr
-            .iter()
-            .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        // Should include the working+implement combo prompt
-        assert!(
-            all_prompts_text.contains("Working on implementation"),
-            "Should include working+implement combo prompt. Got: {}",
-            all_prompts_text
-        );
-
-        // Should include role-specific claiming prompt
-        assert!(
-            all_prompts_text.contains("After claiming, review prompts"),
-            "Should include role claiming prompt. Got: {}",
-            all_prompts_text
-        );
-
-        // Verify pre_claim_phase is included
-        assert_eq!(
-            result.get("pre_claim_phase").and_then(|v| v.as_str()),
-            Some("implement"),
-            "Response should include pre_claim_phase"
-        );
-    }
-
-    #[test]
-    fn claim_from_pending_still_delivers_working_prompts() {
-        let db = setup_db();
-        let workflows = hierarchical_workflows();
-        let states_config: StatesConfig = (&workflows).into();
-        let config = default_app_config();
-
-        let _worker = db
-            .register_worker(
-                Some("worker-3".to_string()),
-                vec!["worker".to_string()],
-                false,
-                &default_ids_config(),
-                None,
-                vec![],
-                None,
-            )
-            .unwrap();
-
-        let _task = db
-            .create_task(
-                Some("pending-task".to_string()),
-                "Direct claim test".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                &states_config,
-                &default_ids_config(),
-            )
-            .unwrap();
-
-        // Worker claims directly from pending (no assignment)
-        let result = pensum::tools::claiming::claim(
-            &db,
-            &config,
-            &workflows,
-            json!({
-                "worker_id": "worker-3",
-                "task": "pending-task"
-            }),
-        )
-        .unwrap();
-
-        let prompts = result.get("prompts").expect("should have prompts");
-        let prompts_arr = prompts.as_array().expect("prompts should be an array");
-        let all_prompts_text: String = prompts_arr
-            .iter()
-            .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        // Should include enter~working prompt
-        assert!(
-            all_prompts_text.contains("Now working"),
-            "Should include enter~working prompt for pending->working. Got: {}",
-            all_prompts_text
-        );
-
-        // Pre-claim status should be "pending"
-        assert_eq!(
-            result.get("pre_claim_status").and_then(|v| v.as_str()),
-            Some("pending"),
-            "pre_claim_status should be 'pending'"
-        );
-    }
-}
-
-mod update_prompts_param_tests {
-    use super::*;
-    use pensum::tools::tasks;
-    use serde_json::json;
-
-    /// Helper: set up a DB with a registered worker and a task in "pending" status.
-    /// Returns (db, worker_id, task_id).
-    fn setup_worker_and_task() -> (Database, String, String) {
-        let db = setup_db();
-        let ids_config = default_ids_config();
-        let states_config = default_states_config();
-
-        let worker = db
-            .register_worker(None, vec![], false, &ids_config, None, vec![], None)
-            .expect("register worker");
-        let task = db
-            .create_task(
-                None,
-                "Test task".to_string(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                &states_config,
-                &ids_config,
-            )
-            .unwrap();
-
-        (db, worker.id, task.id)
-    }
-
-    #[test]
-    fn update_prompts_all_returns_prompts() {
-        let (db, worker_id, task_id) = setup_worker_and_task();
-        let config = default_app_config();
-        let workflows = WorkflowsConfig::default();
-
-        // Transition pending -> working should trigger "enter~working" prompt
-        let result = tasks::update(
-            tasks::UpdateOptions {
-                db: &db,
-                config: &config,
-                workflows: &workflows,
-            },
-            json!({
-                "worker_id": worker_id,
-                "task": task_id,
-                "status": "working",
-                "prompts": "all",
-            }),
-        )
-        .expect("update should succeed");
-
-        // With prompts="all", the response should contain prompts
-        assert!(
-            result.get("prompts").is_some(),
-            "prompts='all' should include prompts in response"
-        );
-        let prompts = result["prompts"].as_array().unwrap();
-        assert!(
-            !prompts.is_empty(),
-            "prompts='all' should return at least one prompt for pending->working"
-        );
-    }
-
-    #[test]
-    fn update_prompts_default_returns_prompts() {
-        let (db, worker_id, task_id) = setup_worker_and_task();
-        let config = default_app_config();
-        let workflows = WorkflowsConfig::default();
-
-        // Omitting prompts param should default to "all"
-        let result = tasks::update(
-            tasks::UpdateOptions {
-                db: &db,
-                config: &config,
-                workflows: &workflows,
-            },
-            json!({
-                "worker_id": worker_id,
-                "task": task_id,
-                "status": "working",
-            }),
-        )
-        .expect("update should succeed");
-
-        // Default (no prompts param) should behave like "all"
-        assert!(
-            result.get("prompts").is_some(),
-            "default prompts mode should include prompts in response"
-        );
-    }
-
-    #[test]
-    fn update_prompts_none_suppresses_all_prompts() {
-        let (db, worker_id, task_id) = setup_worker_and_task();
-        let config = default_app_config();
-        let workflows = WorkflowsConfig::default();
-
-        // Transition pending -> working with prompts="none"
-        let result = tasks::update(
-            tasks::UpdateOptions {
-                db: &db,
-                config: &config,
-                workflows: &workflows,
-            },
-            json!({
-                "worker_id": worker_id,
-                "task": task_id,
-                "status": "working",
-                "prompts": "none",
-            }),
-        )
-        .expect("update should succeed");
-
-        // With prompts="none", there should be NO prompts key in the response
-        assert!(
-            result.get("prompts").is_none(),
-            "prompts='none' should suppress all prompts (got: {:?})",
-            result.get("prompts")
-        );
-        // Verify the update still succeeded
-        assert_eq!(result["status"], "working");
-    }
-
-    #[test]
-    fn update_prompts_caller_without_assignee_returns_prompts() {
-        let (db, worker_id, task_id) = setup_worker_and_task();
-        let config = default_app_config();
-        let workflows = WorkflowsConfig::default();
-
-        // Transition pending -> working with prompts="caller" but no assignee
-        // The caller IS the worker, so prompts should be included
-        let result = tasks::update(
-            tasks::UpdateOptions {
-                db: &db,
-                config: &config,
-                workflows: &workflows,
-            },
-            json!({
-                "worker_id": worker_id,
-                "task": task_id,
-                "status": "working",
-                "prompts": "caller",
-            }),
-        )
-        .expect("update should succeed");
-
-        // With prompts="caller" and no assignee, prompts should be returned
-        // because the caller is doing the work themselves
-        assert!(
-            result.get("prompts").is_some(),
-            "prompts='caller' without assignee should include prompts"
-        );
-    }
-
-    #[test]
-    fn update_prompts_caller_with_assignee_suppresses_prompts() {
-        let (db, worker_id, task_id) = setup_worker_and_task();
-        let config = default_app_config();
-        let workflows = WorkflowsConfig::default();
-        let ids_config = default_ids_config();
-
-        // Register a second worker to be the assignee
-        let assignee = db
-            .register_worker(None, vec![], false, &ids_config, None, vec![], None)
-            .expect("register assignee");
-
-        // Use prompts="caller" with an assignee (push coordination)
-        // The prompts target the assignee, not the caller
-        let result = tasks::update(
-            tasks::UpdateOptions {
-                db: &db,
-                config: &config,
-                workflows: &workflows,
-            },
-            json!({
-                "worker_id": worker_id,
-                "task": task_id,
-                "assignee": assignee.id,
-                "prompts": "caller",
-            }),
-        )
-        .expect("update should succeed");
-
-        // With prompts="caller" and an assignee, prompts should be suppressed
-        // because the transition prompts target the assignee, not the caller
-        assert!(
-            result.get("prompts").is_none(),
-            "prompts='caller' with assignee should suppress prompts (got: {:?})",
-            result.get("prompts")
-        );
-        // The task should still be assigned correctly
-        assert_eq!(result["status"], "assigned");
-    }
-
-    #[test]
-    fn update_prompts_none_does_not_affect_other_response_fields() {
-        let (db, worker_id, task_id) = setup_worker_and_task();
-        let config = default_app_config();
-        let workflows = WorkflowsConfig::default();
-
-        // Transition with prompts="none" should still return task data
-        let result = tasks::update(
-            tasks::UpdateOptions {
-                db: &db,
-                config: &config,
-                workflows: &workflows,
-            },
-            json!({
-                "worker_id": worker_id,
-                "task": task_id,
-                "status": "working",
-                "title": "Updated title",
-                "prompts": "none",
-            }),
-        )
-        .expect("update should succeed");
-
-        // Task data should still be present
-        assert_eq!(result["status"], "working");
-        assert_eq!(result["title"], "Updated title");
-        assert_eq!(result["id"], task_id);
-        // But no prompts
-        assert!(result.get("prompts").is_none());
     }
 }

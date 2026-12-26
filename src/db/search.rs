@@ -1,207 +1,115 @@
-//! Full-text search operations using FTS5.
+//! Search in the text of tasks and attachments.
 
-use super::Database;
+use super::{Database, rows};
 use anyhow::Result;
-use rusqlite::params;
-use serde::{Deserialize, Serialize};
+use rusqlite::{OptionalExtension, Row, params};
+use serde::Serialize;
 
-/// A search result from full-text search.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A task that was found, with the places marked where the words stand.
+#[derive(Debug, Clone, Serialize)]
 pub struct SearchResult {
-    /// Task ID
     pub task_id: String,
-    /// Task title
     pub title: String,
-    /// Task description
     pub description: Option<String>,
-    /// Task status
     pub status: String,
-    /// BM25 relevance score (lower is more relevant)
+    /// The lower, the better the match.
     pub score: f64,
-    /// Highlighted snippet from title
     pub title_snippet: String,
-    /// Highlighted snippet from description
     pub description_snippet: Option<String>,
-    /// Attachment matches if include_attachments is true
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachment_matches: Vec<AttachmentMatch>,
 }
 
-/// A matching attachment from full-text search.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct AttachmentMatch {
-    /// Attachment type/category
+    #[serde(rename = "type")]
     pub attachment_type: String,
-    /// Sequence within type
     pub sequence: i32,
-    /// Attachment name/label
     pub name: String,
-    /// Highlighted content snippet
     pub content_snippet: String,
 }
 
+/// The score of a task that was found only by an attachment: after all that were found by their own text.
+const ATTACHMENT_ONLY: f64 = 999.0;
+
+fn parse_result_row(row: &Row) -> rusqlite::Result<SearchResult> {
+    Ok(SearchResult {
+        task_id: row.get(0)?,
+        title: row.get(1)?,
+        description: row.get(2)?,
+        status: row.get(3)?,
+        score: row.get(4)?,
+        title_snippet: row.get(5)?,
+        description_snippet: row.get(6)?,
+        attachment_matches: Vec::new(),
+    })
+}
+
 impl Database {
-    /// Search tasks using FTS5 full-text search.
-    ///
-    /// The query supports FTS5 MATCH syntax:
-    /// - Simple words: `error handling`
-    /// - Phrases: `"error handling"`
-    /// - Prefix: `error*`
-    /// - Boolean: `error AND NOT warning`
-    /// - Column-specific: `title:error` or `description:handling`
-    ///
-    /// Results are ranked by BM25 relevance score.
-    /// Search tasks with pagination support.
-    ///
-    /// Accepts limit and offset for pagination. The offset parameter skips
-    /// the first N results.
+    /// Finds tasks by the words in them, the best match first. The query is one of SQLite's FTS5: words, "phrases",
+    /// prefix*, AND, OR, NOT, and title: or description: before a word.
     pub fn search_tasks(
         &self,
         query: &str,
         limit: Option<i32>,
         offset: i32,
         include_attachments: bool,
-        status_filter: Option<&str>,
+        status: Option<&str>,
     ) -> Result<Vec<SearchResult>> {
-        let limit = limit.unwrap_or(20).min(100);
-
+        let limit = limit.unwrap_or(20);
         self.with_conn(|conn| {
-            // First, search tasks_fts
-            let mut sql = String::from(
-                "SELECT
-                    fts.task_id,
-                    t.title,
-                    t.description,
-                    t.status,
-                    bm25(tasks_fts) as score,
-                    snippet(tasks_fts, 1, '<mark>', '</mark>', '...', 32) as title_snippet,
-                    snippet(tasks_fts, 2, '<mark>', '</mark>', '...', 64) as description_snippet
-                FROM tasks_fts fts
-                INNER JOIN tasks t ON fts.task_id = t.id
-                WHERE tasks_fts MATCH ?1",
-            );
-
-            let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-            params_vec.push(Box::new(query.to_string()));
-
-            if let Some(status) = status_filter {
-                sql.push_str(" AND t.status = ?2");
-                params_vec.push(Box::new(status.to_string()));
+            let mut results = rows(
+                conn,
+                "SELECT t.id, t.title, t.description, t.status, bm25(tasks_fts),
+                     snippet(tasks_fts, 1, '<mark>', '</mark>', '...', 32),
+                     snippet(tasks_fts, 2, '<mark>', '</mark>', '...', 64)
+                 FROM tasks_fts JOIN tasks t ON tasks_fts.task_id = t.id
+                 WHERE tasks_fts MATCH ?1 AND (?2 IS NULL OR t.status = ?2)
+                 ORDER BY bm25(tasks_fts) LIMIT ?3 OFFSET ?4",
+                params![query, status, limit, offset],
+                parse_result_row,
+            )?;
+            if !include_attachments {
+                return Ok(results);
             }
-
-            sql.push_str(" ORDER BY score LIMIT ?");
-            params_vec.push(Box::new(limit));
-
-            if offset > 0 {
-                sql.push_str(" OFFSET ?");
-                params_vec.push(Box::new(offset));
-            }
-
-            let params_refs: Vec<&dyn rusqlite::ToSql> =
-                params_vec.iter().map(|b| b.as_ref()).collect();
-
-            let mut stmt = conn.prepare(&sql)?;
-            let mut results: Vec<SearchResult> = stmt
-                .query_map(params_refs.as_slice(), |row| {
-                    Ok(SearchResult {
-                        task_id: row.get(0)?,
-                        title: row.get(1)?,
-                        description: row.get(2)?,
-                        status: row.get(3)?,
-                        score: row.get(4)?,
-                        title_snippet: row.get(5)?,
-                        description_snippet: row.get(6)?,
-                        attachment_matches: Vec::new(),
-                    })
-                })?
-                .filter_map(|r| r.ok())
-                .collect();
-
-            // If include_attachments, also search attachments_fts
-            if include_attachments {
-                // Search attachments
-                let attachment_sql = "SELECT
-                    afts.task_id,
-                    afts.attachment_type,
-                    afts.sequence,
-                    afts.name,
-                    snippet(attachments_fts, 4, '<mark>', '</mark>', '...', 64) as content_snippet
-                FROM attachments_fts afts
-                WHERE attachments_fts MATCH ?1
-                ORDER BY bm25(attachments_fts)
-                LIMIT ?2";
-
-                let mut att_stmt = conn.prepare(attachment_sql)?;
-                let att_matches: Vec<(String, String, i32, String, String)> = att_stmt
-                    .query_map(params![query, limit * 3], |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, i32>(2)?,
-                            row.get::<_, String>(3)?,
-                            row.get::<_, String>(4)?,
-                        ))
-                    })?
-                    .filter_map(|r| r.ok())
-                    .collect();
-
-                // Group attachment matches by task_id and merge with task results
-                for (task_id, attachment_type, sequence, name, content_snippet) in att_matches {
-                    // Check if task already in results
-                    if let Some(result) = results.iter_mut().find(|r| r.task_id == task_id) {
-                        result.attachment_matches.push(AttachmentMatch {
-                            attachment_type,
-                            sequence,
-                            name,
-                            content_snippet,
-                        });
-                    } else {
-                        // Add task to results if not already present (attachment-only match)
-                        // Apply status filter if needed
-                        let task_sql = if status_filter.is_some() {
-                            "SELECT id, title, description, status FROM tasks WHERE id = ?1 AND status = ?2"
-                        } else {
-                            "SELECT id, title, description, status FROM tasks WHERE id = ?1"
-                        };
-
-                        let task_result: Option<(String, String, Option<String>, String)> =
-                            if let Some(status) = status_filter {
-                                conn.query_row(task_sql, params![&task_id, status], |row| {
-                                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                                })
-                                .ok()
-                            } else {
-                                conn.query_row(task_sql, params![&task_id], |row| {
-                                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                                })
-                                .ok()
-                            };
-
-                        if let Some((id, title, description, status)) = task_result {
-                            results.push(SearchResult {
-                                task_id: id.clone(),
-                                title: title.clone(),
-                                description: description.clone(),
-                                status,
-                                score: 999.0, // Attachment-only matches get lower priority
-                                title_snippet: title,
-                                description_snippet: description,
-                                attachment_matches: vec![AttachmentMatch {
-                                    attachment_type,
-                                    sequence,
-                                    name,
-                                    content_snippet,
-                                }],
-                            });
-                        }
-                    }
+            let matches: Vec<(String, AttachmentMatch)> = rows(
+                conn,
+                "SELECT task_id, attachment_type, sequence, name,
+                     snippet(attachments_fts, 4, '<mark>', '</mark>', '...', 64)
+                 FROM attachments_fts WHERE attachments_fts MATCH ?1
+                 ORDER BY bm25(attachments_fts) LIMIT ?2",
+                params![query, limit.saturating_mul(3)],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        AttachmentMatch {
+                            attachment_type: row.get(1)?,
+                            sequence: row.get(2)?,
+                            name: row.get(3)?,
+                            content_snippet: row.get(4)?,
+                        },
+                    ))
+                },
+            )?;
+            for (task_id, found) in matches {
+                if let Some(result) = results.iter_mut().find(|r| r.task_id == task_id) {
+                    result.attachment_matches.push(found);
+                    continue;
+                }
+                let task = conn
+                    .query_row(
+                        "SELECT id, title, description, status, ?3, title, description FROM tasks
+                         WHERE id = ?1 AND (?2 IS NULL OR status = ?2)",
+                        params![task_id, status, ATTACHMENT_ONLY],
+                        parse_result_row,
+                    )
+                    .optional()?;
+                if let Some(mut result) = task {
+                    result.attachment_matches.push(found);
+                    results.push(result);
                 }
             }
-
-            // Sort by score and apply limit
-            results.sort_by(|a, b| a.score.partial_cmp(&b.score).unwrap());
             results.truncate(limit as usize);
-
             Ok(results)
         })
     }
@@ -210,10 +118,11 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{IdsConfig, StatesConfig};
+    use crate::config::{Config, StatesConfig};
+    use crate::db::tasks::{NewTask, TaskChange};
 
     fn states() -> StatesConfig {
-        StatesConfig::default()
+        Config::default().states
     }
 
     #[test]
@@ -230,19 +139,11 @@ mod tests {
         // Create a task - trigger should automatically add to FTS
         let task = db
             .create_task(
-                None,
-                "Test FTS indexing with keywords".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Test FTS indexing with keywords".to_string(),
+                    ..Default::default()
+                },
                 &states(),
-                &IdsConfig::default(),
             )
             .unwrap();
 
@@ -259,19 +160,11 @@ mod tests {
         // Create a task with initial content
         let task = db
             .create_task(
-                None,
-                "Original title original".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Original title original".to_string(),
+                    ..Default::default()
+                },
                 &states(),
-                &IdsConfig::default(),
             )
             .unwrap();
 
@@ -280,15 +173,18 @@ mod tests {
         assert_eq!(results.len(), 1);
 
         // Update the task - trigger should reindex
+        db.register_worker(Some("w".to_string()), false, None, &states())
+            .unwrap();
         db.update_task(
             &task.id,
-            Some("Updated title with newkeyword".to_string()),
-            Some(Some("Updated description".to_string())),
-            None,
-            None,
-            None,
-            None,
+            "w",
+            TaskChange {
+                title: Some("Updated title with newkeyword".to_string()),
+                description: Some(Some("Updated description".to_string())),
+                ..Default::default()
+            },
             &states(),
+            &Config::default().dependencies,
         )
         .unwrap();
 
@@ -309,19 +205,11 @@ mod tests {
         // Create a task
         let task = db
             .create_task(
-                None,
-                "Deletable task content".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Deletable task content".to_string(),
+                    ..Default::default()
+                },
                 &states(),
-                &IdsConfig::default(),
             )
             .unwrap();
 
@@ -344,51 +232,27 @@ mod tests {
 
         // Create tasks with varying relevance
         db.create_task(
-            None,
-            "Bug fix for minor bug".to_string(),
-            None,
-            None,
-            None, // phase
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            NewTask {
+                title: "Bug fix for minor bug".to_string(),
+                ..Default::default()
+            },
             &states(),
-            &IdsConfig::default(),
         )
         .unwrap();
         db.create_task(
-            None,
-            "Bug bug bug multiple bugs".to_string(),
-            None,
-            None,
-            None, // phase
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            NewTask {
+                title: "Bug bug bug multiple bugs".to_string(),
+                ..Default::default()
+            },
             &states(),
-            &IdsConfig::default(),
         )
         .unwrap();
         db.create_task(
-            None,
-            "Feature implementation".to_string(),
-            None,
-            None,
-            None, // phase
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            NewTask {
+                title: "Feature implementation".to_string(),
+                ..Default::default()
+            },
             &states(),
-            &IdsConfig::default(),
         )
         .unwrap();
 
@@ -406,19 +270,11 @@ mod tests {
         // Create a task
         let task = db
             .create_task(
-                None,
-                "Task with attachment".to_string(),
-                None,
-                None,
-                None, // phase
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
+                NewTask {
+                    title: "Task with attachment".to_string(),
+                    ..Default::default()
+                },
                 &states(),
-                &IdsConfig::default(),
             )
             .unwrap();
 

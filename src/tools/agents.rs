@@ -1,546 +1,101 @@
-//! Worker connection and management tools.
+//! Connecting, disconnecting and seeing who is there.
 
-use super::{get_bool, get_i32, get_string, get_string_array, make_tool_with_prompts};
-use crate::config::workflows::WorkflowsConfig;
-use crate::config::{AppConfig, Prompts, ServerPaths, StatesConfig};
+use super::{get_bool, get_i32, get_string, make_tool, require_string};
+use crate::config::{Config, StatesConfig};
 use crate::db::Database;
 use crate::error::ToolError;
-use crate::format::{OutputFormat, ToolResult, format_workers_markdown};
+use crate::types::ms_to_iso;
 use anyhow::Result;
 use rmcp::model::Tool;
 use serde_json::{Value, json};
 
-/// Options for connecting a worker to the graph of tasks.
-pub struct ConnectOptions<'a> {
-    pub db: &'a Database,
-    pub server_paths: &'a ServerPaths,
-    pub config: &'a AppConfig,
-    /// Per-connect workflow (may differ from config.workflows for named workflows).
-    pub workflows: &'a WorkflowsConfig,
-}
-
-pub fn get_tools(prompts: &Prompts) -> Vec<Tool> {
+pub fn get_tools(states: &StatesConfig) -> Vec<Tool> {
     vec![
-        make_tool_with_prompts(
+        make_tool(
             "connect",
-            "Connect as a worker. Call this FIRST before using other tools. Returns worker_id (save it for all subsequent calls). Tags enable task affinity matching.",
+            "Connect as a worker. Call this first and keep the worker_id it returns for the other calls. Also returns the states and the types of links in use.",
             json!({
                 "worker_id": {
                     "type": "string",
-                    "description": "Only use if assigned a unique name (e.g., 'worker-17', 'coordinator'). Avoid generic names like 'claude'. Leave empty for an auto-generated petname."
-                },
-                "tags": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Worker capability tags for task affinity matching. Tasks use needed_tags/wanted_tags to prefer or require workers with matching tags."
+                    "description": "Your id, if you were given one. Leave it out to get one."
                 },
                 "force": {
                     "type": "boolean",
-                    "description": "Force reconnection if worker ID already exists (default: false). Use for stuck worker recovery."
-                },
-                "db_path": {
-                    "type": "string",
-                    "description": "Override database file path (same as PENSUM_DB_PATH env var). Note: Can only be set before server starts."
-                },
-                "media_dir": {
-                    "type": "string",
-                    "description": "Override media directory path (same as PENSUM_MEDIA_DIR env var). Note: Can only be set before server starts."
-                },
-                "log_dir": {
-                    "type": "string",
-                    "description": "Override log directory path (same as PENSUM_LOG_DIR env var). Note: Can only be set before server starts."
-                },
-                "config_path": {
-                    "type": "string",
-                    "description": "Override config file path (same as PENSUM_CONFIG_PATH env var). Note: Can only be set before server starts."
-                },
-                "workflow": {
-                    "type": "string",
-                    "description": "Named workflow to use (e.g., 'swarm' for workflow-swarm.yaml). If not specified, uses default workflows.yaml."
-                },
-                "overlays": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Overlay names to apply on top of the workflow, in order (e.g., ['git', 'user-request']). Use list_workflows to see available overlays."
+                    "description": "Take over an id that is connected already; the tasks held under it are let go (default: false)"
                 },
                 "max_claims": {
                     "type": "integer",
-                    "description": "Maximum concurrent task claims (default: 1). Use 0 for unlimited."
+                    "description": "How many tasks you may be at work on at once (default: 1, 0 for any number)"
                 }
             }),
-            vec![],
-            prompts,
+            &[],
         ),
-        make_tool_with_prompts(
+        make_tool(
             "disconnect",
-            "Disconnect a worker, releasing all its claims.",
+            "Disconnect a worker and let go of all tasks it holds.",
             json!({
-                "worker_id": {
-                    "type": "string",
-                    "description": "The worker's ID"
-                },
+                "worker_id": { "type": "string", "description": "The worker to disconnect" },
                 "final_status": {
                     "type": "string",
-                    "enum": ["pending", "completed", "cancelled", "failed"],
-                    "description": "Status to set released tasks to (default: config disconnect_status, typically 'pending'). Must be an untimed status."
+                    "enum": states.untimed_state_names(),
+                    "description": format!("The state the tasks it holds go to (default: {})", states.disconnect_state)
                 }
             }),
-            vec!["worker_id"],
-            prompts,
+            &["worker_id"],
         ),
-        make_tool_with_prompts(
+        make_tool(
             "list_agents",
-            "List all connected workers with their current status, claim counts, and what they're working on.",
-            json!({
-                "tags": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Filter workers that have ALL of these capability/affinity tags"
-                },
-                "task": {
-                    "type": "string",
-                    "description": "Filter workers related to this task ID"
-                },
-                "depth": {
-                    "type": "integer",
-                    "description": "Task relationship depth (-3 to 3). Negative: ancestors, positive: descendants. Used with 'task' filter."
-                }
-            }),
-            vec![],
-            prompts,
-        ),
-        make_tool_with_prompts(
-            "add_overlay",
-            "Dynamically add an overlay to a connected worker's active overlay stack. The overlay is applied on top of existing overlays and persisted.",
-            json!({
-                "worker_id": {
-                    "type": "string",
-                    "description": "The worker's ID"
-                },
-                "overlay": {
-                    "type": "string",
-                    "description": "Name of the overlay to add (e.g., 'git', 'troubleshooting'). Use list_workflows to see available overlays."
-                }
-            }),
-            vec!["worker_id", "overlay"],
-            prompts,
-        ),
-        make_tool_with_prompts(
-            "remove_overlay",
-            "Dynamically remove an overlay from a connected worker's active overlay stack. The change is persisted immediately.",
-            json!({
-                "worker_id": {
-                    "type": "string",
-                    "description": "The worker's ID"
-                },
-                "overlay": {
-                    "type": "string",
-                    "description": "Name of the overlay to remove (must be currently active on this worker)"
-                }
-            }),
-            vec!["worker_id", "overlay"],
-            prompts,
+            "List the connected workers and how many tasks each is at work on.",
+            json!({}),
+            &[],
         ),
     ]
 }
 
-pub fn connect(opts: ConnectOptions<'_>, args: Value) -> Result<Value> {
-    let ConnectOptions {
-        db,
-        server_paths,
-        config,
-        workflows,
-    } = opts;
-
-    let states_config = &config.states;
-    let phases_config = &config.phases;
-    let deps_config = &config.deps;
-    let tags_config = &config.tags;
-    let ids_config = &config.ids;
-
-    let worker_id = get_string(&args, "worker_id");
-    let tags = get_string_array(&args, "tags").unwrap_or_default();
-    let force = get_bool(&args, "force").unwrap_or(false);
-    let workflow = get_string(&args, "workflow");
-    let max_claims = get_i32(&args, "max_claims");
-
-    // Worker tags are accepted silently (no validation warnings).
-    // They participate in task affinity matching (needed_tags/wanted_tags)
-    // and workflow role matching, but unknown worker tags should not warn
-    // since workers may register capabilities not predefined in tag definitions.
-    // Task tag validation (on create/update) continues to warn as configured.
-
-    // Check for path override requests (informational - paths are set at server startup)
-    let mut path_notes: Vec<String> = Vec::new();
-
-    if let Some(requested_db) = get_string(&args, "db_path")
-        && server_paths.db_path.to_string_lossy() != requested_db
-    {
-        path_notes.push(format!(
-                "db_path: requested '{}' but server is using '{}' (set PENSUM_DB_PATH before starting server)",
-                requested_db,
-                server_paths.db_path.display()
-            ));
-    }
-
-    if let Some(requested_media) = get_string(&args, "media_dir")
-        && server_paths.media_dir.to_string_lossy() != requested_media
-    {
-        path_notes.push(format!(
-                "media_dir: requested '{}' but server is using '{}' (set PENSUM_MEDIA_DIR before starting server)",
-                requested_media,
-                server_paths.media_dir.display()
-            ));
-    }
-
-    if let Some(requested_log) = get_string(&args, "log_dir")
-        && server_paths.log_dir.to_string_lossy() != requested_log
-    {
-        path_notes.push(format!(
-                "log_dir: requested '{}' but server is using '{}' (set PENSUM_LOG_DIR before starting server)",
-                requested_log,
-                server_paths.log_dir.display()
-            ));
-    }
-
-    if let Some(requested_config) = get_string(&args, "config_path") {
-        let current_config = server_paths
-            .config_path
-            .as_ref()
-            .map(|p| p.to_string_lossy().to_string());
-        if current_config.as_deref() != Some(&requested_config) {
-            path_notes.push(format!(
-                "config_path: requested '{}' but server is using '{}' (set PENSUM_CONFIG_PATH before starting server)",
-                requested_config,
-                current_config.unwrap_or_else(|| "default locations".to_string())
-            ));
-        }
-    }
-
-    // If force-reconnecting, expire the old worker first to release its claimed tasks
-    if force
-        && let Some(ref wid) = worker_id
-        && db.get_worker(wid)?.is_some()
-    {
-        let _ = db.unregister_worker(wid, &states_config.disconnect_state);
-    }
-
-    let overlays = get_string_array(&args, "overlays").unwrap_or_default();
+pub fn connect(db: &Database, config: &Config, args: Value) -> Result<Value> {
+    let states = &config.states;
     let worker = db.register_worker(
-        worker_id, tags, force, ids_config, workflow, overlays, max_claims,
+        get_string(&args, "worker_id"),
+        get_bool(&args, "force"),
+        get_i32(&args, "max_claims"),
+        states,
     )?;
-
-    // Build config summary for the response
-    let timed_states: Vec<&str> = states_config
-        .definitions
-        .iter()
-        .filter(|(_, def)| def.timed)
-        .map(|(name, _)| name.as_str())
-        .collect();
-
-    let terminal_states: Vec<&str> = states_config
-        .definitions
-        .iter()
-        .filter(|(_, def)| def.exits.is_empty())
-        .map(|(name, _)| name.as_str())
-        .collect();
-
-    let mut response = json!({
-        "version": env!("CARGO_PKG_VERSION"),
-        "worker_id": &worker.id,
-        "tags": worker.tags,
-        "max_claims": worker.max_claims,
-        "registered_at": crate::types::ms_to_iso(worker.registered_at),
-        "workflow": worker.workflow,
-        "paths": {
-            "db_path": server_paths.db_path.to_string_lossy(),
-            "media_dir": server_paths.media_dir.to_string_lossy(),
-            "log_dir": server_paths.log_dir.to_string_lossy(),
-            "config_path": server_paths.config_path.as_ref().map(|p| p.to_string_lossy().to_string())
-        },
-        "config": {
-            "states": states_config.state_names(),
-            "initial_state": &states_config.initial,
-            "timed_states": timed_states,
-            "terminal_states": terminal_states,
-            "blocking_states": &states_config.blocking_states,
-            "phases": phases_config.phase_names(),
-            "dependency_types": deps_config.dep_type_names(),
-            "known_tags": tags_config.tag_names()
-        }
-    });
-
-    if !path_notes.is_empty() {
-        response["path_warnings"] = json!(path_notes);
-    }
-
-    // Deliver workflow-specific role information and prompts
-    if let Some(role_name) = workflows.match_role(&worker.tags) {
-        let mut role_info = json!({
-            "role": &role_name,
-        });
-
-        // Include role definition details
-        if let Some(role_def) = workflows.get_role(&role_name) {
-            if let Some(ref desc) = role_def.description {
-                role_info["description"] = json!(desc);
-            }
-            if let Some(max) = role_def.max_claims {
-                role_info["max_claims"] = json!(max);
-            }
-            if let Some(can_assign) = role_def.can_assign {
-                role_info["can_assign"] = json!(can_assign);
-            }
-        }
-
-        response["role"] = role_info;
-
-        // Include role-specific prompts
-        let prompts = workflows.get_role_prompts(&role_name);
-        if !prompts.is_empty() {
-            response["role_prompts"] = json!(prompts);
-        }
-    }
-
-    // Include workflow description if available
-    if let Some(ref desc) = workflows.description {
-        response["workflow_description"] = json!(desc);
-    }
-
-    // Include overlay information if overlays were applied
-    if !worker.overlays.is_empty() {
-        response["overlays"] = json!(worker.overlays);
-    }
-
-    Ok(response)
-}
-
-pub fn disconnect(db: &Database, states_config: &StatesConfig, args: Value) -> Result<Value> {
-    let worker_id =
-        get_string(&args, "worker_id").ok_or_else(|| ToolError::missing_field("worker_id"))?;
-
-    // Get final_status from args or fall back to config
-    let final_status =
-        get_string(&args, "final_status").unwrap_or_else(|| states_config.disconnect_state.clone());
-
-    // Validate final_status is untimed
-    if states_config.is_timed_state(&final_status) {
-        return Err(ToolError::invalid_value(
-            "final_status",
-            &format!(
-                "must be an untimed status, got '{}'. Valid statuses: {:?}",
-                final_status,
-                states_config.untimed_state_names()
-            ),
-        )
-        .into());
-    }
-
-    // Unregister and get summary
-    let summary = db.unregister_worker(&worker_id, &final_status)?;
-
     Ok(json!({
-        "success": true,
-        "tasks_released": summary.tasks_released,
-        "final_status": summary.final_status
+        "version": env!("CARGO_PKG_VERSION"),
+        "worker_id": worker.id,
+        "max_claims": worker.max_claims,
+        "registered_at": ms_to_iso(worker.registered_at),
+        "config": {
+            "states": states.state_names(),
+            "initial_state": states.initial,
+            "timed_states": states.timed_state_names(),
+            "blocking_states": states.blocking_states,
+            "dependency_types": config.dependencies.dep_type_names()
+        }
     }))
 }
 
-pub fn list_agents(
-    db: &Database,
-    states_config: &StatesConfig,
-    format: OutputFormat,
-    args: Value,
-) -> Result<ToolResult> {
-    // Extract filter parameters
-    let tags = get_string_array(&args, "tags");
-    let task = get_string(&args, "task");
-    let depth = get_i32(&args, "depth").unwrap_or(0).clamp(-3, 3);
-
-    // Get workers with filters
-    let workers = db.list_workers_filtered(tags.as_ref(), task.as_deref(), depth, states_config)?;
-
-    match format {
-        OutputFormat::Markdown => {
-            let mut output = String::new();
-            output.push_str(&format_workers_markdown(&workers));
-            Ok(ToolResult::Raw(output))
-        }
-        OutputFormat::Json => {
-            let result = json!({
-                "workers": workers.iter().map(|w| json!({
-                    "id": w.id,
-                    "tags": w.tags,
-                    "max_claims": w.max_claims,
-                    "claim_count": w.claim_count,
-                    "current_thought": w.current_thought,
-                    "registered_at": crate::types::ms_to_iso(w.registered_at),
-                    "last_heartbeat": crate::types::ms_to_iso(w.last_heartbeat),
-                    "workflow": w.workflow
-                })).collect::<Vec<_>>()
-            });
-
-            Ok(ToolResult::Json(result))
-        }
-    }
-}
-
-pub fn add_overlay(db: &Database, config: &AppConfig, args: Value) -> Result<Value> {
-    let worker_id =
-        get_string(&args, "worker_id").ok_or_else(|| ToolError::missing_field("worker_id"))?;
-    let overlay_name =
-        get_string(&args, "overlay").ok_or_else(|| ToolError::missing_field("overlay"))?;
-
-    // Validate overlay exists in named_overlays
-    if !config.workflows.named_overlays.contains_key(&overlay_name) {
-        let available: Vec<&String> = config.workflows.named_overlays.keys().collect();
+pub fn disconnect(db: &Database, states: &StatesConfig, args: Value) -> Result<Value> {
+    let worker_id = require_string(&args, "worker_id")?;
+    let final_status =
+        get_string(&args, "final_status").unwrap_or_else(|| states.disconnect_state.clone());
+    if !states
+        .untimed_state_names()
+        .contains(&final_status.as_str())
+    {
         return Err(ToolError::invalid_value(
-            "overlay",
-            &format!(
-                "unknown overlay '{}'. Available overlays: {:?}",
-                overlay_name, available
+            "final_status",
+            format!(
+                "must be one of {:?}, got '{final_status}'",
+                states.untimed_state_names()
             ),
         )
         .into());
     }
-
-    // Get current worker
-    let worker = db
-        .get_worker(&worker_id)?
-        .ok_or_else(|| ToolError::agent_not_found(&worker_id))?;
-
-    // Check not already active
-    if worker.overlays.contains(&overlay_name) {
-        return Err(ToolError::invalid_value(
-            "overlay",
-            &format!(
-                "overlay '{}' is already active on worker '{}'",
-                overlay_name, worker_id
-            ),
-        )
-        .into());
-    }
-
-    // Build new overlays list (append)
-    let mut new_overlays = worker.overlays.clone();
-    new_overlays.push(overlay_name);
-
-    // Persist
-    let updated_worker = db.update_worker_overlays(&worker_id, new_overlays)?;
-
-    // Build merged workflow to compute diff
-    let base = resolve_base_workflow(&updated_worker, config);
-    let mut merged = (*base).clone();
-    for name in &updated_worker.overlays {
-        if let Some(overlay) = config.workflows.named_overlays.get(name) {
-            merged.apply_overlay(overlay);
-        }
-    }
-    merged.active_overlays = updated_worker.overlays.clone();
-
-    let overlay_diff = merged.compute_overlay_diff(&base);
-
-    let mut response = json!({
-        "success": true,
-        "worker_id": updated_worker.id,
-        "overlays": updated_worker.overlays,
-        "overlay_diff": overlay_diff,
-    });
-
-    // Include role info if applicable
-    if let Some(role_name) = merged.match_role(&updated_worker.tags) {
-        response["role"] = json!(role_name);
-        let prompts = merged.get_role_prompts(&role_name);
-        if !prompts.is_empty() {
-            response["role_prompts"] = json!(prompts);
-        }
-    }
-
-    Ok(response)
+    let released = db.unregister_worker(&worker_id, &final_status, states)?;
+    Ok(json!({ "released": released, "final_status": final_status }))
 }
 
-pub fn remove_overlay(db: &Database, config: &AppConfig, args: Value) -> Result<Value> {
-    let worker_id =
-        get_string(&args, "worker_id").ok_or_else(|| ToolError::missing_field("worker_id"))?;
-    let overlay_name =
-        get_string(&args, "overlay").ok_or_else(|| ToolError::missing_field("overlay"))?;
-
-    // Get current worker
-    let worker = db
-        .get_worker(&worker_id)?
-        .ok_or_else(|| ToolError::agent_not_found(&worker_id))?;
-
-    // Check overlay is currently active
-    if !worker.overlays.contains(&overlay_name) {
-        return Err(ToolError::invalid_value(
-            "overlay",
-            &format!(
-                "overlay '{}' is not active on worker '{}'. Active overlays: {:?}",
-                overlay_name, worker_id, worker.overlays
-            ),
-        )
-        .into());
-    }
-
-    // Build new overlays list (remove)
-    let new_overlays: Vec<String> = worker
-        .overlays
-        .into_iter()
-        .filter(|o| o != &overlay_name)
-        .collect();
-
-    // Persist
-    let updated_worker = db.update_worker_overlays(&worker_id, new_overlays)?;
-
-    // Build merged workflow to compute diff
-    let base = resolve_base_workflow(&updated_worker, config);
-    let mut merged = (*base).clone();
-    for name in &updated_worker.overlays {
-        if let Some(overlay) = config.workflows.named_overlays.get(name) {
-            merged.apply_overlay(overlay);
-        }
-    }
-    merged.active_overlays = updated_worker.overlays.clone();
-
-    let overlay_diff = merged.compute_overlay_diff(&base);
-
-    let mut response = json!({
-        "success": true,
-        "worker_id": updated_worker.id,
-        "overlays": updated_worker.overlays,
-        "overlay_diff": overlay_diff,
-    });
-
-    // Include role info if applicable
-    if let Some(role_name) = merged.match_role(&updated_worker.tags) {
-        response["role"] = json!(role_name);
-        let prompts = merged.get_role_prompts(&role_name);
-        if !prompts.is_empty() {
-            response["role_prompts"] = json!(prompts);
-        }
-    }
-
-    Ok(response)
-}
-
-/// Resolve the base workflow for a worker (before overlays).
-fn resolve_base_workflow(
-    worker: &crate::types::Worker,
-    config: &AppConfig,
-) -> std::sync::Arc<WorkflowsConfig> {
-    if let Some(ref workflow_name) = worker.workflow {
-        config
-            .workflows
-            .get_named_workflow(workflow_name)
-            .map(std::sync::Arc::clone)
-    } else {
-        None
-    }
-    .or_else(|| {
-        config
-            .workflows
-            .get_default_workflow()
-            .map(std::sync::Arc::clone)
-    })
-    .unwrap_or_else(|| std::sync::Arc::clone(&config.workflows))
+pub fn list_agents(db: &Database, states: &StatesConfig) -> Result<Value> {
+    Ok(json!({ "workers": db.list_workers(states)? }))
 }
