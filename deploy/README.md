@@ -70,7 +70,9 @@ changes, say `put` again. Only the user can read a file that holds it (on Window
 `SKILL.md` is the skill: every session is told its description, and Codex only its name. `hooks.json` has the hooks for
 each agent, by its name: `Claude Code`, `Codex` (goes to `~/.codex/hooks.json`; Codex runs a hook only after the user has
 looked at it with `/hooks`, and without that says nothing in `codex exec`) and `Antigravity` (`~/.gemini/config/hooks.json`).
-Without the hook, or when it fails, Claude Code works on; the server then refuses a change, and the session's record has the
+A program that a hook starts lies in `deploy/hooks`, is named `{hooks}/<file>` in `hooks.json`, and is put into the folder
+`hooks` beside the agent's settings, before the entry that starts it.
+Without the hook of Pensum, or when it fails, Claude Code works on; the server then refuses a change, and the session's record has the
 cause.
 
 When it takes the place of another server, `sh install.sh put <name of that one>` takes the entries of that one out, also

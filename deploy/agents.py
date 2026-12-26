@@ -158,7 +158,10 @@ class Hooks:
     @staticmethod
     def sign(entry):
         """By what an entry is known again when its address or its token has changed."""
-        does = [(hook.get("type"), hook.get("url") or hook.get("command") or "") for hook in entry["hooks"]]
+        does = [
+            (one.get("type"), one.get("url") or " ".join([one["command"], *one.get("args", [])]))
+            for one in entry["hooks"]
+        ]
         does = [(kind, re.split(r"[/\\]", what)[-1]) for kind, what in does]
         return entry.get("matcher"), does
 
@@ -184,8 +187,8 @@ class Hooks:
         return text
 
 
-class Skill:
-    """A file of its own, whole; every session is told its description, and the rest is read when it is used."""
+class Whole:
+    """A file of its own: the skill, or a program that a hook starts."""
 
     read = staticmethod(str)
     empty = ""
@@ -296,7 +299,7 @@ def without(kind, text, names):
         if not inner:
             table.pop(path[0], None)
 
-    if isinstance(kind, Skill):
+    if isinstance(kind, Whole):
         return None
     if isinstance(kind, Named):
         return {name: hooks for name, hooks in said.items() if name not in names}
@@ -341,11 +344,15 @@ def agents(server, replaced):
     """Those on this machine, and with Claude Code the projects that name the replaced server themselves."""
 
     def skills(folder):
-        old = [(folder / replaced / "SKILL.md", Skill())] if replaced else []
-        return [*old, (folder / server.name / "SKILL.md", Skill(server.skill))]
+        old = [(folder / replaced / "SKILL.md", Whole())] if replaced else []
+        return [*old, (folder / server.name / "SKILL.md", Whole(server.skill))]
 
     def hooks(agent, kind, file):
-        return [(file, kind(lambda name: server.hooks(agent, name)))] if server.hooks(agent, server.name) else []
+        if not server.hooks(agent, server.name, file.parent):
+            return []
+        # The programs first: a hook whose program is missing would fail at each event.
+        programs = [(file.parent / "hooks" / name, Whole(text)) for name, text in server.programs(agent)]
+        return [*programs, (file, kind(lambda name: server.hooks(agent, name, file.parent)))]
 
     def headers(token):
         return {"Authorization": f"Bearer {token}"}
@@ -369,7 +376,7 @@ def agents(server, replaced):
         folder = HOME / ".codex"
         files = [(folder / "config.toml", Codex(server.url, headers(server.reading)))]
         files += hooks("Codex", Hooks, folder / "hooks.json")
-        if server.hooks("Codex", server.name):
+        if server.hooks("Codex", server.name, folder):
             print("Codex: runs a new or changed hook only after you have looked at it there with /hooks")
         yield Agent("Codex", program, files, lambda ask: codex(program, folder, ask))
     else:
@@ -472,19 +479,27 @@ class Server:
     def __init__(self, folder, name, url, token, reading, tool, arguments):
         self.name, self.url, self.tool = name, url, tool
         self.token, self.reading = (Path(file).read_text("utf-8").strip() for file in (token, reading))
-        self.skill = (Path(folder) / "SKILL.md").read_text("utf-8")
-        self.wanted = json.loads((Path(folder) / "hooks.json").read_text("utf-8"))
+        self.folder = Path(folder)
+        self.skill = (self.folder / "SKILL.md").read_text("utf-8")
+        self.wanted = json.loads((self.folder / "hooks.json").read_text("utf-8"))
         self.prompt = (
             f"Call the tool {tool} of the MCP server {name} once, with exactly these arguments: {arguments} "
             "Call nothing else, and end with the first line of its answer."
         )
 
-    def hooks(self, agent, name):
-        """The hooks there are for this agent, with what differs filled in."""
+    def hooks(self, agent, name, folder):
+        """The hooks there are for this agent, with what differs filled in; {hooks} is where their programs lie."""
         text = json.dumps(self.wanted.get(agent, {}))
-        for word, value in (("name", name), ("server", self.url.removesuffix("/mcp")), ("token", self.token)):
+        filled = {"name": name, "server": self.url.removesuffix("/mcp"), "token": self.token}
+        filled |= {"hooks": (folder / "hooks").as_posix(), "python": "python" if os.name == "nt" else "python3"}
+        for word, value in filled.items():
             text = text.replace("{" + word + "}", value)
         return json.loads(text)
+
+    def programs(self, agent):
+        """The programs these hooks start, each with its text."""
+        for name in re.findall(r"\{hooks\}/([\w.]+)", json.dumps(self.wanted.get(agent, {}))):
+            yield name, (self.folder / "hooks" / name).read_text("utf-8")
 
 
 def show(path, old, new, server):
@@ -503,7 +518,7 @@ def change(act, path, kind, server, replaced):
     names = [name for name in (server.name, replaced) if name]
     # In a project's own file, and in the place of a replaced skill, nothing is put.
     in_project = isinstance(kind, Servers) and not kind.entry
-    only_out = in_project or (isinstance(kind, Skill) and not kind.text)
+    only_out = in_project or (isinstance(kind, Whole) and not kind.text)
     try:
         new = old
         for name in names:
@@ -527,13 +542,13 @@ def change(act, path, kind, server, replaced):
     if new == kind.empty and not kept.exists():
         # It was made here.
         path.unlink()
-        if isinstance(kind, Skill):
+        if isinstance(kind, Whole):
             for folder in path.parents:
                 if folder.name.startswith(".claude") or any(folder.iterdir()):
                     break
                 folder.rmdir()
         return True
-    if there and not kept.exists() and not isinstance(kind, Skill):
+    if there and not kept.exists() and not isinstance(kind, Whole):
         shutil.copy2(path, kept)
     path.parent.mkdir(parents=True, exist_ok=True)
     fresh = path.with_name(f"{path.name}.new-{server.name}")
@@ -555,7 +570,9 @@ def main():
     server, replaced = Server(*given[:7]), "".join(given[7:])
     found = list(agents(server, replaced))
     if act != "ask":
-        changed = [change(act, *file, server, replaced) for agent in found for file in agent.files]
+        # What is taken out goes in the other order: a hook before its program.
+        files = [file for agent in found for file in (agent.files[::-1] if act == "out" else agent.files)]
+        changed = [change(act, *file, server, replaced) for file in files]
         if not any(changed):
             print("nothing to change")
     if act in ("show", "out"):
