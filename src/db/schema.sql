@@ -1,4 +1,4 @@
--- The tables of the store. A change here needs a new SCHEMA_VERSION in mod.rs.
+-- The tables of the store. A change here needs a new step in moves.rs, which brings a store in use to it.
 --
 -- The names of kinds, states and fields come from the settings and are checked against them when the store is opened.
 -- An item is never deleted, so its number and its ids are never used again. All times are milliseconds since 1970.

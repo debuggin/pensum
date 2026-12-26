@@ -63,7 +63,7 @@ fn newest(db: &Database) -> Item {
 
 /// A store with something in it, after every tool was called in every way that asks something else. One question is
 /// left out, because it has to look at everything: a part of an id that is none.
-fn asked() -> Database {
+pub(super) fn asked() -> Database {
     let hash = "0123456789abcdef0123456789abcdef01234567";
     let db = Database::open_in_memory(Arc::new(Config::default())).unwrap();
     ask(
@@ -269,7 +269,7 @@ fn the_tables_refuse_what_cannot_be() {
 }
 
 /// A path for a store of its own.
-fn path(name: &str) -> std::path::PathBuf {
+pub(super) fn path(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("pensum-{name}-{}.db", super::now_ms()))
 }
 
@@ -328,13 +328,13 @@ async fn a_question_ends_when_nobody_waits_for_it() {
 }
 
 #[test]
-fn a_store_or_an_export_of_another_version_is_refused_and_left_as_it_is() {
+fn a_store_from_before_the_first_use_and_an_export_of_another_version_are_refused() {
     let config = Arc::new(Config::default());
     let path = path("version");
     let store = Database::open(&path, config.clone()).unwrap();
     store.create_project(&agent(), "Alpha", "al", &[]).unwrap();
     let mut export = store.export().unwrap();
-    let older = super::SCHEMA_VERSION - 1;
+    let older = super::moves::NOW.first - 1;
     run(&store.conn, &format!("PRAGMA user_version = {older}"), []).unwrap();
     drop(store);
     let told = Database::open(&path, config.clone()).err().unwrap();

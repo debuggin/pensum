@@ -78,8 +78,9 @@ something is wrong. A field added to a kind there is there after a restart, for 
 
 ## Data
 
-The store is one SQLite database; its tables are in [src/db/schema.sql](src/db/schema.sql). A store with tables of
-another version is refused. The library can write the whole store as JSON and fill an empty one from it; that keeps the rules
+The store is one SQLite database; its tables are in [src/db/schema.sql](src/db/schema.sql). A store with older
+tables is copied and brought to the new ones when the server starts ([src/db/moves.rs](src/db/moves.rs)); one with newer
+tables is refused. The library can write the whole store as JSON and fill an empty one from it; that keeps the rules
 a change keeps.
 
 ## Origin and licence

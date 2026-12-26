@@ -30,6 +30,11 @@ PENSUM_CREDENTIALS=<that folder> sh run.sh pensum:<tag>
 For another image: `docker stop pensum && docker rm pensum`, then `run.sh` with the new one. The store stays in its
 volume. When the server is told to stop, it still answers what is under way.
 
+An image with newer tables brings the store to them when it starts. Before that it copies the store into the same volume
+as `pensum.tables-<version>.db`, so three times the size of the store has to be free. When something would be lost or
+the container is stopped on the way, the store stays as it was. An older image refuses a store with newer tables; to go
+back, restore a backup. The copy stays until you remove it.
+
 ## Back up
 
 `PENSUM_BACKUPS=<existing folder> sh backup.sh`, as often as wanted, from whatever runs things at set times on the host.

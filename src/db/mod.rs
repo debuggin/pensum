@@ -11,6 +11,7 @@ mod links;
 mod list;
 mod memories;
 mod mine;
+mod moves;
 mod projects;
 mod search;
 mod snapshot;
@@ -28,12 +29,14 @@ pub use snapshot::Snapshot;
 use crate::config::{Config, a};
 use crate::types::Author;
 use anyhow::{Context, Result, bail};
+use moves::Tables;
 use rusqlite::{Connection, OpenFlags, Params, Row, ToSql};
 use std::path::Path;
 use std::sync::Arc;
 
-/// The version of the tables in `schema.sql`. A store of another version is refused.
-pub const SCHEMA_VERSION: i64 = 5;
+/// The version of the tables in `schema.sql`. A store of an older one is brought to it when it is opened; a newer one is
+/// refused.
+pub const SCHEMA_VERSION: i64 = moves::NOW.version();
 
 /// How many prepared statements a connection keeps: all that the tools ask, each prepared once.
 const KEPT: usize = 128;
@@ -61,10 +64,13 @@ struct Change<'a> {
 impl Database {
     /// Opens the store at a path and makes it if it is not there.
     pub fn open(path: &Path, config: Arc<Config>) -> Result<Self> {
-        let conn = Connection::open(path)?;
+        Self::open_with(Connection::open(path)?, config, &moves::NOW)
+    }
+
+    fn open_with(conn: Connection, config: Arc<Config>, tables: &Tables) -> Result<Self> {
         // Readers and the writer then do not wait for each other. A change is on the disk when it is committed.
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
-        Self::prepare(conn, config)
+        Self::prepare(conn, config, tables)
     }
 
     /// Opens a store that is there already, only to read from it.
@@ -75,7 +81,7 @@ impl Database {
 
     /// Opens an empty store that lives in memory only.
     pub fn open_in_memory(config: Arc<Config>) -> Result<Self> {
-        Self::prepare(Connection::open_in_memory()?, config)
+        Self::prepare(Connection::open_in_memory()?, config, &moves::NOW)
     }
 
     fn with(conn: Connection, config: Arc<Config>) -> Self {
@@ -83,8 +89,9 @@ impl Database {
         Self { conn, config }
     }
 
-    /// Makes the tables if there are none, and checks that what is in them goes with the settings.
-    fn prepare(conn: Connection, config: Arc<Config>) -> Result<Self> {
+    /// Makes the tables if there are none, brings them up if they are older, and checks that what is in them goes with
+    /// the settings.
+    fn prepare(conn: Connection, config: Arc<Config>, tables: &Tables) -> Result<Self> {
         conn.execute_batch("PRAGMA foreign_keys=ON;")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         let empty: bool = conn.query_row(
@@ -94,15 +101,15 @@ impl Database {
         )?;
         if empty {
             conn.execute_batch(&format!(
-                "BEGIN; {} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;",
-                include_str!("schema.sql")
+                "BEGIN; {} PRAGMA user_version = {}; COMMIT;",
+                tables.schema,
+                tables.version()
             ))?;
-        } else if version != SCHEMA_VERSION {
-            bail!(
-                "this store has tables of version {version}; this program works with version {SCHEMA_VERSION}"
-            );
         }
         let db = Self::with(conn, config);
+        if !empty && version != tables.version() {
+            moves::bring_up(&db, tables, version)?;
+        }
         db.all_or_nothing(|| {
             db.check_content()?;
             search::prepare(&db.conn, &db.config)

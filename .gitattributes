@@ -5,7 +5,6 @@
 # Source files: always treat as text (OS-native checkout)
 *.rs text
 *.toml text
-*.yaml text
 *.yml text
 *.json text
 *.md text
@@ -14,6 +13,9 @@
 *.js text
 *.ts text
 *.sh text eol=lf
+# These become part of the program, which is the same wherever it is built.
+*.yaml text eol=lf
+*.sql text eol=lf
 *.bat text eol=crlf
 *.cmd text eol=crlf
 
