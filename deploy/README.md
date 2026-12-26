@@ -73,6 +73,7 @@ each agent, by its name: `Claude Code`, `Codex` (goes to `~/.codex/hooks.json`; 
 looked at it with `/hooks`, and without that says nothing in `codex exec`) and `Antigravity` (`~/.gemini/config/hooks.json`).
 A program that a hook starts lies in `deploy/hooks`, is named `{hooks}/<file>` in `hooks.json`, and is put into the folder
 `hooks` beside the agent's settings, before the entry that starts it.
+`${NAME}` in `hooks.json` is a variable that `install.sh` gives; the install stops when it is not set.
 Without the hook that tells who calls, or when it fails, Claude Code works on; the server then refuses a change, and the
 session's record has the cause.
 

@@ -158,11 +158,12 @@ class Hooks:
     @staticmethod
     def sign(entry):
         """By what an entry is known again when its address or its token has changed."""
-        does = [
-            (one.get("type"), one.get("url") or " ".join([one["command"], *one.get("args", [])]))
-            for one in entry["hooks"]
-        ]
-        does = [(kind, re.split(r"[/\\]", what)[-1]) for kind, what in does]
+        does = []
+        for one in entry["hooks"]:
+            # Of a command its program file: the first word that is no option of the interpreter.
+            words = [word for word in one.get("args", []) if not word.startswith("-")]
+            what = one.get("url") or (words[0] if words else one["command"])
+            does.append((one.get("type"), re.split(r"[/\\]", what)[-1]))
         return entry.get("matcher"), does
 
     def at(self, text, event, entry):
@@ -443,7 +444,7 @@ def claude(program, folder, ask):
             if part.get("type") == "tool_result" and part["tool_use_id"] in calls:
                 if part.get("is_error"):
                     raise Wrong(words(part["content"]))
-                if hooked != "success":
+                if hooked != "success" and "PreToolUse" in ask.wanted.get("Claude Code", {}):
                     raise Wrong(f"the call was answered, but the hook before it was not: {hooked}")
                 return words(part["content"])
     raise Wrong(f"it did not call; its last words: {end}")
@@ -498,12 +499,17 @@ class Server:
         )
 
     def hooks(self, agent, name, folder):
-        """The hooks there are for this agent, with what differs filled in; {hooks} is where their programs lie."""
+        """The hooks there are for this agent, with what differs filled in; {hooks} is where their programs lie,
+        and ${NAME} a variable that the install is given."""
         text = json.dumps(self.wanted.get(agent, {}))
         filled = {"name": name, "server": self.url.removesuffix("/mcp"), "token": self.token}
         filled |= {"hooks": (folder / "hooks").as_posix(), "python": "python" if os.name == "nt" else "python3"}
         for word, value in filled.items():
             text = text.replace("{" + word + "}", value)
+        for needed in re.findall(r"\$\{(\w+)\}", text):
+            if needed not in os.environ:
+                raise Wrong(f"{self.folder / 'hooks.json'} needs {needed}, and it is not set")
+            text = text.replace("${" + needed + "}", json.dumps(os.environ[needed])[1:-1])
         return json.loads(text)
 
     def programs(self, agent):
