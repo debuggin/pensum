@@ -106,9 +106,8 @@ impl ToolHandler {
         }
     }
 
-    /// Makes an item and, once it is on the disk, names what others made that lies nearest to it.
+    /// Makes an item and, once it is on the disk, shows what lies nearest to it.
     async fn add(&self, caller: Caller, args: Value) -> Result<String> {
-        let asker = caller.clone();
         let add = move |db: &Database| {
             let answer = run(db, &caller, "add", &args)?;
             let made = (args["kind"] != PROJECT).then(|| db.newest()).transpose()?;
@@ -120,7 +119,7 @@ impl ToolHandler {
         };
         let nearest = match self.meaning.near_item(item).await {
             Ok(near) => {
-                let nearest = move |db: &Database| asks::nearest(db, &asker, item, &near);
+                let nearest = move |db: &Database| asks::nearest(db, item, &near);
                 self.store.ask(nearest).await
             }
             Err(e) => Err(e),

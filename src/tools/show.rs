@@ -41,6 +41,22 @@ pub fn listed(db: &Database, listed: &Listed) -> Result<String> {
     Ok(line)
 }
 
+/// So many characters of an item's texts tell whether another is the same.
+const SHORTLY: usize = 1000;
+
+/// An item in a list, with the beginning of its texts.
+pub fn shortly(db: &Database, one: &Listed) -> Result<String> {
+    let mut lines = vec![listed(db, one)?];
+    for (field, text) in db.fields(&one.item)? {
+        lines.push(format!("{field}: {text}"));
+    }
+    let text = lines.join("\n");
+    Ok(match text.char_indices().nth(SHORTLY) {
+        Some((end, _)) => format!("{} ... (read shows the rest)", &text[..end]),
+        None => text,
+    })
+}
+
 fn holder_since(db: &Database, item: &Item, holder: i64) -> Result<String> {
     let since = db
         .in_state_since(item.number)?

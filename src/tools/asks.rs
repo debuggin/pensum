@@ -14,7 +14,7 @@ const OWN: usize = 5;
 /// How many answers find gives to each question, and how many items without one.
 const ANSWERS: usize = 5;
 const LISTED: usize = 20;
-/// How many items add names that are near the new one.
+/// How many items of any state add names that are near the new one.
 const NEAREST: usize = 3;
 
 fn limit(args: &Value, usual: usize) -> usize {
@@ -171,19 +171,45 @@ pub fn find(db: &Database, caller: &Caller, args: &Value, near: &[Near]) -> Resu
     Ok(answer.join("\n"))
 }
 
-/// The items nearest to one that was just made, without what the same caller made, which it knows. Whether one of them is
-/// the same no number tells, so they are always named.
-pub fn nearest(db: &Database, caller: &Caller, item: i64, near: &[(f32, i64)]) -> Result<String> {
-    let nearest = db.nearest(item, near, caller.author.as_ref().ok(), NEAREST)?;
-    if nearest.is_empty() {
-        return Ok(String::new());
+/// Shows the item nearest to one that was just made, and how one of the two is left when they are the same. That no number
+/// tells for sure, but who sees the text of the other judges it well. So the nearest is always shown.
+pub fn nearest(db: &Database, item: i64, near: &[(f32, i64)]) -> Result<String> {
+    let found = db.nearest(item, near, NEAREST)?;
+    let mut lines = Vec::new();
+    if let Some(first) = found.unfinished {
+        let both = db.listed(&[first, item])?;
+        let [old, new] = &both[..] else {
+            anyhow::bail!("an item is gone");
+        };
+        let (old_id, new_id) = (&old.item.id, &new.item.id);
+        let sure = if found.stands_out {
+            "have probably"
+        } else {
+            "may have"
+        };
+        lines.push(format!(
+            "\nYou {sure} made a duplicate of {old_id}, which says:"
+        ));
+        lines.push(show::shortly(db, old)?);
+        lines.push(format!(
+            "\nIt is one when one cure, or one piece of work, would settle both; also when yours is wider, more urgent, or \
+             tells it from another side. Two different things that go wrong in the same place are two. If it is one, leave \
+             one of the two, now:\n\
+             1. change(id=\"{old_id}\", ...) puts into it what only yours says, and widens its title and raises its priority \
+             where they are too narrow.\n\
+             2. close(id=\"{new_id}\", reason=\"the same as {old_id}\")\n\
+             A comment on each leaves two, and two agents do the work. A cause that nobody knows yet is looked for in the \
+             one item. What may remain when it is done becomes an item when somebody finds it.\n\
+             Yours stays only if it is known already that it needs a cure of its own; that it might is no reason for two."
+        ));
     }
-    let mut lines = vec![
-        "\nNearest to it of what others made; if one of them is the same, put into that what it lacks and close yours:"
-            .to_string(),
-    ];
-    for listed in db.listed(&nearest)? {
-        lines.push(show::listed(db, &listed)?);
+    let others = found.all.into_iter();
+    let others: Vec<i64> = others.filter(|o| Some(*o) != found.unfinished).collect();
+    if !others.is_empty() {
+        lines.push("\nAlso near to it:".to_string());
+        for listed in db.listed(&others)? {
+            lines.push(show::listed(db, &listed)?);
+        }
     }
-    Ok(lines.join("\n"))
+    Ok(lines.iter().map(|line| format!("\n{line}")).collect())
 }

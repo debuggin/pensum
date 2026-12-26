@@ -72,7 +72,7 @@ from one moment of the store, so a long list holds up nobody. Every request stan
 | `next` | Shows what of the caller's own lies, and what can start, the most urgent first, each with why |
 | `read` | Shows one item whole, with the memories that hold for it, its comments and its history, or what is in a project |
 | `find` | Finds items by what a question means and by the words in their titles, texts and comments, several questions at once, or lists them by state, kind or memory |
-| `add` | Makes an item with its fields, place, links and memories, or a project; names the three nearest items that others made |
+| `add` | Makes an item with its fields, place, links and memories, or a project; shows the nearest item there is, and how one of the two is left when they are the same |
 | `claim` | Takes an item to work on it and shows it whole, or gives it back |
 | `comment` | Says something about an item |
 | `change` | Changes any field or link of an item, or one passage of a text; links, memories and lists are added to |

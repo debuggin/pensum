@@ -153,17 +153,54 @@ async fn an_item_is_found_in_quite_other_words() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn add_names_what_others_made_that_is_near() {
+async fn add_shows_a_probable_duplicate_and_how_one_is_left() {
     let server = server(&path("second"), &Model::new(MANY)).await;
     let epic = server.alpha().await;
-    let first = id(&server.task("one", "the boat is late", &epic).await);
-    let own = server.task("two", "a seat for the pier", &epic).await;
-    assert!(own.contains("Nearest to it"), "{own}");
-    let second = server.task("two", "an overdue ship", &epic).await;
-    let (_, nearest) = second.split_once("Nearest to it").unwrap();
-    let named: Vec<&str> = nearest.lines().skip(1).collect();
-    assert!(named[0].starts_with(&first), "{second}");
-    assert_eq!(named.len(), 2, "its own are left out: {second}");
+    let late = json!({ "kind": "task", "title": "the boat is late", "priority": 1, "belongs_to": epic,
+        "description": "Nobody at the pier hears of it. ".repeat(100) });
+    let first = server.call("one", "add", late).await.unwrap();
+    // Nothing else is there but what it stands in.
+    assert_eq!(first.lines().count(), 1, "{first}");
+    let first = id(&first);
+    let lamp = server.task("one", "a lantern", &epic).await;
+    assert!(
+        !lamp.contains("probably"),
+        "one alone does not stand out: {lamp}"
+    );
+
+    // Its own earlier ones count too.
+    for who in ["one", "two"] {
+        let second = server.task(who, "an overdue ship", &epic).await;
+        let new = id(&second);
+        for part in [
+            &format!(
+                "You have probably made a duplicate of {first}, which says:\n{first} task, open, P1"
+            ),
+            "Nobody at the pier hears of it.",
+            "(read shows the rest)",
+            &format!("change(id=\"{first}\", ...)"),
+            &format!("close(id=\"{new}\", reason=\"the same as {first}\")"),
+        ] {
+            assert!(second.contains(part), "{part} is not in {second}");
+        }
+        assert!(second.len() < 3000, "{second}");
+        let close = json!({ "id": new, "reason": format!("the same as {first}") });
+        server.call(who, "close", close).await.unwrap();
+    }
+
+    // With two that are as near, neither stands out. The closed ones are only named.
+    server.task("one", "a delayed vessel", &epic).await;
+    let third = server.task("two", "late ship", &epic).await;
+    assert!(
+        third.contains("You may have made a duplicate of "),
+        "{third}"
+    );
+    let (_, others) = third.split_once("Also near to it:").unwrap();
+    assert!(others.contains("closed"), "{third}");
+    assert!(
+        !third.contains(&format!("{epic} epic")),
+        "it stands in that: {third}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
