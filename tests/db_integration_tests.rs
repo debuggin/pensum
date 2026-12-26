@@ -6,6 +6,7 @@
 use anyhow::Result;
 use pensum::config::{Config, DependenciesConfig, StatesConfig};
 use pensum::db::Database;
+use pensum::db::deps::Direction;
 use pensum::db::tasks::{ListTasksQuery, NewTask, TaskChange};
 use pensum::types::{PRIORITY_DEFAULT, Task};
 
@@ -404,7 +405,9 @@ mod task_tests {
             .unwrap();
 
         // Verify parent-child relationships via contains dependency
-        let children = db.get_children(&parent.id).unwrap();
+        let children = db
+            .walk(&parent.id, Direction::Below, 1, &default_deps_config())
+            .unwrap();
         assert_eq!(children.len(), 2);
         assert!(children.iter().any(|c| c.id == child1.id));
         assert!(children.iter().any(|c| c.id == child2.id));
@@ -668,7 +671,9 @@ mod task_tests {
         )
         .unwrap();
 
-        let mut children = db.get_children(&parent.id).unwrap();
+        let mut children = db
+            .walk(&parent.id, Direction::Below, 1, &default_deps_config())
+            .unwrap();
         children.sort_by(|a, b| a.title.cmp(&b.title));
 
         assert_eq!(children.len(), 2);

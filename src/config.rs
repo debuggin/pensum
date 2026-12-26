@@ -111,13 +111,6 @@ impl StatesConfig {
         self.definitions.get(state).is_some_and(|d| d.timed)
     }
 
-    /// A final state has no exits.
-    pub fn is_terminal_state(&self, state: &str) -> bool {
-        self.definitions
-            .get(state)
-            .is_some_and(|d| d.exits.is_empty())
-    }
-
     pub fn is_blocking_state(&self, state: &str) -> bool {
         self.blocking_states.iter().any(|s| s == state)
     }

@@ -222,18 +222,6 @@ impl Database {
         })
     }
 
-    pub fn get_children(&self, parent_id: &str) -> Result<Vec<Task>> {
-        self.with_conn(|conn| {
-            rows(
-                conn,
-                "SELECT t.* FROM live_tasks t JOIN dependencies d ON t.id = d.to_task_id
-                 WHERE d.from_task_id = ?1 AND d.dep_type = 'contains' ORDER BY t.created_at",
-                params![parent_id],
-                parse_task_row,
-            )
-        })
-    }
-
     /// All tasks this one waits for, done or not.
     pub fn get_blockers(&self, task_id: &str, deps: &DependenciesConfig) -> Result<Vec<String>> {
         self.with_conn(|conn| {
@@ -324,7 +312,7 @@ impl Database {
         })
     }
 
-    /// The tasks reached from this one, the nearest first. `depth` is the number of steps, -1 for all of them.
+    /// The tasks reached from this one, the nearest first, those of one step in the order their links were made. `depth` is the number of steps, -1 for all of them.
     pub fn walk(
         &self,
         task_id: &str,
@@ -340,7 +328,7 @@ impl Database {
         };
         let sql = format!(
             "SELECT {there} FROM dependencies
-             WHERE {here} = ?1 AND dep_type IN (SELECT value FROM json_each(?2))"
+             WHERE {here} = ?1 AND dep_type IN (SELECT value FROM json_each(?2)) ORDER BY rowid"
         );
         let types = json_list(&types);
         self.with_conn(|conn| {
