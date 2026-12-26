@@ -57,7 +57,8 @@ impl Database {
     }
 
     /// Fills an empty store: all of the snapshot comes in, or nothing. It is held to the same rules as a change:
-    /// what the settings do not know, a link to nowhere and a circle are refused.
+    /// what the settings do not know, a link to nowhere, a circle and an item that lacks what the gates ask for
+    /// are refused.
     pub fn import(&self, snapshot: &Snapshot) -> Result<()> {
         if snapshot.schema_version != SCHEMA_VERSION {
             bail!(
@@ -106,6 +107,7 @@ impl Database {
             if let Some(item) = graph::circle(conn)? {
                 bail!("the links close a circle, at {item} or before it");
             }
+            self.check_all_gates()?;
             search::index_all(conn, &self.config)
         })
     }

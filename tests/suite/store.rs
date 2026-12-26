@@ -1,6 +1,6 @@
 //! The way in for many callers at once.
 
-use crate::common::{Caller, agent, id};
+use crate::common::{Caller, agent, id, whole};
 use pensum::config::Config;
 use pensum::db::Database;
 use pensum::error::{ErrorCode, ToolError};
@@ -56,7 +56,7 @@ impl Server {
 }
 
 fn epic(title: &str) -> Value {
-    json!({ "kind": "epic", "title": title, "priority": 2, "belongs_to": "Alpha" })
+    json!({ "kind": "epic", "title": title, "priority": 2, "belongs_to": "Alpha", "purpose": "p", "memories": ["m"] })
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -119,9 +119,15 @@ async fn changes_written_together_fail_and_succeed_by_themselves() {
 async fn a_bulk_update_changes_what_it_can_and_names_the_rest() {
     let server = server("bulk").await;
     let place = id(&server.ok("create", epic("e")).await);
+    let goal = id(&server.ok("create", epic("goal")).await);
     let mut ids = Vec::new();
     for title in ["a", "b", "c"] {
-        let args = json!({ "kind": "task", "title": title, "priority": 1, "belongs_to": place });
+        let mut args =
+            json!({ "kind": "task", "title": title, "priority": 1, "belongs_to": place });
+        let more = whole("task", &goal);
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
         ids.push(id(&server.ok("create", args).await));
     }
     let args =

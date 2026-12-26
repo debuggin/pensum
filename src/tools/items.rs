@@ -5,7 +5,7 @@ use super::{
     number_arg, one_or_more, one_or_more_of, project, require_string, text_arg,
 };
 use crate::config::{Config, a};
-use crate::db::{Database, Direction, ItemChange, ListQuery, NewItem};
+use crate::db::{Database, Direction, ItemChange, ListQuery, NewItem, Updated};
 use crate::error::ToolError;
 use crate::store::Store;
 use crate::types::{Author, Item, Neighbour, Urgency};
@@ -13,6 +13,7 @@ use anyhow::Result;
 use rmcp::model::Tool;
 use serde_json::{Map, Value, json};
 
+pub const CREATE: &str = "create";
 pub const BULK_UPDATE: &str = "bulk_update";
 
 /// How many items a list has unless more are asked for.
@@ -37,7 +38,16 @@ pub fn get_tools(config: &Config) -> Vec<Tool> {
         .iter()
         .map(|(name, kind)| {
             let fields: Vec<&str> = kind.fields.keys().map(String::as_str).collect();
-            format!("{name} ({}; has {})", kind.help, fields.join(", "))
+            let gates = config.gates_of(name, &states.new);
+            let needs: Vec<&str> = gates
+                .flat_map(|gate| gate.needs.iter().map(|need| need.subject().as_str()))
+                .collect();
+            let needs = if needs.is_empty() {
+                String::new()
+            } else {
+                format!("; cannot be without {}", needs.join(", "))
+            };
+            format!("{name} ({}; has {}{needs})", kind.help, fields.join(", "))
         })
         .collect();
     let state = |description: &str| json!({ "type": "string", "enum": states.names(), "description": description });
@@ -113,7 +123,7 @@ pub fn get_tools(config: &Config) -> Vec<Tool> {
 
     vec![
         make_tool(
-            "create",
+            CREATE,
             "Make an item with everything it needs, in one call. The store gives it its id.",
             create,
             &["kind", "title", "priority", &place.name],
@@ -144,6 +154,12 @@ pub fn get_tools(config: &Config) -> Vec<Tool> {
                     flag_arg("Only what waits for something unfinished"),
                 ),
                 ("claimed", flag_arg("Only what somebody holds")),
+                (
+                    "lacking",
+                    flag_arg(
+                        "Only what lacks something that is asked of it, with what puts it right",
+                    ),
+                ),
                 ("kind", one_or_more_of(&kinds, "Only these kinds")),
                 (
                     "state",
@@ -338,16 +354,15 @@ pub fn create(db: &Database, author: &Author, args: &Value) -> Result<Value> {
     let (order, place) = (&config.links.order, &config.links.place);
     let new = NewItem {
         kind: require_string(args, "kind")?,
-        title: require_string(args, "title")?,
-        priority: get_number(args, "priority").unwrap_or_default(),
-        place: require_string(args, &place.name)?,
+        title: get_string(args, "title").unwrap_or_default(),
+        priority: get_number(args, "priority"),
+        place: get_string(args, &place.name),
         needs: get_strings(args, &order.name).unwrap_or_default(),
         needed_by: get_strings(args, &order.back).unwrap_or_default(),
         memories: get_strings(args, "memories").unwrap_or_default(),
         fields: fields(config, args)?,
     };
-    let item = db.create(author, new)?;
-    Ok(Value::Object(short(db, &item)?))
+    changed(db, db.create(author, new)?)
 }
 
 pub fn get(db: &Database, args: &Value) -> Result<Value> {
@@ -367,6 +382,7 @@ pub fn list(db: &Database, args: &Value) -> Result<Value> {
         claimed: get_bool(args, "claimed"),
         ready: get_bool(args, "ready"),
         blocked: get_bool(args, "blocked"),
+        lacking: get_bool(args, "lacking"),
     })?;
     let limit = get_number(args, "limit").unwrap_or(LIMIT).max(0) as usize;
     let offset = get_number(args, "offset").unwrap_or(0).max(0) as usize;
@@ -375,7 +391,14 @@ pub fn list(db: &Database, args: &Value) -> Result<Value> {
         .skip(offset)
         .take(limit)
         .map(|listed| {
-            line(db, &listed.item, &listed.urgency, &listed.blocked_by).map(Value::Object)
+            let mut line = line(db, &listed.item, &listed.urgency, &listed.blocked_by)?;
+            if let Some(missing) = &listed.missing {
+                line.insert(
+                    "missing".to_string(),
+                    json!({ "lacks": missing.lacks, "put_right": missing.put_right }),
+                );
+            }
+            Ok(Value::Object(line))
         })
         .collect::<Result<Vec<Value>>>()?;
     Ok(json!({ "total": found.len(), "offset": offset, "items": items }))
@@ -403,14 +426,22 @@ pub fn update(db: &Database, author: &Author, args: &Value) -> Result<Value> {
         reason: get_string(args, "reason"),
         force: get_bool(args, "force"),
     };
-    let updated = db.update(author, &require_string(args, "id")?, change)?;
+    changed(db, db.update(author, &require_string(args, "id")?, change)?)
+}
+
+/// A changed item with what followed from it.
+fn changed(db: &Database, updated: Updated) -> Result<Value> {
     let mut answer = short(db, &updated.item)?;
-    if !updated.finished_with_it.is_empty() {
-        let finished = updated
-            .finished_with_it
-            .iter()
-            .map(|item| json!({ "id": item.id, "title": item.title, "state": item.state }));
-        answer.insert("finished_with_it".to_string(), finished.collect());
+    for (key, items) in [
+        ("finished_with_it", &updated.finished_with_it),
+        ("opened_with_it", &updated.opened_with_it),
+    ] {
+        if !items.is_empty() {
+            let items = items
+                .iter()
+                .map(|item| json!({ "id": item.id, "title": item.title, "state": item.state }));
+            answer.insert(key.to_string(), items.collect());
+        }
     }
     if !updated.can_start_now.is_empty() {
         answer.insert("can_start_now".to_string(), json!(updated.can_start_now));

@@ -1,21 +1,23 @@
 //! Items: making and changing them, and what follows when one is finished.
 
+use super::graph::Direction;
 use super::memories::Of;
 use super::{Change, Database, ids, json_list, projects, rows, run, search};
-use crate::config::{REASON, a};
+use crate::config::a;
 use crate::error::{ErrorCode, ToolError};
 use crate::types::{Author, Item};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, Row, params};
+use std::collections::HashSet;
 
 /// What a new item is made from.
 #[derive(Debug, Default)]
 pub struct NewItem {
     pub kind: String,
     pub title: String,
-    pub priority: i64,
+    pub priority: Option<i64>,
     /// The id of the item it stands in, or the name of the project.
-    pub place: String,
+    pub place: Option<String>,
     /// What it waits for.
     pub needs: Vec<String>,
     /// What waits for it.
@@ -45,6 +47,8 @@ pub struct Updated {
     pub item: Item,
     /// What it stands in and was finished with it, because all it holds is finished now.
     pub finished_with_it: Vec<Item>,
+    /// What it stands in and was opened again, because it holds something unfinished now.
+    pub opened_with_it: Vec<Item>,
     /// The work that waited for them and can start now.
     pub can_start_now: Vec<String>,
 }
@@ -97,14 +101,6 @@ impl Change<'_> {
         .into())
     }
 
-    fn field(&self, item: i64, field: &str) -> Result<Option<String>> {
-        Ok(self
-            .conn
-            .prepare_cached("SELECT text FROM fields WHERE item = ?1 AND field = ?2")?
-            .query_row(params![item, field], |row| row.get(0))
-            .optional()?)
-    }
-
     fn put_field(&self, item: i64, field: &str, text: &str) -> Result<()> {
         if text.trim().is_empty() {
             run(
@@ -122,9 +118,9 @@ impl Change<'_> {
         Ok(())
     }
 
-    fn set_fields(&self, item: &Item, fields: &[(String, String)]) -> Result<()> {
+    fn set_fields(&self, db: &Database, item: &Item, fields: &[(String, String)]) -> Result<()> {
         for (field, text) in fields {
-            let old = self.field(item.number, field)?;
+            let old = db.field(item.number, field)?;
             let new = (!text.trim().is_empty()).then_some(text.as_str());
             if old.as_deref() != new {
                 self.put_field(item.number, field, text)?;
@@ -149,7 +145,8 @@ impl Change<'_> {
         }
     }
 
-    /// Brings an item into a state, if a way leads there and it has what the gates ask for.
+    /// Brings an item into a state, if a way leads there. Whether it has what the gates ask for there is looked at when
+    /// all of the change is made.
     fn set_state(&self, db: &Database, item: &Item, to: &str, force: bool) -> Result<()> {
         let states = &self.config.states;
         let refuse = |why: String| Err(ToolError::invalid_value("state", why).into());
@@ -194,7 +191,6 @@ impl Change<'_> {
         } else {
             None
         };
-        self.check_gates(item, to)?;
         run(
             self.conn,
             "UPDATE items SET state = ?2, holder = ?3 WHERE number = ?1",
@@ -203,67 +199,85 @@ impl Change<'_> {
         self.record(item.number, "state", Some(&item.state), Some(to))
     }
 
-    fn check_gates(&self, item: &Item, to: &str) -> Result<()> {
-        let mut missing = Vec::new();
-        for gate in &self.config.gates {
-            if gate.state != to || !gate.kinds.contains(&item.kind) {
-                continue;
-            }
-            let mut lacks = Vec::new();
-            for need in &gate.needs {
-                let there = if need == REASON {
-                    self.reason.is_some_and(|reason| !reason.trim().is_empty())
-                } else {
-                    self.field(item.number, need)?.is_some()
-                };
-                if !there {
-                    lacks.push(need.as_str());
-                }
-            }
-            if !lacks.is_empty() {
-                missing.push(format!("{} ({})", lacks.join(", "), gate.why));
-            }
-        }
-        if missing.is_empty() {
-            return Ok(());
-        }
-        Err(ToolError::new(
-            ErrorCode::GateNotMet,
-            format!("{} cannot be {to} without {}", item.id, missing.join("; ")),
-        )
-        .into())
-    }
-
-    /// Finishes what an item stands in when all it holds is finished, and so on upwards: as done if anything in it
-    /// was done, else as not needed.
-    fn finish_places(&self, db: &Database, item: &Item) -> Result<Vec<Item>> {
+    /// Brings what an item stands in, and on upwards, into the state that follows from what it holds: open while
+    /// anything in it is, else done if anything in it was done, else not needed. What holds nothing is not done; it
+    /// can be closed by hand. Returns what changed.
+    fn settle(&self, db: &Database, mut place: Option<i64>) -> Result<Vec<Item>> {
         let states = &self.config.states;
-        let change = Change {
-            reason: Some("all that it holds is finished"),
-            ..*self
-        };
-        let mut finished = Vec::new();
-        let mut place = item.place;
+        let mut settled = Vec::new();
         while let Some(number) = place {
             let holder = self.item(number)?;
-            let (open, done): (bool, bool) = self
-                .conn
-                .prepare_cached(
-                    "SELECT COALESCE(MAX(state NOT IN (?2, ?3)), 0), COALESCE(MAX(state = ?2), 0)
-                     FROM items WHERE place = ?1",
-                )?
-                .query_row(params![number, states.done, states.dropped], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?;
-            if open || states.is_finished(&holder.state) {
+            let held = db.neighbours(number, Direction::Below)?;
+            let (to, why) = if held.iter().any(|item| !states.is_finished(&item.state)) {
+                (&states.new, "something that it holds is not finished")
+            } else if held.iter().any(|item| item.state == states.done) {
+                (&states.done, "all that it holds is finished")
+            } else if !held.is_empty() {
+                (&states.dropped, "all that it holds is finished")
+            } else {
+                (&states.new, "it holds nothing")
+            };
+            let finished = states.is_finished(&holder.state);
+            let stays = holder.state == *to
+                || (*to == states.new && !finished)
+                || (held.is_empty() && holder.state == states.dropped);
+            if stays {
                 break;
             }
-            let to = if done { &states.done } else { &states.dropped };
-            change.set_state(db, &holder, to, false)?;
+            let change = Change {
+                reason: Some(why),
+                ..*self
+            };
+            if finished && *to != states.new {
+                // From one finished state to the other it goes by way of the first.
+                change.set_state(db, &holder, &states.new, false)?;
+            }
+            change.set_state(db, &self.item(number)?, to, false)?;
+            let holder = self.item(number)?;
+            db.check_gates(&holder, true)?;
             place = holder.place;
-            finished.push(self.item(number)?);
+            settled.push(holder);
         }
-        Ok(finished)
+        Ok(settled)
+    }
+
+    /// What follows for others when an item was made, moved, or came into another state: `before` is how it was.
+    fn follow(&self, db: &Database, before: Option<&Item>, item: Item) -> Result<Updated> {
+        let states = &self.config.states;
+        let mut settled = Vec::new();
+        let old_place = before.and_then(|before| before.place);
+        if old_place != item.place {
+            settled = self.settle(db, old_place)?;
+        }
+        if before.is_none_or(|before| before.state != item.state || before.place != item.place) {
+            settled.extend(self.settle(db, item.place)?);
+        }
+        // One that changed twice stands there once, as it is now.
+        let mut seen = HashSet::new();
+        settled.retain(|item| seen.insert(item.number));
+        for item in &mut settled {
+            *item = self.item(item.number)?;
+        }
+        let (finished_with_it, opened_with_it): (Vec<Item>, Vec<Item>) = settled
+            .into_iter()
+            .partition(|item| states.is_finished(&item.state));
+        let mut finished: Vec<i64> = finished_with_it.iter().map(|item| item.number).collect();
+        if states.is_finished(&item.state)
+            && before.is_some_and(|before| !states.is_finished(&before.state))
+        {
+            finished.push(item.number);
+        }
+        let can_start_now = if finished.is_empty() {
+            Vec::new()
+        } else {
+            self.freed_by(db, &finished)?
+        };
+        Ok(Updated {
+            item,
+            finished_with_it,
+            opened_with_it,
+            can_start_now,
+        })
     }
 
     /// The new work that waited for one of these, or stands in something that did, and waits for nothing now.
@@ -293,13 +307,14 @@ impl Change<'_> {
 
 impl Database {
     /// Makes an item with everything it is given: all of it, or nothing.
-    pub fn create(&self, author: &Author, new: NewItem) -> Result<Item> {
+    pub fn create(&self, author: &Author, new: NewItem) -> Result<Updated> {
         self.change(author, None, |change| {
             let names = new.fields.iter().map(|(field, _)| field.as_str());
             change.config.check_fields(&new.kind, names)?;
+            let (priority, place) = self.check_given(&new)?;
             change.check_title(&new.title)?;
-            change.check_priority(new.priority)?;
-            let (project, holder) = change.place(&new.kind, &new.place)?;
+            change.check_priority(priority)?;
+            let (project, holder) = change.place(&new.kind, place)?;
             let prefix = projects::by_number(change.conn, project)?.prefix;
             let (id, long_id) = ids::new_ids(change.conn, &prefix)?;
             run(
@@ -314,7 +329,7 @@ impl Database {
                     new.kind,
                     new.title,
                     change.config.states.new,
-                    new.priority
+                    priority
                 ],
             )?;
             let item = change.item(change.conn.last_insert_rowid())?;
@@ -330,7 +345,8 @@ impl Database {
                 change.add_need(&ids::find(change.conn, waiting)?, &item)?;
             }
             search::index(change.conn, change.config, item.number)?;
-            Ok(item)
+            self.check_gates(&item, true)?;
+            change.follow(self, None, item)
         })
     }
 
@@ -360,7 +376,7 @@ impl Database {
                 let (old, new) = (item.priority.to_string(), priority.to_string());
                 change.record(item.number, "priority", Some(&old), Some(&new))?;
             }
-            change.set_fields(&item, &wanted.fields)?;
+            change.set_fields(self, &item, &wanted.fields)?;
             if wanted.title.is_some() || !wanted.fields.is_empty() {
                 search::index(change.conn, change.config, item.number)?;
             }
@@ -373,21 +389,20 @@ impl Database {
             if let Some(state) = &wanted.state {
                 change.set_state(self, &item, state, wanted.force)?;
             }
-            let was_finished = change.config.states.is_finished(&item.state);
-            let item = change.item(item.number)?;
-            let mut updated = Updated {
-                finished_with_it: Vec::new(),
-                can_start_now: Vec::new(),
-                item,
-            };
-            if !was_finished && change.config.states.is_finished(&updated.item.state) {
-                updated.finished_with_it = change.finish_places(self, &updated.item)?;
-                let finished = updated.finished_with_it.iter().chain([&updated.item]);
-                let finished: Vec<i64> = finished.map(|item| item.number).collect();
-                updated.can_start_now = change.freed_by(self, &finished)?;
-            }
-            Ok(updated)
+            let before = item;
+            let item = change.item(before.number)?;
+            self.check_gates(&item, item.state != before.state)?;
+            change.follow(self, Some(&before), item)
         })
+    }
+
+    /// One text of an item.
+    pub(super) fn field(&self, item: i64, field: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT text FROM fields WHERE item = ?1 AND field = ?2")?
+            .query_row(params![item, field], |row| row.get(0))
+            .optional()?)
     }
 
     /// The texts of an item, in the order of the settings.

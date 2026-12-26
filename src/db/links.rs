@@ -195,6 +195,7 @@ impl Database {
     ) -> Result<Linked> {
         self.change(author, reason, |change| {
             let mut linked = Linked::default();
+            let mut ends = Vec::new();
             for item in items {
                 let item = ids::find(change.conn, item)?;
                 for needed in needs {
@@ -204,9 +205,14 @@ impl Database {
                     } else {
                         &mut linked.unchanged
                     };
-                    list.push((item.id.clone(), needed.id));
+                    list.push((item.id.clone(), needed.id.clone()));
+                    ends.push(needed);
                 }
+                ends.push(item);
             }
+            ends.sort_by_key(|end| end.number);
+            ends.dedup_by_key(|end| end.number);
+            self.check_links(&ends)?;
             Ok(linked)
         })
     }

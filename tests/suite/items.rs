@@ -150,58 +150,6 @@ fn an_epic_is_not_claimed() {
 }
 
 #[test]
-fn finishing_needs_what_the_gates_ask_for() {
-    let caller = Caller::new();
-    let epic = caller.make("epic", "e", "Alpha");
-    let task = caller.make("task", "t", &epic);
-    let told = caller.refused("update", json!({ "id": task, "state": "completed" }));
-    assert!(told.contains("implementation, commits"), "{told}");
-    let told = caller.refused(
-        "update",
-        json!({ "id": task, "state": "completed", "implementation": "built" }),
-    );
-    assert!(told.contains("without commits ("), "{told}");
-    // What was refused is refused whole.
-    assert!(caller.get(&task).get("implementation").is_none());
-    assert_eq!(caller.complete(&task)["state"], "completed");
-
-    let bug = caller.make("bug", "b", &epic);
-    let told = caller.refused(
-        "update",
-        json!({ "id": bug, "state": "completed", "commits": "abc1234" }),
-    );
-    assert!(
-        told.contains("defect, failing_before, passing_after"),
-        "{told}"
-    );
-
-    let other = caller.make("task", "o", &epic);
-    for args in [
-        json!({ "id": other, "state": "closed" }),
-        json!({ "id": other, "state": "closed", "reason": " " }),
-    ] {
-        assert!(caller.refused("update", args).contains("without reason"));
-    }
-    caller.close(&other);
-    assert_eq!(caller.get(&other)["reason"], "not needed");
-}
-
-#[test]
-fn a_gate_changed_in_the_file_changes_what_is_refused() {
-    let caller = Caller::with(
-        "gates:\n  - { state: claimed, kinds: [task], needs: [design], why: Think first }\n",
-    );
-    caller.ok("create_project", json!({ "name": "Alpha", "prefix": "al" }));
-    let epic = caller.make("epic", "e", "Alpha");
-    let task = caller.make("task", "t", &epic);
-    let told = caller.refused("claim", json!({ "id": task }));
-    assert!(told.contains("design (Think first)"), "{told}");
-    caller.ok("update", json!({ "id": task, "design": "so" }));
-    caller.ok("claim", json!({ "id": task }));
-    caller.ok("update", json!({ "id": task, "state": "completed" }));
-}
-
-#[test]
 fn only_the_ways_in_the_settings_lead_from_state_to_state() {
     let caller = Caller::new();
     let epic = caller.make("epic", "e", "Alpha");

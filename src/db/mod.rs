@@ -2,6 +2,7 @@
 
 mod authors;
 mod comments;
+mod gates;
 mod graph;
 mod history;
 mod ids;

@@ -159,7 +159,10 @@ pub fn checked(tool: &Tool, args: Value) -> Result<Value> {
             return Err(ToolError::invalid_value(key, format!("{key} {why}")).into());
         }
     }
-    let required = schema["required"].as_array().into_iter().flatten();
+    // What a new item of a known kind lacks is told by the gates, with all else they ask for.
+    let asked_later = tool.name == items::CREATE && args.contains_key("kind");
+    let required = schema["required"].as_array().filter(|_| !asked_later);
+    let required = required.into_iter().flatten();
     let missing: Vec<&str> = required
         .filter_map(Value::as_str)
         .filter(|key| !args.contains_key(*key))

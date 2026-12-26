@@ -13,7 +13,7 @@ What others wait for counts as urgent as the most urgent of them; that is worked
 The memories an epic or a project names hold for everything in it, and each item lists all that hold for it, with where
 each comes from. Every change is kept in the history with its author, its time and its reason.
 
-The kinds, their fields, the names of the links and states, the priorities and what an item must have to be finished all
+The kinds, their fields, the names of the links and states, the priorities and the gates, which say what an item must have, all
 stand in one [settings file](config/pensum.yaml).
 
 ## Run
@@ -56,7 +56,7 @@ of others. Every request stands for itself: after a restart clients go on withou
 | `update_project` | Changes the name or the memories of a project |
 | `create` | Makes an item with its fields, place, links and memories |
 | `get` | Reads one item whole, with the memories that hold for it and its comments |
-| `list` | Lists items: what can start, what waits, what is claimed, or by kind, state, place, link and memory |
+| `list` | Lists items: what can start, what waits, what is claimed, what lacks something the gates ask for, or by kind, state, place, link and memory |
 | `claim` | Takes an item to work on it, and returns it whole |
 | `update` | Changes the fields, the place, the memories, the priority or the state of an item |
 | `bulk_update` | Brings several items into one state |

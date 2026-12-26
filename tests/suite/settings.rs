@@ -81,6 +81,26 @@ fn what_is_wrong_is_refused_with_its_line_and_the_reason() {
             "asks a bug for 'design'",
         ),
         (
+            "    completed: [open]",
+            "    completed: [closed]",
+            "no way leads from 'completed' to 'open'",
+        ),
+        (
+            "needs: [makes_possible]",
+            "needs: [holds]",
+            "asks a task for 'holds'",
+        ),
+        (
+            "needs: [{ every: holds, in: [completed, closed] }, { some",
+            "needs: [{ every: purpose, in: [completed, closed] }, { some",
+            "asks an epic for the link 'purpose'",
+        ),
+        (
+            "{ some: holds, in: [completed] }",
+            "{ some: holds, in: [finished] }",
+            "'finished' is no state",
+        ),
+        (
             "- { state: closed, kinds: [epic",
             "- { state: closed, kinds: [chore",
             "'chore' is no kind",
@@ -127,6 +147,7 @@ fn a_section_that_does_not_go_with_a_built_in_one_is_refused() {
 }
 
 const WITH_A_RISK: &str = "
+gates: []
 kinds:
   epic:
     help: Organises
@@ -196,7 +217,7 @@ fn opened(path: &std::path::Path, settings: &str) -> anyhow::Result<Caller> {
 fn a_store_goes_on_with_a_field_more_and_not_with_one_less_that_has_texts() {
     let path = file("fields");
     let task = {
-        let caller = opened(&path, "").unwrap();
+        let caller = opened(&path, "gates: []").unwrap();
         caller.ok("create_project", json!({ "name": "Alpha", "prefix": "al" }));
         let epic = caller.make("epic", "e", "Alpha");
         caller.make_with("task", "t", &epic, json!({ "description": "a kettle" }))
@@ -208,7 +229,7 @@ fn a_store_goes_on_with_a_field_more_and_not_with_one_less_that_has_texts() {
         assert_eq!(found["items"][0]["id"], json!(task));
         caller.ok("update", json!({ "id": task, "risk": "steam" }));
     }
-    let Err(e) = opened(&path, "") else {
+    let Err(e) = opened(&path, "gates: []") else {
         panic!("the store was opened without a field it has texts in");
     };
     assert!(
@@ -221,7 +242,7 @@ fn a_store_goes_on_with_a_field_more_and_not_with_one_less_that_has_texts() {
 fn a_store_with_a_state_or_priority_the_settings_lack_is_refused() {
     let path = file("levels");
     {
-        let caller = opened(&path, "").unwrap();
+        let caller = opened(&path, "gates: []").unwrap();
         caller.ok("create_project", json!({ "name": "Alpha", "prefix": "al" }));
         caller.make("epic", "e", "Alpha");
     }

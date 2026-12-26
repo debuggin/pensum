@@ -60,7 +60,7 @@ fn text(snapshot: &Snapshot) -> Value {
 }
 
 fn empty() -> Caller {
-    Caller::with("")
+    Caller::with("gates: []")
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn an_export_that_breaks_a_rule_is_refused_whole() {
 fn an_export_goes_through_a_file() {
     let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("exports-{}", std::process::id()));
-    let settings = format!("export_dir: '{}'\n", folder.display());
+    let settings = format!("gates: []\nexport_dir: '{}'\n", folder.display());
     let old = Caller::with(&settings);
     old.ok("create_project", json!({ "name": "Alpha", "prefix": "al" }));
     old.make("epic", "e", "Alpha");

@@ -123,8 +123,10 @@ mod tests {
         NewItem {
             kind: "epic".into(),
             title: title.into(),
-            priority: 2,
-            place: "Alpha".into(),
+            priority: Some(2),
+            place: Some("Alpha".into()),
+            memories: vec!["m".into()],
+            fields: vec![("purpose".into(), "p".into())],
             ..Default::default()
         }
     }
@@ -132,7 +134,7 @@ mod tests {
     fn store_with_one() -> (Database, Item) {
         let db = Database::open_in_memory(Arc::new(Config::default())).unwrap();
         db.create_project(&agent(), "Alpha", "al", &[]).unwrap();
-        let first = db.create(&agent(), epic("first")).unwrap();
+        let first = db.create(&agent(), epic("first")).unwrap().item;
         (db, first)
     }
 

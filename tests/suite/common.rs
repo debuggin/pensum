@@ -31,9 +31,18 @@ impl Caller {
         }
     }
 
-    /// With the project Alpha and nothing in it.
+    /// With the project Alpha and nothing in it, and no gates, so that a test makes only what it is about.
     pub fn new() -> Self {
-        let caller = Self::with("");
+        Self::with_alpha("gates: []")
+    }
+
+    /// With the project Alpha and the settings as they are built in.
+    pub fn with_gates() -> Self {
+        Self::with_alpha("")
+    }
+
+    pub fn with_alpha(settings: &str) -> Self {
+        let caller = Self::with(settings);
         caller.ok("create_project", json!({ "name": "Alpha", "prefix": "al" }));
         caller
     }
@@ -79,6 +88,11 @@ impl Caller {
         id(&self.ok("create", args))
     }
 
+    /// Makes an item with all that the built-in gates ask of its kind.
+    pub fn make_whole(&self, kind: &str, title: &str, place: &str, makes_possible: &str) -> String {
+        self.make_with(kind, title, place, whole(kind, makes_possible))
+    }
+
     pub fn get(&self, id: &str) -> Value {
         self.ok("get", json!({ "id": id }))
     }
@@ -104,6 +118,17 @@ impl Caller {
             "update",
             json!({ "id": id, "state": "closed", "reason": "not needed" }),
         )
+    }
+}
+
+/// What the built-in gates ask of a new item beside its title, priority and place.
+pub fn whole(kind: &str, makes_possible: &str) -> Value {
+    match kind {
+        "epic" => json!({ "purpose": "p", "memories": ["m"] }),
+        "bug" => json!({ "symptom": "s", "makes_possible": makes_possible }),
+        _ => {
+            json!({ "description": "d", "design": "e", "acceptance": "a", "makes_possible": makes_possible })
+        }
     }
 }
 

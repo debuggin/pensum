@@ -2,6 +2,7 @@
 
 use super::items::parse_item;
 use super::{Conditions, Database, json_list, rows};
+use crate::error::Missing;
 use crate::types::{Item, Urgency};
 use anyhow::Result;
 use std::collections::BTreeMap;
@@ -26,6 +27,8 @@ pub struct ListQuery {
     pub ready: bool,
     /// Only what is not finished and waits for something.
     pub blocked: bool,
+    /// Only what lacks something that the gates ask for.
+    pub lacking: bool,
 }
 
 /// An item in a list.
@@ -34,6 +37,8 @@ pub struct Listed {
     pub item: Item,
     pub urgency: Urgency,
     pub blocked_by: Vec<String>,
+    /// What it lacks, when that was asked.
+    pub missing: Option<Missing>,
 }
 
 impl Database {
@@ -114,10 +119,17 @@ impl Database {
                 }),
                 blocked_by: blockers.remove(&item.number).unwrap_or_default(),
                 item,
+                missing: None,
             })
             .filter(|listed| !query.ready || listed.blocked_by.is_empty())
             .filter(|listed| !query.blocked || !listed.blocked_by.is_empty())
             .collect();
+        if query.lacking {
+            for listed in &mut listed {
+                listed.missing = self.missing(&listed.item, false, |_| true)?;
+            }
+            listed.retain(|listed| listed.missing.is_some());
+        }
         if query.ready {
             let stages = self.stages()?;
             listed.sort_by_key(|listed| {

@@ -19,7 +19,7 @@ pub const CONFIG_PATH_VAR: &str = "PENSUM_CONFIG_PATH";
 
 /// What an item has whatever its kind, the arguments beside it, and the columns the search table keeps for itself. No
 /// field or link can bear one of these names.
-const TAKEN: [&str; 28] = [
+const TAKEN: [&str; 31] = [
     "id",
     "ids",
     "long_id",
@@ -48,6 +48,9 @@ const TAKEN: [&str; 28] = [
     "author",
     "can_start_now",
     "finished_with_it",
+    "opened_with_it",
+    "lacking",
+    "missing",
 ];
 
 #[derive(Debug, Clone)]
@@ -151,18 +154,57 @@ impl States {
     }
 }
 
-/// What an item of these kinds must have to go into a state.
+/// What an item of these kinds must have to be in a state.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Gate {
-    pub state: String,
+    /// None: in every state, from the first moment on.
+    pub state: Option<String>,
     pub kinds: Vec<String>,
-    /// Fields of the kind, or `reason`.
-    pub needs: Vec<String>,
+    pub needs: Vec<Need>,
     pub why: String,
 }
 
-/// The reason given with a change, as a gate asks for it.
+/// One thing that a gate asks for.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(
+    untagged,
+    deny_unknown_fields,
+    expecting = "a need is a name, { every: <link>, in: [<states>] } or { some: <link>, in: [<states>] }"
+)]
+pub enum Need {
+    /// A field of the kind that is filled, a link of which there is at least one, or what every kind can have.
+    Name(String),
+    /// All that this link leads to is in one of these states.
+    Every {
+        every: String,
+        #[serde(rename = "in")]
+        states: Vec<String>,
+    },
+    /// At least one that this link leads to is in one of these states.
+    Some {
+        some: String,
+        #[serde(rename = "in")]
+        states: Vec<String>,
+    },
+}
+
+impl Need {
+    /// The name of what it is about.
+    pub fn subject(&self) -> &String {
+        match self {
+            Self::Name(name) => name,
+            Self::Every { every, .. } => every,
+            Self::Some { some, .. } => some,
+        }
+    }
+}
+
+/// What a gate can ask of every kind: the title, the priority, the item's own memories, and the reason given with the
+/// change into the state it is in.
+pub const TITLE: &str = "title";
+pub const PRIORITY: &str = "priority";
+pub const MEMORIES: &str = "memories";
 pub const REASON: &str = "reason";
 
 impl Default for Config {
@@ -329,12 +371,15 @@ impl Config {
                 ));
             }
         }
-        // What organises others goes from the first state to a finished one when all it holds is finished.
+        // What organises others goes from the first state to a finished one when all it holds is finished, and back
+        // when something in it is not finished any more.
         for (from, to) in [
             (&states.new, &states.held),
             (&states.new, &states.done),
             (&states.new, &states.dropped),
             (&states.held, &states.done),
+            (&states.done, &states.new),
+            (&states.dropped, &states.new),
         ] {
             if !states.ways_from(from).contains(to) {
                 return Err(Wrong::new(
@@ -355,20 +400,43 @@ impl Config {
                     ..Wrong::new(&["gates"], word, why)
                 })
             };
-            if !self.states.ways.contains_key(&gate.state) {
-                return wrong(&gate.state, format!("'{}' is no state", gate.state));
+            let linked = gate.needs.iter().flat_map(|need| match need {
+                Need::Name(_) => &[],
+                Need::Every { states, .. } | Need::Some { states, .. } => states.as_slice(),
+            });
+            let mut states = gate.state.iter().chain(linked);
+            if let Some(unknown) = states.find(|state| !self.states.ways.contains_key(*state)) {
+                return wrong(unknown, format!("'{unknown}' is no state"));
             }
             for kind in &gate.kinds {
                 let Some(definition) = self.kinds.get(kind) else {
                     return wrong(kind, format!("'{kind}' is no kind"));
                 };
-                let known =
-                    |need: &&String| *need == REASON || definition.fields.contains_key(*need);
+                let Links { order, place } = &self.links;
+                let is_link = |name: &String| {
+                    [&order.name, &order.back, &place.name].contains(&name)
+                        || (*name == place.back && definition.organises())
+                };
+                let known = |need: &&Need| match need {
+                    Need::Name(name) => {
+                        [TITLE, PRIORITY, MEMORIES, REASON].contains(&name.as_str())
+                            || definition.fields.contains_key(name)
+                            || is_link(name)
+                    }
+                    Need::Every { every: link, .. } | Need::Some { some: link, .. } => {
+                        is_link(link)
+                    }
+                };
                 if let Some(need) = gate.needs.iter().find(|need| !known(need)) {
+                    let name = need.subject();
+                    let what = match need {
+                        Need::Name(_) => "",
+                        _ => "the link ",
+                    };
                     return wrong(
-                        need,
+                        name,
                         format!(
-                            "a gate asks {} for '{need}', which it does not have",
+                            "a gate asks {} for {what}'{name}', which it does not have",
                             a(kind)
                         ),
                     );
@@ -376,6 +444,14 @@ impl Config {
             }
         }
         Ok(())
+    }
+
+    /// The gates that an item of a kind has to meet in a state.
+    pub fn gates_of<'a>(&'a self, kind: &'a str, state: &'a str) -> impl Iterator<Item = &'a Gate> {
+        self.gates.iter().filter(move |gate| {
+            gate.state.as_deref().is_none_or(|asked| asked == state)
+                && gate.kinds.iter().any(|asked| asked == kind)
+        })
     }
 
     pub fn kind(&self, name: &str) -> Result<&Kind> {
