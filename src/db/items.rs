@@ -2,7 +2,7 @@
 
 use super::memories::Of;
 use super::{Change, Database, ids, json_list, projects, rows, run, search};
-use crate::config::REASON;
+use crate::config::{REASON, a};
 use crate::error::{ErrorCode, ToolError};
 use crate::types::{Author, Item};
 use anyhow::Result;
@@ -173,8 +173,9 @@ impl Change<'_> {
         let holder = if to == states.held {
             if self.config.kind(&item.kind)?.organises() {
                 return refuse(format!(
-                    "{} is a {}: it has no work of its own, so nobody claims it. Claim something that it holds",
-                    item.id, item.kind
+                    "{} is {}: it has no work of its own, so nobody claims it. Claim something that it holds",
+                    item.id,
+                    a(&item.kind)
                 ));
             }
             let blockers = db.blockers_of(item)?;

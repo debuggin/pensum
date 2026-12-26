@@ -2,6 +2,7 @@
 
 use super::graph::{END, START, comes_before};
 use super::{Change, Database, ids, projects, run};
+use crate::config::a;
 use crate::error::{ErrorCode, ToolError};
 use crate::types::{Author, Item};
 use anyhow::Result;
@@ -78,7 +79,8 @@ impl Change<'_> {
                 return Err(ToolError::invalid_value(
                     name,
                     format!(
-                        "A {kind} stands in an item of the kind {}, not directly in a project",
+                        "What is {} stands in an item of the kind {}, not directly in a project",
+                        a(kind),
                         holders()
                     ),
                 )
@@ -105,9 +107,10 @@ impl Change<'_> {
             return Err(ToolError::invalid_value(
                 name,
                 format!(
-                    "{} is a {}, which cannot hold a {kind}; that stands in an item of the kind {}",
+                    "{} is {}, which cannot hold {}; that stands in an item of the kind {}",
                     holder.id,
-                    holder.kind,
+                    a(&holder.kind),
+                    a(kind),
                     holders()
                 ),
             )

@@ -31,7 +31,10 @@ fn every_field_of_another_kind_is_refused_with_the_kinds_own() {
             caller.refused("create", new),
         ] {
             assert!(
-                told.contains(&format!("A {kind} has no '{field}'")),
+                told.contains(&format!(
+                    "There is no '{field}' in {}",
+                    pensum::config::a(&kind)
+                )),
                 "{told}"
             );
             let own = &caller.db.config().kinds[&kind].fields;

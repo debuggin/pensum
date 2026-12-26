@@ -4,7 +4,7 @@ use super::{
     flag_arg, get_bool, get_number, get_string, get_strings, list_arg, make_reader, make_tool,
     number_arg, one_or_more, one_or_more_of, project, require_string, text_arg,
 };
-use crate::config::Config;
+use crate::config::{Config, a};
 use crate::db::{Database, Direction, ItemChange, ListQuery, NewItem};
 use crate::error::ToolError;
 use crate::store::Store;
@@ -93,7 +93,7 @@ pub fn get_tools(config: &Config) -> Vec<Tool> {
     for field in config.field_names() {
         let helps = config
             .owners(field)
-            .map(|(kind, field)| format!("Of a {kind}: {}", field.help));
+            .map(|(kind, field)| format!("Of {}: {}", a(kind), field.help));
         let help = helps.collect::<Vec<_>>().join(". ");
         let list = config.owners(field).any(|(_, field)| field.list);
         let schema = if list {

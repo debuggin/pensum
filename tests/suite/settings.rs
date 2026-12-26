@@ -163,7 +163,7 @@ fn a_field_added_to_one_kind_in_the_file_is_there_for_that_kind_only() {
     assert!(
         caller
             .refused("update", json!({ "id": bug, "risk": "x" }))
-            .contains("A bug has no 'risk'")
+            .contains("There is no 'risk' in a bug")
     );
     assert!(caller.get(&bug).get("risk").is_none());
     assert!(

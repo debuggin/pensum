@@ -24,7 +24,7 @@ pub use projects::ProjectView;
 pub use search::Found;
 pub use snapshot::Snapshot;
 
-use crate::config::Config;
+use crate::config::{Config, a};
 use crate::types::Author;
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OpenFlags, Params, Row, ToSql};
@@ -119,7 +119,10 @@ impl Database {
             "SELECT DISTINCT i.kind, f.field FROM fields f JOIN items i ON i.number = f.item",
         )? {
             if !config.kind(&kind)?.fields.contains_key(&field) {
-                bail!("{context}: it has texts in '{field}' of a {kind}, which is not defined");
+                bail!(
+                    "{context}: it has texts in '{field}' of {}, which is not defined",
+                    a(&kind)
+                );
             }
         }
         for (kind, place) in pairs(
@@ -131,7 +134,11 @@ impl Database {
             };
             if !fits {
                 let place = if place.is_empty() { "project" } else { &place };
-                bail!("{context}: a {kind} stands in a {place}, which cannot hold it");
+                bail!(
+                    "{context}: {} stands in {}, which cannot hold it",
+                    a(&kind),
+                    a(place)
+                );
             }
         }
         let levels: Vec<i64> = rows(

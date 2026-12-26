@@ -367,7 +367,10 @@ impl Config {
                 if let Some(need) = gate.needs.iter().find(|need| !known(need)) {
                     return wrong(
                         need,
-                        format!("a gate asks a {kind} for '{need}', which it does not have"),
+                        format!(
+                            "a gate asks {} for '{need}', which it does not have",
+                            a(kind)
+                        ),
                     );
                 }
             }
@@ -441,14 +444,16 @@ impl Config {
                 match own.iter().find(|(_, definition)| same(definition)) {
                     Some(counterpart) => {
                         format!(
-                            "A {kind} has no '{field}'; for that it has {}.",
+                            "There is no '{field}' in {}; for that it has {}.",
+                            a(kind),
                             told(counterpart)
                         )
                     }
                     None => {
                         let all: Vec<String> = own.iter().map(told).collect();
                         format!(
-                            "A {kind} has no '{field}', nor one like it; it has {}.",
+                            "There is no '{field}' in {}, nor one like it; it has {}.",
+                            a(kind),
                             all.join(", ")
                         )
                     }
@@ -457,6 +462,16 @@ impl Config {
             .collect();
         Err(ToolError::invalid_value(first, sentences.join(" ")).into())
     }
+}
+
+/// The name of a kind as a sentence has it: "an epic", "a task".
+pub fn a(kind: &str) -> String {
+    let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} {kind}")
 }
 
 /// A name that can be an argument of a tool and a column of the search table.
