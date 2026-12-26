@@ -32,15 +32,33 @@ only those tools are listed. An MCP client is told:
 
 ```json
 { "mcpServers": { "pensum": { "type": "http", "url": "http://127.0.0.1:8770/mcp",
-                              "headers": { "Authorization": "Bearer ${PENSUM_TOKEN}",
-                                           "Pensum-Runner": "${PENSUM_RUNNER}",
-                                           "Pensum-Model": "${PENSUM_MODEL}",
-                                           "Pensum-Conversation": "${PENSUM_CONVERSATION}" } } } }
+                              "headers": { "Authorization": "Bearer ${PENSUM_TOKEN}" } } } }
 ```
 
-The last three say who is calling, and a change without all of them is refused. They are given once for each agent, by
-whoever starts it; an agent that another one starts gets its own. A fourth, `Project`, names the project it works in; without it a call names it, unless there is only one. The runner is any text: only who starts the agents
-knows what it stands for. A person gives `Pensum-Person` instead of the three.
+### Who is calling
+
+Every change has an author: a runner, a model and a conversation. The program an agent runs in tells them by itself, so
+nobody sets anything for a single agent, and an agent that another one started is another author.
+
+- **Codex** sends all of it with each call. It shows an agent the tools from the start only with this in its
+  `config.toml`: `[features.code_mode]` and below it `direct_only_tool_namespaces = ["mcp__pensum"]`.
+- **Antigravity** sends the conversation, not the model; the author then says "model not told".
+- **Claude Code** sends only a number for each call. A hook tells the rest just before the call; it stands once in the
+  `settings.json` of each account. Without it a change is refused, and what only reads works.
+
+```json
+{ "hooks": { "PreToolUse": [ { "matcher": "mcp__pensum__.*", "hooks": [
+    { "type": "http", "url": "http://127.0.0.1:8770/caller",
+      "headers": { "Authorization": "Bearer $PENSUM_TOKEN" }, "allowedEnvVars": ["PENSUM_TOKEN"] } ] } ] } }
+```
+
+Of what the hook sends, the numbers of the call, the session and the subagent and the model are kept, in memory and for
+an hour. The runner is `claude-code`, `codex` or `antigravity`, unless the header `Pensum-Runner` names another: any text,
+which only who starts the agents has to understand.
+
+An agent of any other make gives all three in the headers `Pensum-Runner`, `Pensum-Model` and `Pensum-Conversation`, and
+a person gives `Pensum-Person` instead. The header `Project` names the project the caller works in; without it a call
+names it, unless there is only one.
 
 One task makes all changes, in the order they come, and answers when a change is on the disk. Changes that wait at the
 same time are written together, but each is made whole or not at all by itself. Questions are answered side by side, each

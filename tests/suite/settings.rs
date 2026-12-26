@@ -38,16 +38,25 @@ fn what_is_wrong_is_refused_with_its_line_and_the_reason() {
             "holds: [epic, chore]",
             "'chore', which is no kind",
         ),
-        ("      design: {", "      Design: {", "'Design' is no name"),
         (
-            "      design: {",
+            "      acceptance: {",
+            "      Acceptance: {",
+            "'Acceptance' is no name",
+        ),
+        (
+            "      acceptance: {",
             "      title: {",
             "every item has that already",
         ),
-        ("      design: {", "      commits: {", "duplicate"),
+        ("      acceptance: {", "      commits: {", "duplicate"),
+        (
+            "instead_of: [design]",
+            "instead_of: [defect]",
+            "'defect', which is a field itself",
+        ),
         (
             "order: { name: depends_on",
-            "order: { name: design",
+            "order: { name: acceptance",
             "something else already",
         ),
         (
@@ -77,8 +86,8 @@ fn what_is_wrong_is_refused_with_its_line_and_the_reason() {
         ),
         (
             "needs: [defect,",
-            "needs: [design,",
-            "asks a bug for 'design'",
+            "needs: [acceptance,",
+            "asks a bug for 'acceptance'",
         ),
         (
             "    completed: [open]",

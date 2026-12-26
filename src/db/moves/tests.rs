@@ -141,7 +141,7 @@ fn a_step_that_would_lose_something_leaves_the_store_as_it_is() {
             "'comments' has 0 rows and had 2",
         ),
         (
-            "UPDATE moved.fields SET text = 'x' WHERE field = 'design'",
+            "UPDATE moved.fields SET text = 'x' WHERE field = 'acceptance'",
             &same,
             "2 rows of 'fields' are not as they were",
         ),

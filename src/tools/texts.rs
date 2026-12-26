@@ -2,7 +2,7 @@
 //! of links and states come from the settings.
 
 use crate::config::{Config, Field, PROJECT, a};
-use rmcp::model::{JsonObject, Tool, ToolAnnotations};
+use rmcp::model::{JsonObject, MetaObject, Tool, ToolAnnotations};
 use serde_json::{Value, json};
 
 /// What an agent is told when it connects.
@@ -31,6 +31,12 @@ fn list_of(names: &[&str], help: &str) -> Value {
     json!({ "type": "array", "items": { "type": "string", "enum": names }, "description": help })
 }
 
+/// The changes that do nothing when the same call comes a second time.
+const SAFE_TO_REPEAT: [&str; 2] = ["complete", "close"];
+
+/// Claude Code and Antigravity show an agent only the names of the tools at first, unless a tool has this mark.
+const SHOWN_AT_ONCE: [&str; 2] = ["anthropic/alwaysLoad", "antigravity/alwaysLoad"];
+
 fn tool(name: &str, reads: bool, help: &str, args: Vec<(&str, Value)>, needed: &[&str]) -> Tool {
     let args = args.into_iter();
     let args: JsonObject = args.map(|(name, arg)| (name.to_string(), arg)).collect();
@@ -40,8 +46,13 @@ fn tool(name: &str, reads: bool, help: &str, args: Vec<(&str, Value)>, needed: &
         ("required".to_string(), json!(needed)),
         ("additionalProperties".to_string(), json!(false)),
     ]);
+    let hints = ToolAnnotations::new()
+        .read_only(reads)
+        .idempotent(reads || SAFE_TO_REPEAT.contains(&name));
+    let shown = SHOWN_AT_ONCE.map(|mark| (mark.to_string(), json!(true)));
     Tool::new(name.to_string(), help.to_string(), schema)
-        .with_annotations(ToolAnnotations::new().read_only(reads))
+        .with_annotations(hints)
+        .with_meta(MetaObject(JsonObject::from_iter(shown)))
 }
 
 /// The arguments for these fields, each with the kinds that have it and what it is there.
@@ -233,7 +244,7 @@ pub fn all(config: &Config) -> Vec<Tool> {
                 (
                     "give_back",
                     text(
-                        "You stop here and others can take it: what was done, what it showed, what is left",
+                        "You stop here and others can take it: what was done, what it showed, what is left. It stands with the comments, so no comment beside it",
                     ),
                 ),
             ],

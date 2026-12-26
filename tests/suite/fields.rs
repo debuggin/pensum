@@ -22,7 +22,7 @@ fn every_field_of_another_kind_is_refused_with_the_kinds_own() {
     let caller = Caller::new();
     let epic = caller.make("epic", "e", "Alpha");
     let pairs = foreign(&caller);
-    assert_eq!(pairs.len(), 12 + 8 + 8 + 10, "{pairs:?}");
+    assert_eq!(pairs.len(), 11 + 8 + 7 + 9, "{pairs:?}");
     for (kind, field) in pairs {
         let item = caller.make(&kind, "x", &epic);
         let new = json!({ "kind": kind, "title": "y", "priority": 3, "belongs_to": epic, field.as_str(): "z" });
@@ -63,11 +63,9 @@ fn the_refusal_names_the_field_for_the_same_thing() {
     let research = caller.make("research", "r", &epic);
     for (item, field, own) in [
         (&bug, "description", "symptom"),
-        (&bug, "design", "defect"),
         (&bug, "acceptance", "passing_after"),
         (&bug, "purpose", "symptom"),
         (&task, "symptom", "description"),
-        (&task, "defect", "design"),
         (&task, "passing_after", "acceptance"),
         (&epic, "description", "purpose"),
         (&epic, "symptom", "purpose"),
@@ -84,12 +82,29 @@ fn the_refusal_names_the_field_for_the_same_thing() {
     // All of them at once.
     let told = caller.refused(
         "change",
-        json!({ "id": bug, "design": "z", "acceptance": "z" }),
+        json!({ "id": bug, "description": "z", "acceptance": "z" }),
     );
     assert!(
-        told.contains("'defect'") && told.contains("'passing_after'"),
+        told.contains("'symptom'") && told.contains("'passing_after'"),
         "{told}"
     );
+}
+
+#[test]
+fn one_who_gives_a_design_is_told_where_it_goes() {
+    let caller = Caller::new();
+    let epic = caller.make("epic", "e", "Alpha");
+    let task = caller.make("task", "t", &epic);
+    let add =
+        json!({ "kind": "task", "title": "t", "priority": 1, "belongs_to": epic, "design": "z" });
+    let change = json!({ "id": task, "design": "z" });
+    for (tool, args) in [("add", add), ("change", change)] {
+        let told = caller.refused(tool, args);
+        let right = "There is no 'design'; a task has that in its 'description' (What is to be done, and why; and what \
+                     is settled or was found out about the way to do it)";
+        assert!(told.starts_with(right), "{told}");
+        assert!(!told.contains("acceptance"), "{told}");
+    }
 }
 
 #[test]
@@ -130,7 +145,7 @@ fn every_field_is_stored_read_changed_found_and_taken_away() {
             );
         }
     }
-    assert_eq!(number, 12);
+    assert_eq!(number, 11);
 }
 
 #[test]

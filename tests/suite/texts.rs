@@ -1,8 +1,8 @@
 //! What an agent reads before it calls anything.
 
-use crate::common::Caller;
+use crate::common::{Caller, HASH};
 use pensum::tools;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 #[test]
 fn there_are_nine_tools_and_each_says_what_it_is_for() {
@@ -36,6 +36,39 @@ fn there_are_nine_tools_and_each_says_what_it_is_for() {
     }
 }
 
+/// A client may send a call once more when its connection broke, if the tool says that this does no harm.
+#[test]
+fn a_tool_that_may_be_repeated_does_nothing_the_second_time() {
+    let caller = Caller::new();
+    let mut repeatable = Vec::new();
+    for tool in tools::all(caller.db.config()) {
+        let meta = tool.meta.unwrap();
+        assert!(meta["anthropic/alwaysLoad"] == true && meta["antigravity/alwaysLoad"] == true);
+        let hints = tool.annotations.unwrap();
+        if hints.read_only_hint != Some(true) && hints.idempotent_hint != Some(false) {
+            repeatable.push(tool.name.to_string());
+        }
+    }
+    assert_eq!(repeatable, ["complete", "close"]);
+    let epic = caller.make("epic", "e", "Alpha");
+    for (name, args) in [
+        (
+            "complete",
+            json!({ "implementation": "built", "commits": [HASH] }),
+        ),
+        ("close", json!({ "reason": "not needed" })),
+    ] {
+        let mut args = args;
+        args["id"] = json!(caller.make("task", name, &epic));
+        let id = args["id"].as_str().unwrap().to_string();
+        caller.ok(name, args.clone());
+        let all = |id: &str| (caller.get(id), caller.history(id), caller.history(&epic));
+        let before = all(&id);
+        caller.ok(name, args);
+        assert_eq!(all(&id), before, "{name}");
+    }
+}
+
 #[test]
 fn add_and_complete_say_what_each_kind_needs_and_what_each_priority_means() {
     let caller = Caller::with_gates();
@@ -46,7 +79,7 @@ fn add_and_complete_say_what_each_kind_needs_and_what_each_priority_means() {
     for part in [
         "a kind (epic, task, bug, research)",
         "a priority from 0 to 4 and belongs_to",
-        "a task needs description, design, acceptance",
+        "a task needs description, acceptance",
         "a bug needs symptom",
         "a research needs question",
         "an epic needs purpose",

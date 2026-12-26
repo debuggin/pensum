@@ -121,7 +121,7 @@ fn who_names_no_place_or_a_wrong_one_is_told_which_there_are() {
                 Value::Null
             };
             if kind == "task" {
-                for field in ["description", "design", "acceptance"] {
+                for field in ["description", "acceptance"] {
                     args[field] = json!("d");
                 }
             }

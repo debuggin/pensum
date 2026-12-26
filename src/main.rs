@@ -2,12 +2,12 @@
 
 use anyhow::{Context, Result, bail};
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
-use axum::http::{HeaderMap, StatusCode, request};
+use axum::http::{HeaderMap, Method, StatusCode, request};
 use axum::response::{IntoResponse, Response};
-use pensum::author;
+use pensum::author::Notes;
 use pensum::config::Config;
 use pensum::store::Store;
 use pensum::tools::{Access, INSTRUCTIONS, ToolHandler};
@@ -35,6 +35,7 @@ const READ_ONLY_TOKEN_VAR: &str = "PENSUM_READ_ONLY_TOKEN";
 #[derive(Clone)]
 struct PensumServer {
     tools: Arc<ToolHandler>,
+    notes: Notes,
     access: Access,
 }
 
@@ -72,7 +73,11 @@ impl ServerHandler for PensumServer {
             .extensions
             .get::<request::Parts>()
             .map(|parts| &parts.headers);
-        let caller = author::from_headers(headers.unwrap_or(&HeaderMap::new()));
+        let none = HeaderMap::new();
+        let caller = self
+            .notes
+            .caller(headers.unwrap_or(&none), &context.meta)
+            .await;
         let called = self.tools.call(self.access, caller, &request.name, args);
         let called = tokio::select! {
             called = called => called,
@@ -100,13 +105,19 @@ struct Door {
 }
 
 impl Door {
-    fn new(token_var: &str, tools: &Arc<ToolHandler>, access: Access) -> Result<Self> {
+    fn new(
+        token_var: &str,
+        tools: &Arc<ToolHandler>,
+        notes: &Notes,
+        access: Access,
+    ) -> Result<Self> {
         let token = std::env::var(token_var).with_context(|| token_var.to_string())?;
         if token.is_empty() {
             bail!("{token_var} is empty");
         }
         let server = PensumServer {
             tools: tools.clone(),
+            notes: notes.clone(),
             access,
         };
         let mut config = StreamableHttpServerConfig::default();
@@ -125,14 +136,42 @@ impl Door {
     }
 }
 
-async fn answer(State(doors): State<Arc<[Door; 2]>>, request: Request) -> Response {
-    let Some(door) = doors.iter().find(|door| door.opens_to(request.headers())) else {
+/// The longest note of a hook that is read. It has the arguments of the call in it, and a call may have 4 MB.
+const LONGEST_NOTE: usize = 8 * 1024 * 1024;
+
+struct App {
+    doors: [Door; 2],
+    notes: Notes,
+}
+
+async fn answer(State(app): State<Arc<App>>, request: Request) -> Response {
+    let Some(door) = app
+        .doors
+        .iter()
+        .find(|door| door.opens_to(request.headers()))
+    else {
         return (StatusCode::UNAUTHORIZED, [(WWW_AUTHENTICATE, "Bearer")]).into_response();
     };
-    if request.uri().path() != "/mcp" {
-        return StatusCode::NOT_FOUND.into_response();
+    match (request.method(), request.uri().path()) {
+        (_, "/mcp") => door.service.handle(request).await.map(Body::new),
+        (&Method::POST, "/caller") => told(&app.notes, request.into_body()).await,
+        _ => StatusCode::NOT_FOUND.into_response(),
     }
-    door.service.handle(request).await.map(Body::new)
+}
+
+/// Takes the note of a hook, which says who is about to call.
+async fn told(notes: &Notes, body: Body) -> Response {
+    let kept = match to_bytes(body, LONGEST_NOTE).await {
+        Ok(body) => notes.keep(&body),
+        Err(e) => Err(e.into()),
+    };
+    match kept {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => {
+            warn!(error = format!("{e:#}"), "Note refused");
+            (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response()
+        }
+    }
 }
 
 #[tokio::main]
@@ -155,9 +194,10 @@ async fn main() -> Result<()> {
     let store =
         Store::open(&db_path, &config).with_context(|| format!("store {}", db_path.display()))?;
     let tools = Arc::new(ToolHandler::new(store, &config));
+    let notes = Notes::new();
     let doors = [
-        Door::new(TOKEN_VAR, &tools, Access::Write)?,
-        Door::new(READ_ONLY_TOKEN_VAR, &tools, Access::Read)?,
+        Door::new(TOKEN_VAR, &tools, &notes, Access::Write)?,
+        Door::new(READ_ONLY_TOKEN_VAR, &tools, &notes, Access::Read)?,
     ];
     if doors[0].token == doors[1].token {
         bail!("{TOKEN_VAR} and {READ_ONLY_TOKEN_VAR} are the same");
@@ -171,7 +211,9 @@ async fn main() -> Result<()> {
         env!("CARGO_PKG_VERSION"),
         db_path.display()
     );
-    let app = Router::new().fallback(answer).with_state(Arc::new(doors));
+    let app = Router::new()
+        .fallback(answer)
+        .with_state(Arc::new(App { doors, notes }));
     axum::serve(listener, app)
         .with_graceful_shutdown(told_to_stop())
         .await?;

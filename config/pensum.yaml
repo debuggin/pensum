@@ -17,8 +17,8 @@ db_path: data/pensum.db
 # another kind and names its own field for the same thing, which is the one with the same `about`. `help` is what an
 # agent reads about it. With `at_end: true` it is known only when the work is done, so it is asked for then and not when
 # the item is made. With `list: true` a field holds several single words. `rule: commit_hash` takes only the full hash of
-# a commit, 40 or 64 hexadecimal digits. A field added here is there after a restart; one that still has texts in the
-# store cannot be taken out.
+# a commit, 40 or 64 hexadecimal digits. `instead_of` has names that are no field; who gives one is told that this one
+# is meant. A field added here is there after a restart; one that still has texts in the store cannot be taken out.
 kinds:
   epic:
     help: Organises other items and has no work of its own
@@ -28,8 +28,7 @@ kinds:
   task:
     help: Something to be made or changed
     fields:
-      description: { about: what, help: "What is to be done, and why" }
-      design: { about: how, help: "How it is to be done" }
+      description: { about: what, instead_of: [design], help: "What is to be done, and why; and what is settled or was found out about the way to do it" }
       acceptance: { about: proof, help: "When it is done, and how that is shown" }
       implementation: { about: outcome, at_end: true, help: "What was built, where, and how the acceptance was shown" }
       commits: { about: commits, at_end: true, list: true, rule: commit_hash, help: "The commits with the change, each by its full hash" }
@@ -87,7 +86,7 @@ priorities:
 gates:
   - { kinds: [epic, task, bug, research], needs: [priority, belongs_to], why: "Without them nobody can tell how much it matters or what it is part of" }
   - { kinds: [epic], needs: [purpose, memories], why: "All that stands in it is done for this purpose and by the principles in these memories" }
-  - { kinds: [task], needs: [description, design, acceptance], why: "Who takes it has to know what to do, how, and when it is done, without asking" }
+  - { kinds: [task], needs: [description, acceptance], why: "Who takes it has to know what to do and when it is done, without asking" }
   - { kinds: [bug], needs: [symptom], why: "Without it nobody can find the fault or tell whether it is gone" }
   - { kinds: [research], needs: [question], why: "Without it nobody can tell when it is answered" }
   - { state: completed, kinds: [task], needs: [implementation, commits], why: "Without them nobody can tell what was done or whether it works" }

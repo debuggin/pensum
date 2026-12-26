@@ -16,6 +16,7 @@ use crate::types::Author;
 use anyhow::Result;
 use rmcp::model::Tool;
 use serde_json::{Map, Value};
+use std::sync::Arc;
 
 /// What a caller may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +25,7 @@ pub enum Access {
     Write,
 }
 
-/// Who calls, as the settings of its MCP client say.
+/// Who calls, as its program or the settings of its MCP client say.
 #[derive(Debug, Clone)]
 pub struct Caller {
     /// Needed only for a change.
@@ -34,13 +35,15 @@ pub struct Caller {
 }
 
 pub struct ToolHandler {
+    config: Arc<Config>,
     store: Store,
     tools: Vec<Tool>,
 }
 
 impl ToolHandler {
-    pub fn new(store: Store, config: &Config) -> Self {
+    pub fn new(store: Store, config: &Arc<Config>) -> Self {
         Self {
+            config: config.clone(),
             store,
             tools: all(config),
         }
@@ -79,7 +82,7 @@ impl ToolHandler {
         if let (false, Err(why)) = (reads, &caller.author) {
             return Err(ToolError::new(ErrorCode::NoAuthor, why).into());
         }
-        let args = checked(tool, args)?;
+        let args = checked(&self.config, tool, args)?;
         let name = name.to_string();
         let run = move |db: &Database| run(db, &caller, &name, &args);
         if reads {
@@ -121,7 +124,7 @@ fn only_reads(tool: &Tool) -> bool {
 /// The arguments without those that are null, after a check that the tool has them, that none is missing and that
 /// each is of its type; a list may be given as its only entry. So nothing misspelt or misplaced is passed over in
 /// silence. What is wrong is told all at once, with the arguments that would be right.
-pub fn checked(tool: &Tool, args: Value) -> Result<Value> {
+pub fn checked(config: &Config, tool: &Tool, args: Value) -> Result<Value> {
     let Value::Object(mut args) = args else {
         return Err(ToolError::new(ErrorCode::Invalid, "the arguments are no object").into());
     };
@@ -134,6 +137,10 @@ pub fn checked(tool: &Tool, args: Value) -> Result<Value> {
     let mut misfits = Vec::new();
     for (key, value) in &mut args {
         let Some(property) = known.get(key) else {
+            if let Some(told) = config.meant(key) {
+                wrong.push(told);
+                continue;
+            }
             wrong.push(format!("{} has no argument '{key}'", tool.name));
             unknown = true;
             continue;

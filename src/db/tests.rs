@@ -85,7 +85,7 @@ pub(super) fn asked() -> Database {
     let task = |title: &str| {
         add(
             json!({ "kind": "task", "title": title, "priority": 2, "belongs_to": first, "description": "d",
-            "design": "d", "acceptance": "a", "makes_possible": [second] }),
+            "acceptance": "a", "makes_possible": [second] }),
         )
     };
     let (one, other) = (task("one"), task("other"));
@@ -219,7 +219,7 @@ fn the_tables_refuse_what_cannot_be() {
     let history = "INSERT INTO history (at, what, author, project, item) VALUES";
     for (what, sql) in [
         ("an author without a name", format!("{author} ('', '', '', '')")),
-        ("an agent without a model", format!("{author} ('', 'r', '', 'c')")),
+        ("an agent without a conversation", format!("{author} ('', 'r', 'm', '')")),
         ("a person that is an agent", format!("{author} ('Kim', 'r', 'm', 'c')")),
         ("an author twice", format!("{author} ('', 'r', 'm', 'c')")),
         ("a project without a name", "INSERT INTO projects (name, prefix) VALUES ('', 'x')".into()),
@@ -235,8 +235,8 @@ fn the_tables_refuse_what_cannot_be() {
         ("an item in one of another project", format!("{item} ('a', 'a', 'task', 'open', 1, 't', 2, 1, NULL)")),
         ("an item in itself", "UPDATE items SET place = number WHERE number = 1".into()),
         ("an item held by nobody known", format!("{item} ('a', 'a', 'task', 'open', 1, 't', 1, 1, 9)")),
-        ("a text of nothing", "INSERT INTO fields VALUES (99, 'design', 'd')".into()),
-        ("an empty text", "INSERT INTO fields VALUES (1, 'design', '')".into()),
+        ("a text of nothing", "INSERT INTO fields VALUES (99, 'purpose', 'd')".into()),
+        ("an empty text", "INSERT INTO fields VALUES (1, 'description', '')".into()),
         ("a text twice", "INSERT INTO fields VALUES (1, 'purpose', 'p')".into()),
         ("a need of nothing", "INSERT INTO needs VALUES (99, 1)".into()),
         ("a need for nothing", "INSERT INTO needs VALUES (1, 99)".into()),

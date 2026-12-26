@@ -11,7 +11,7 @@ fn a_new_item_has_what_it_was_given() {
         "task",
         "paint the door",
         &epic,
-        json!({ "priority": 1, "description": "red", "design": "two coats", "acceptance": "it is red", "memories": ["m"] }),
+        json!({ "priority": 1, "description": "red", "acceptance": "it is red", "memories": ["m"] }),
     );
     let there = caller.get(&task);
     for (key, value) in [
@@ -22,7 +22,6 @@ fn a_new_item_has_what_it_was_given() {
         ("priority", json!(1)),
         ("belongs_to", json!(epic)),
         ("description", json!("red")),
-        ("design", json!("two coats")),
         ("acceptance", json!("it is red")),
         ("depends_on", json!([])),
         ("makes_possible", json!([])),
@@ -280,9 +279,9 @@ fn a_change_to_what_it_is_already_leaves_no_trace() {
         "task",
         "t",
         &epic,
-        json!({ "design": "d", "memories": ["m"] }),
+        json!({ "acceptance": "d", "memories": ["m"] }),
     );
-    let args = json!({ "id": task, "state": "open", "title": "t", "design": "d", "memories": ["m"], "belongs_to": epic });
+    let args = json!({ "id": task, "state": "open", "title": "t", "acceptance": "d", "memories": ["m"], "belongs_to": epic });
     let before = caller.history(&task);
     let same = caller.ok("change", args);
     assert!(same.contains("nothing changed"), "{same}");
@@ -357,7 +356,7 @@ fn one_passage_is_changed_alone() {
         "task",
         "the red door",
         &epic,
-        json!({ "description": "Paint it.\nTwo coats.", "design": "Two coats of oil." }),
+        json!({ "description": "Paint it.\nTwo coats.", "acceptance": "Two coats of oil." }),
     );
     let change = |old: &str, new: &str| json!({ "id": task, "old": old, "new": new });
     let told = caller.ok("change", change("Paint it.\n", "Sand it.\n"));
@@ -367,10 +366,10 @@ fn one_passage_is_changed_alone() {
     let there = caller.get(&task);
     assert_eq!(there["title"], "the blue door");
     assert_eq!(there["description"], "Sand it.\nTwo coats.");
-    assert_eq!(there["design"], "Two coats.");
+    assert_eq!(there["acceptance"], "Two coats.");
     let told = caller.refused("change", change("Two coats", "One coat"));
     assert!(
-        told.contains("more than once") && told.contains("description, design"),
+        told.contains("more than once") && told.contains("description, acceptance"),
         "{told}"
     );
     // Twice in one text is no clearer.

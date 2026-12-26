@@ -70,11 +70,12 @@ fn the_refusal_of_a_new_item_names_all_at_once_with_why_and_the_call() {
              reached without it; 2: Its lack is met every day; 3: Better, faster or cleaner with it; 4: Its lack \
              hardly matters), belongs_to (it stands in one of these: {epic} e). Without them nobody can tell how much \
              it matters or what it is part of.\n\
-             - description (What is to be done, and why), design (How it is to be done), acceptance (When it is done, \
-             and how that is shown). Who takes it has to know what to do, how, and when it is done, without asking.\n\
+             - description (What is to be done, and why; and what is settled or was found out about the way to do it), \
+             acceptance (When it is done, and how that is shown). Who takes it has to know what to do and when it is \
+             done, without asking.\n\
              - title. Every item has that.\n\
              To put it right: add again with all you gave and priority=<number>, belongs_to=\"<id>\", \
-             description=\"...\", design=\"...\", acceptance=\"...\", title=\"...\""
+             description=\"...\", acceptance=\"...\", title=\"...\""
         )
     );
     // The first cause of a bug need not be known.
@@ -123,7 +124,7 @@ fn a_change_that_takes_away_what_is_needed_is_refused_whole() {
     let epic = epic(&caller);
     for (kind, fields) in [
         ("epic", vec!["purpose", "memories"]),
-        ("task", vec!["description", "design", "acceptance"]),
+        ("task", vec!["description", "acceptance"]),
         ("bug", vec!["symptom"]),
         ("research", vec!["question"]),
     ] {
@@ -385,7 +386,7 @@ fn an_epic_follows_what_is_moved_in_and_out() {
 #[test]
 fn a_gate_changed_in_the_file_changes_what_is_refused() {
     let caller = Caller::with_alpha(
-        "gates:\n  - { state: claimed, kinds: [task], needs: [design], why: Think first }\n  - { state: completed, kinds: [task], needs: [{ every: depends_on, in: [completed] }], why: Not before the other }\n",
+        "gates:\n  - { state: claimed, kinds: [task], needs: [acceptance], why: Think first }\n  - { state: completed, kinds: [task], needs: [{ every: depends_on, in: [completed] }], why: Not before the other }\n",
     );
     let epic = caller.make("epic", "e", "Alpha");
     let first = caller.make("task", "first", &epic);
@@ -400,11 +401,11 @@ fn a_gate_changed_in_the_file_changes_what_is_refused() {
     caller.ok("complete", json!({ "id": first }));
     let told = caller.refused("claim", json!({ "id": task }));
     assert!(
-        told.contains("design (How it is to be done). Think first."),
+        told.contains("acceptance (When it is done, and how that is shown). Think first."),
         "{told}"
     );
     // The call that is shown for it is one that can be made.
-    caller.ok("change", json!({ "id": task, "design": "so" }));
+    caller.ok("change", json!({ "id": task, "acceptance": "so" }));
     caller.ok("claim", json!({ "id": task }));
     caller.ok("complete", json!({ "id": task }));
 }
@@ -421,11 +422,13 @@ fn an_import_is_held_to_the_gates() {
 
     let mut snapshot = whole_one.db.export().unwrap();
     let fields = snapshot.tables.get_mut("fields").unwrap();
-    fields.retain(|row| row["field"] != "design");
+    fields.retain(|row| row["field"] != "acceptance");
     let new = Caller::with("");
     let told = format!("{:#}", new.db.import(&snapshot).unwrap_err());
     assert!(
-        told.contains(&format!("{task} cannot be left so; missing:\n- design (")),
+        told.contains(&format!(
+            "{task} cannot be left so; missing:\n- acceptance ("
+        )),
         "{told}"
     );
     assert_eq!(new.db.export().unwrap().counts()["items"], 0);

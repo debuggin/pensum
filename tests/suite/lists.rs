@@ -84,7 +84,7 @@ fn find_looks_for_any_of_the_words_in_titles_texts_and_comments() {
         "task",
         "crane",
         &epic,
-        json!({ "description": "lifts boats", "design": "steel" }),
+        json!({ "description": "lifts boats", "acceptance": "steel" }),
     );
     caller.ok(
         "comment",
@@ -99,7 +99,7 @@ fn find_looks_for_any_of_the_words_in_titles_texts_and_comments() {
     assert_eq!(find("is there something about a boat's steel?")[0], "crane");
     // A word is found in its other forms, and signs in a question mean nothing.
     assert_eq!(find("lifting"), ["crane"]);
-    assert_eq!(find("\"lift* AND (design:"), ["crane"]);
+    assert_eq!(find("\"lift* AND (acceptance:"), ["crane"]);
     assert_eq!(find("zebra"), Vec::<String>::new());
     assert_eq!(find("?!"), Vec::<String>::new());
     // However often it is found, an item comes once, with the place where it was found.

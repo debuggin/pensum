@@ -14,6 +14,7 @@ pub enum Author {
     Agent {
         /// Free: only who started the agent knows what it stands for.
         runner: String,
+        /// Empty when the agent's program does not tell it.
         model: String,
         conversation: String,
     },
@@ -46,7 +47,14 @@ impl fmt::Display for Author {
                 runner,
                 model,
                 conversation,
-            } => write!(f, "{runner}/{model}/{conversation}"),
+            } => {
+                let model = if model.is_empty() {
+                    "model not told"
+                } else {
+                    model
+                };
+                write!(f, "{runner}/{model}/{conversation}")
+            }
             Self::Person { person } => f.write_str(person),
         }
     }

@@ -7,7 +7,7 @@
 -- table, and when an index is used by none. No statistics are kept: the questions are written so that they need none,
 -- and are answered the same way in a store of any size.
 
--- Who made a change: an agent by where it runs, its model and its conversation, or a person by name.
+-- Who made a change: an agent by where it runs, its model, if that was told, and its conversation, or a person by name.
 CREATE TABLE authors (
     number INTEGER PRIMARY KEY,
     person TEXT NOT NULL,
@@ -15,7 +15,7 @@ CREATE TABLE authors (
     model TEXT NOT NULL,
     conversation TEXT NOT NULL,
     UNIQUE (conversation, model, runner, person),
-    CHECK (CASE person WHEN '' THEN runner <> '' AND model <> '' AND conversation <> ''
+    CHECK (CASE person WHEN '' THEN runner <> '' AND conversation <> ''
         ELSE runner = '' AND model = '' AND conversation = '' END)
 ) STRICT;
 

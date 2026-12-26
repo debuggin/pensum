@@ -37,7 +37,13 @@ pub(super) struct Step {
 pub(super) const NOW: Tables = Tables {
     schema: include_str!("schema.sql"),
     first: 5,
-    steps: &[],
+    steps: &[
+        // An agent may have no model.
+        Step {
+            sql: "",
+            changes: &[],
+        },
+    ],
 };
 
 impl Tables<'_> {

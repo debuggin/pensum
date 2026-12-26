@@ -138,7 +138,7 @@ fn an_export_that_breaks_a_rule_is_refused_whole() {
             "no column 'colour'",
         ),
         (
-            broken("authors", "model", json!(""), any),
+            broken("authors", "conversation", json!(""), any),
             "CHECK constraint",
         ),
     ] {

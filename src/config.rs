@@ -101,6 +101,9 @@ pub struct Field {
     /// Whether it holds several single words instead of a text.
     #[serde(default)]
     pub list: bool,
+    /// Names that no field has. Who gives one of them is told that this field is meant.
+    #[serde(default)]
+    pub instead_of: Vec<String>,
     /// What each of its words must be.
     pub rule: Option<Rule>,
 }
@@ -355,6 +358,14 @@ impl Config {
                         format!("'{field}' is a list in one kind and a text in another"),
                     );
                 }
+                let is_field = |name: &&String| self.owners(name).next().is_some();
+                if let Some(other) = definition.instead_of.iter().find(is_field) {
+                    return wrong(
+                        &at,
+                        other,
+                        format!("'{field}' cannot stand for '{other}', which is a field itself"),
+                    );
+                }
             }
         }
         for organises in [true, false] {
@@ -566,6 +577,21 @@ impl Config {
         self.kinds
             .iter()
             .filter_map(move |(name, kind)| Some((name.as_str(), kind.fields.get(field)?)))
+    }
+
+    /// What to say to one who gives a field that there is not, when it is known which one is meant.
+    pub fn meant(&self, given: &str) -> Option<String> {
+        let mut fields = self.kinds.iter().flat_map(|(kind, definition)| {
+            let fields = definition.fields.iter();
+            fields.map(move |(name, field)| (kind, name, field))
+        });
+        let (kind, name, field) =
+            fields.find(|(_, _, field)| field.instead_of.iter().any(|other| other == given))?;
+        Some(format!(
+            "There is no '{given}'; {} has that in its '{name}' ({})",
+            a(kind),
+            field.help
+        ))
     }
 
     /// Refuses fields a kind does not have, all of them at once, and names its own for the same thing.

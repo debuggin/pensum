@@ -82,7 +82,7 @@ impl Caller {
             author: Ok(author.clone()),
             project: project.map(String::from),
         };
-        tools::checked(tool, args)
+        tools::checked(self.db.config(), tool, args)
             .and_then(|args| tools::run(&self.db, &caller, name, &args))
             .map_err(|e| format!("{e:#}"))
     }
@@ -224,7 +224,7 @@ pub fn whole(kind: &str) -> Value {
         "epic" => json!({ "purpose": "p", "memories": ["m"] }),
         "bug" => json!({ "symptom": "s" }),
         "research" => json!({ "question": "q" }),
-        _ => json!({ "description": "d", "design": "e", "acceptance": "a" }),
+        _ => json!({ "description": "d", "acceptance": "a" }),
     }
 }
 
