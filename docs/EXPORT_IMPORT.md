@@ -1,6 +1,6 @@
 # Export/Import Guide
 
-Task-graph supports schema-versioned export/import of task data, enabling:
+Pensum supports schema-versioned export/import of task data, enabling:
 
 - Version control of project task data
 - Database reconstruction from exports
@@ -11,13 +11,13 @@ Task-graph supports schema-versioned export/import of task data, enabling:
 
 ```bash
 # Export to JSON file
-task-graph export -o snapshot.json
+pensum export -o snapshot.json
 
 # Import from snapshot
-task-graph import snapshot.json
+pensum import snapshot.json
 
 # Compare snapshot to database
-task-graph diff snapshot.json
+pensum diff snapshot.json
 ```
 
 ## Export
@@ -28,34 +28,34 @@ Export creates a structured JSON file containing all project data from the task 
 
 ```bash
 # Export to stdout
-task-graph export
+pensum export
 
 # Export to file
-task-graph export -o snapshot.json
+pensum export -o snapshot.json
 
 # Export with gzip compression
-task-graph export --gzip -o snapshot.json.gz
-task-graph export -o snapshot.json.gz  # Auto-detected from .gz extension
+pensum export --gzip -o snapshot.json.gz
+pensum export -o snapshot.json.gz  # Auto-detected from .gz extension
 ```
 
 ### Selective Export
 
 ```bash
 # Export specific tables only
-task-graph export --tables tasks,dependencies
+pensum export --tables tasks,dependencies
 
 # Export without audit history (smaller file)
-task-graph export --no-history
+pensum export --no-history
 
 # Exclude soft-deleted tasks
-task-graph export --exclude-deleted
+pensum export --exclude-deleted
 ```
 
 ### Automatic Compression
 
 ```bash
 # Compress if output exceeds threshold
-task-graph export --compress-threshold 100KB -o snapshot.json
+pensum export --compress-threshold 100KB -o snapshot.json
 # Outputs snapshot.json or snapshot.json.gz based on actual size
 ```
 
@@ -89,19 +89,19 @@ Import loads task data from a snapshot file into the database.
 **Replace Mode (Default)**
 ```bash
 # Replace all project data with snapshot contents
-task-graph import snapshot.json
+pensum import snapshot.json
 ```
 
 **Merge Mode**
 ```bash
 # Add missing items, skip existing
-task-graph import --merge snapshot.json
+pensum import --merge snapshot.json
 ```
 
 **Dry Run**
 ```bash
 # Preview what would be imported without making changes
-task-graph import --dry-run snapshot.json
+pensum import --dry-run snapshot.json
 ```
 
 ### Import Options Reference
@@ -138,7 +138,7 @@ Dry run validates the import and reports:
 - Potential issues (warnings/errors)
 
 ```bash
-$ task-graph import --dry-run snapshot.json
+$ pensum import --dry-run snapshot.json
 
 Import Dry Run Summary
 ======================
@@ -165,26 +165,26 @@ Compare snapshot files or a snapshot against the current database state.
 
 ```bash
 # Compare snapshot to current database
-task-graph diff snapshot.json
+pensum diff snapshot.json
 
 # Compare two snapshots
-task-graph diff old.json new.json
+pensum diff old.json new.json
 ```
 
 ### Diff Options
 
 ```bash
 # Output as JSON
-task-graph diff -f json snapshot.json
+pensum diff -f json snapshot.json
 
 # Summary counts only
-task-graph diff --summary-only snapshot.json
+pensum diff --summary-only snapshot.json
 
 # Show specific tables only
-task-graph diff --tables tasks,dependencies snapshot.json
+pensum diff --tables tasks,dependencies snapshot.json
 
 # Include unchanged tables in output
-task-graph diff --include-unchanged snapshot.json
+pensum diff --include-unchanged snapshot.json
 ```
 
 ### Diff Options Reference
@@ -218,7 +218,7 @@ Summary: 1 added, 1 modified, 1 deleted
 ### File Structure
 
 ```
-.task-graph/
+.pensum/
   db.sqlite              # gitignored - runtime database
   snapshot.json          # tracked - structured export
   snapshot.json.gz       # alternative: compressed export
@@ -231,7 +231,7 @@ Summary: 1 added, 1 modified, 1 deleted
   "schema_version": 3,
   "export_version": "1.0.0",
   "exported_at": "2026-01-25T10:30:00Z",
-  "exported_by": "task-graph-mcp v0.5.0",
+  "exported_by": "pensum v0.5.0",
   "tables": {
     "tasks": [...],
     "dependencies": [...],
@@ -285,20 +285,20 @@ Summary: 1 added, 1 modified, 1 deleted
 Add to your project's `.gitignore`:
 
 ```gitignore
-# Task-graph runtime files (not project data)
-.task-graph/db.sqlite
-.task-graph/db.sqlite-*
-.task-graph/*.log
+# Pensum runtime files (not project data)
+.pensum/db.sqlite
+.pensum/db.sqlite-*
+.pensum/*.log
 ```
 
 ### Tracking Snapshots
 
 ```bash
 # Track the snapshot file
-git add .task-graph/snapshot.json
+git add .pensum/snapshot.json
 
 # Or compressed version
-git add .task-graph/snapshot.json.gz
+git add .pensum/snapshot.json.gz
 ```
 
 ### Pre-commit Hook (Optional)
@@ -309,9 +309,9 @@ Auto-export before each commit:
 #!/bin/bash
 # .git/hooks/pre-commit
 
-if [ -f .task-graph/db.sqlite ]; then
-  task-graph export -o .task-graph/snapshot.json
-  git add .task-graph/snapshot.json
+if [ -f .pensum/db.sqlite ]; then
+  pensum export -o .pensum/snapshot.json
+  git add .pensum/snapshot.json
 fi
 ```
 
@@ -322,13 +322,13 @@ fi
 # ... (tasks are stored in db.sqlite)
 
 # 2. Before committing, export current state
-task-graph export -o .task-graph/snapshot.json
+pensum export -o .pensum/snapshot.json
 
 # 3. Review changes
-git diff .task-graph/snapshot.json
+git diff .pensum/snapshot.json
 
 # 4. Commit with your code changes
-git add .task-graph/snapshot.json
+git add .pensum/snapshot.json
 git commit -m "feat: implement feature X"
 ```
 
@@ -339,7 +339,7 @@ git commit -m "feat: implement feature X"
 git clone repo.git
 
 # 2. Import task state from tracked snapshot
-task-graph import .task-graph/snapshot.json
+pensum import .pensum/snapshot.json
 ```
 
 ## Schema Migration
@@ -405,7 +405,7 @@ For imports from external systems, recommended metric slot usage:
 The export was created with a different database schema version. Check if migrations are available:
 
 ```bash
-task-graph import --dry-run snapshot.json
+pensum import --dry-run snapshot.json
 ```
 
 ### "FTS rebuild failed"
@@ -413,7 +413,7 @@ task-graph import --dry-run snapshot.json
 Full-text search indexes couldn't be rebuilt. Usually resolves by re-running import:
 
 ```bash
-task-graph import snapshot.json
+pensum import snapshot.json
 ```
 
 ### Large exports are slow
@@ -422,10 +422,10 @@ Use selective export or compression:
 
 ```bash
 # Export only essential tables
-task-graph export --tables tasks,dependencies --no-history -o snapshot.json
+pensum export --tables tasks,dependencies --no-history -o snapshot.json
 
 # Or use compression
-task-graph export --gzip -o snapshot.json.gz
+pensum export --gzip -o snapshot.json.gz
 ```
 
 ### Import creates duplicates in merge mode
@@ -433,5 +433,5 @@ task-graph export --gzip -o snapshot.json.gz
 This is expected behavior. Use `--force` to overwrite instead of skip:
 
 ```bash
-task-graph import --merge --force snapshot.json
+pensum import --merge --force snapshot.json
 ```

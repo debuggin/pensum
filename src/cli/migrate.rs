@@ -1,4 +1,4 @@
-//! Migration command for moving from deprecated `.task-graph/` to `task-graph/`.
+//! Migration command for moving from deprecated `.pensum/` to `pensum/`.
 
 use anyhow::{Context, Result};
 use clap::Args;
@@ -16,12 +16,12 @@ pub struct MigrateArgs {
     #[arg(long)]
     pub dry_run: bool,
 
-    /// Source directory (default: .task-graph)
-    #[arg(long, default_value = ".task-graph")]
+    /// Source directory (default: .pensum)
+    #[arg(long, default_value = ".pensum")]
     pub from: String,
 
-    /// Target directory (default: task-graph)
-    #[arg(long, default_value = "task-graph")]
+    /// Target directory (default: pensum)
+    #[arg(long, default_value = "pensum")]
     pub to: String,
 }
 
@@ -95,8 +95,8 @@ pub fn run_migrate(args: &MigrateArgs) -> Result<()> {
     println!();
     println!("Your configuration has been moved to '{}'.", args.to);
     println!();
-    println!("If you have any scripts or configurations that reference '.task-graph/',");
-    println!("please update them to use 'task-graph/' instead.");
+    println!("If you have any scripts or configurations that reference '.pensum/',");
+    println!("please update them to use 'pensum/' instead.");
 
     Ok(())
 }
@@ -132,13 +132,13 @@ fn list_directory_recursive(base: &Path, dir: &Path, entries: &mut Vec<String>) 
 
 /// Check if migration is recommended and print a warning.
 pub fn check_and_warn_deprecated() {
-    let deprecated = Path::new(".task-graph");
-    let new_location = Path::new("task-graph");
+    let deprecated = Path::new(".pensum");
+    let new_location = Path::new("pensum");
 
     if deprecated.exists() && !new_location.exists() {
         eprintln!();
-        eprintln!("Warning: Using deprecated directory '.task-graph/'.");
-        eprintln!("Run 'task-graph migrate' to move to 'task-graph/'.");
+        eprintln!("Warning: Using deprecated directory '.pensum/'.");
+        eprintln!("Run 'pensum migrate' to move to 'pensum/'.");
         eprintln!();
     }
 }
@@ -151,7 +151,7 @@ mod tests {
 
     fn create_test_structure(temp: &TempDir) -> PathBuf {
         let base = temp.path().to_path_buf();
-        let deprecated = base.join(".task-graph");
+        let deprecated = base.join(".pensum");
 
         // Create deprecated directory structure
         fs::create_dir_all(deprecated.join("skills")).unwrap();
@@ -175,16 +175,16 @@ mod tests {
         let args = MigrateArgs {
             yes: false,
             dry_run: true,
-            from: base.join(".task-graph").to_string_lossy().to_string(),
-            to: base.join("task-graph").to_string_lossy().to_string(),
+            from: base.join(".pensum").to_string_lossy().to_string(),
+            to: base.join("pensum").to_string_lossy().to_string(),
         };
 
         run_migrate(&args).unwrap();
 
         // Source should still exist
-        assert!(base.join(".task-graph").exists());
+        assert!(base.join(".pensum").exists());
         // Target should not exist
-        assert!(!base.join("task-graph").exists());
+        assert!(!base.join("pensum").exists());
     }
 
     #[test]
@@ -195,22 +195,22 @@ mod tests {
         let args = MigrateArgs {
             yes: true, // Skip confirmation
             dry_run: false,
-            from: base.join(".task-graph").to_string_lossy().to_string(),
-            to: base.join("task-graph").to_string_lossy().to_string(),
+            from: base.join(".pensum").to_string_lossy().to_string(),
+            to: base.join("pensum").to_string_lossy().to_string(),
         };
 
         run_migrate(&args).unwrap();
 
         // Source should no longer exist
-        assert!(!base.join(".task-graph").exists());
+        assert!(!base.join(".pensum").exists());
         // Target should exist with all contents
-        assert!(base.join("task-graph").exists());
-        assert!(base.join("task-graph/config.yaml").exists());
-        assert!(base.join("task-graph/tasks.db").exists());
-        assert!(base.join("task-graph/skills/custom.md").exists());
+        assert!(base.join("pensum").exists());
+        assert!(base.join("pensum/config.yaml").exists());
+        assert!(base.join("pensum/tasks.db").exists());
+        assert!(base.join("pensum/skills/custom.md").exists());
 
         // Verify content
-        let config = fs::read_to_string(base.join("task-graph/config.yaml")).unwrap();
+        let config = fs::read_to_string(base.join("pensum/config.yaml")).unwrap();
         assert!(config.contains("claim_limit: 10"));
     }
 
@@ -222,8 +222,8 @@ mod tests {
         let args = MigrateArgs {
             yes: true,
             dry_run: false,
-            from: base.join(".task-graph").to_string_lossy().to_string(),
-            to: base.join("task-graph").to_string_lossy().to_string(),
+            from: base.join(".pensum").to_string_lossy().to_string(),
+            to: base.join("pensum").to_string_lossy().to_string(),
         };
 
         // Should succeed with "no migration needed" message
@@ -236,20 +236,20 @@ mod tests {
         let base = create_test_structure(&temp);
 
         // Create target directory
-        fs::create_dir_all(base.join("task-graph")).unwrap();
+        fs::create_dir_all(base.join("pensum")).unwrap();
 
         let args = MigrateArgs {
             yes: true,
             dry_run: false,
-            from: base.join(".task-graph").to_string_lossy().to_string(),
-            to: base.join("task-graph").to_string_lossy().to_string(),
+            from: base.join(".pensum").to_string_lossy().to_string(),
+            to: base.join("pensum").to_string_lossy().to_string(),
         };
 
         // Should succeed but not migrate (target exists)
         run_migrate(&args).unwrap();
 
         // Both should still exist
-        assert!(base.join(".task-graph").exists());
-        assert!(base.join("task-graph").exists());
+        assert!(base.join(".pensum").exists());
+        assert!(base.join("pensum").exists());
     }
 }

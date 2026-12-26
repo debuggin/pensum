@@ -1,4 +1,4 @@
-# Task-Graph MCP: Coordinator Experience & Recommendations
+# Pensum MCP: Coordinator Experience & Recommendations
 
 ## Session Summary
 
@@ -78,7 +78,7 @@ Pool auto-dispatches to `ready=true` tasks matching tags.
 - Consider MCP session resumption
 
 ### 5. No Native Completion Notification
-**Problem**: Task-graph doesn't notify coordinator when workers complete.
+**Problem**: Pensum doesn't notify coordinator when workers complete.
 
 **Recommendation**: Add `subscribe` tool:
 ```
@@ -146,7 +146,7 @@ get_costs(group_by="worker" | "task" | "tag", since=timestamp)
 
 ## Conclusion
 
-Task-graph works well for coordinating 3-6 parallel workers on independent tasks. The file locking and progress visibility are solid. Main gaps are around lifecycle management (staleness, auto-reassignment) and reducing coordination overhead.
+Pensum works well for coordinating 3-6 parallel workers on independent tasks. The file locking and progress visibility are solid. Main gaps are around lifecycle management (staleness, auto-reassignment) and reducing coordination overhead.
 
 Priority improvements:
 1. Heartbeat staleness in `list_agents`

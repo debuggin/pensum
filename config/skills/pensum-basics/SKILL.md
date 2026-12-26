@@ -1,18 +1,18 @@
 ---
-name: task-graph-basics
-description: Foundation skill for task-graph-mcp - connection workflow, tool reference, task trees, search, and shared patterns for multi-worker coordination
+name: pensum-basics
+description: Foundation skill for pensum - connection workflow, tool reference, task trees, search, and shared patterns for multi-worker coordination
 license: Apache-2.0
 metadata:
   version: 2.0.0
-  suite: task-graph-mcp
+  suite: pensum
   role: foundation
 ---
 
-# Task Graph Basics
+# Pensum Basics
 
-Foundation skill providing shared patterns, tool reference, and connection workflow for task-graph-mcp.
+Foundation skill providing shared patterns, tool reference, and connection workflow for pensum.
 
-**This skill is automatically referenced by all other task-graph skills.**
+**This skill is automatically referenced by all other pensum skills.**
 
 > **Coordination patterns** (roles, phases, states, gates) are defined by
 > workflow configs (`workflow-solo.yaml`, `workflow-hierarchical.yaml`, etc.)
@@ -41,7 +41,7 @@ update(worker_id=worker_id, task=task_id, state="completed")
 
 ## Connection Workflow
 
-Every worker MUST connect before using task-graph tools:
+Every worker MUST connect before using pensum tools:
 
 ```
 1. CONNECT
@@ -77,31 +77,31 @@ Every worker MUST connect before using task-graph tools:
 ## CLI Agent Delegation
 
 When running as a coordinator (MCP agent), you can spawn background CLI agents
-for parallel work. CLI agents use `task-graph-mcp agent` subcommands instead of
+for parallel work. CLI agents use `pensum agent` subcommands instead of
 MCP tool calls.
 
 ### Spawning a CLI Agent
 ```bash
 # Start a background worker
-task-graph-mcp agent connect my-worker-1 --tags build,test
+pensum agent connect my-worker-1 --tags build,test
 # or auto-generate ID:
-WORKER_ID=$(task-graph-mcp agent connect --format json | jq -r '.worker_id')
+WORKER_ID=$(pensum agent connect --format json | jq -r '.worker_id')
 ```
 
 ### CLI Agent Workflow
 ```bash
-task-graph-mcp agent list-tasks --ready
-task-graph-mcp agent claim <worker-id> <task-id>
-task-graph-mcp agent update <worker-id> <task-id> --status completed
-task-graph-mcp agent prompts --status working    # Get state guidance
-task-graph-mcp agent prompts --advisory           # List advisory topics
-task-graph-mcp agent disconnect <worker-id>
+pensum agent list-tasks --ready
+pensum agent claim <worker-id> <task-id>
+pensum agent update <worker-id> <task-id> --status completed
+pensum agent prompts --status working    # Get state guidance
+pensum agent prompts --advisory           # List advisory topics
+pensum agent disconnect <worker-id>
 ```
 
 ### Coordinator Responsibilities
 - Create tasks and dependencies before spawning CLI agents
 - Pass the database path if not using defaults: `--database <path>`
-- Monitor progress: `task-graph-mcp agent list-tasks --status working`
+- Monitor progress: `pensum agent list-tasks --status working`
 - CLI agents should call `thinking` periodically for heartbeat
 
 ---
@@ -208,7 +208,7 @@ the equivalent MCP resource protocol) to access them.
 
 | URI | Description |
 |-----|-------------|
-| `query://tasks/all` | Full task graph with dependencies |
+| `query://tasks/all` | All tasks with dependencies |
 | `query://tasks/ready` | Tasks ready to claim (deps satisfied, unclaimed) |
 | `query://tasks/blocked` | Tasks blocked by dependencies |
 | `query://tasks/claimed` | All currently claimed tasks |
@@ -504,6 +504,6 @@ search(query="auth", include_attachments=true, status_filter="pending")
 
 | Skill | Purpose |
 |-------|---------|
-| `task-graph-reporting` | Analyze metrics and progress |
-| `task-graph-migration` | Import from other systems |
-| `task-graph-repair` | Fix orphaned/broken tasks |
+| `pensum-reporting` | Analyze metrics and progress |
+| `pensum-migration` | Import from other systems |
+| `pensum-repair` | Fix orphaned/broken tasks |

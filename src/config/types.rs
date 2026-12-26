@@ -679,19 +679,19 @@ impl Default for ServerConfig {
 }
 
 fn default_db_path() -> PathBuf {
-    PathBuf::from("task-graph/tasks.db")
+    PathBuf::from("pensum/tasks.db")
 }
 
 fn default_media_dir() -> PathBuf {
-    PathBuf::from("task-graph/media")
+    PathBuf::from("pensum/media")
 }
 
 fn default_skills_dir() -> PathBuf {
-    PathBuf::from("task-graph/skills")
+    PathBuf::from("pensum/skills")
 }
 
 fn default_log_dir() -> PathBuf {
-    PathBuf::from("task-graph/logs")
+    PathBuf::from("pensum/logs")
 }
 
 fn default_paths_root() -> String {
@@ -1281,35 +1281,35 @@ impl Config {
     ///
     /// **Deprecated**: Use `ConfigLoader::load()` instead for proper tier merging.
     pub fn load_or_default() -> Self {
-        // Try TASK_GRAPH_CONFIG_PATH environment variable first
-        if let Ok(config_path) = std::env::var("TASK_GRAPH_CONFIG_PATH")
+        // Try PENSUM_CONFIG_PATH environment variable first
+        if let Ok(config_path) = std::env::var("PENSUM_CONFIG_PATH")
             && let Ok(config) = Self::load(&config_path)
         {
             return config;
         }
 
-        // Try task-graph/config.yaml (new location)
-        if let Ok(config) = Self::load("task-graph/config.yaml") {
+        // Try pensum/config.yaml (new location)
+        if let Ok(config) = Self::load("pensum/config.yaml") {
             return config;
         }
 
-        // Try .task-graph/config.yaml (deprecated location)
-        if let Ok(config) = Self::load(".task-graph/config.yaml") {
+        // Try .pensum/config.yaml (deprecated location)
+        if let Ok(config) = Self::load(".pensum/config.yaml") {
             return config;
         }
 
         // Fall back to defaults with environment variable overrides
         let mut config = Self::default();
 
-        if let Ok(db_path) = std::env::var("TASK_GRAPH_DB_PATH") {
+        if let Ok(db_path) = std::env::var("PENSUM_DB_PATH") {
             config.server.db_path = PathBuf::from(db_path);
         }
 
-        if let Ok(media_dir) = std::env::var("TASK_GRAPH_MEDIA_DIR") {
+        if let Ok(media_dir) = std::env::var("PENSUM_MEDIA_DIR") {
             config.server.media_dir = PathBuf::from(media_dir);
         }
 
-        if let Ok(log_dir) = std::env::var("TASK_GRAPH_LOG_DIR") {
+        if let Ok(log_dir) = std::env::var("PENSUM_LOG_DIR") {
             config.server.log_dir = PathBuf::from(log_dir);
         }
 
@@ -1377,13 +1377,13 @@ impl Prompts {
     ///
     /// **Deprecated**: Use `ConfigLoader` for proper tier merging.
     pub fn load_or_default() -> Self {
-        // Try task-graph/prompts.yaml (new location)
-        if let Ok(prompts) = Self::load("task-graph/prompts.yaml") {
+        // Try pensum/prompts.yaml (new location)
+        if let Ok(prompts) = Self::load("pensum/prompts.yaml") {
             return prompts;
         }
 
-        // Try .task-graph/prompts.yaml (deprecated location)
-        if let Ok(prompts) = Self::load(".task-graph/prompts.yaml") {
+        // Try .pensum/prompts.yaml (deprecated location)
+        if let Ok(prompts) = Self::load(".pensum/prompts.yaml") {
             return prompts;
         }
 

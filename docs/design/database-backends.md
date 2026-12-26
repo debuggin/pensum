@@ -6,9 +6,9 @@
 
 ## Motivation
 
-The task-graph MCP server currently uses SQLite exclusively via `rusqlite` (bundled).
+The pensum MCP server currently uses SQLite exclusively via `rusqlite` (bundled).
 This works well for single-process deployments where the database file lives alongside
-the server. However, distributed deployments -- where multiple task-graph instances
+the server. However, distributed deployments -- where multiple pensum instances
 share state, or where data must be durable in a networked store -- require support for
 additional database backends such as PostgreSQL or MySQL.
 
@@ -178,7 +178,7 @@ good middle ground that avoids a full ORM.
 
 ### 2.3 Why Not Separate Crate?
 
-A separate `task-graph-db` crate is a valid option for cleanly isolating the
+A separate `pensum-db` crate is a valid option for cleanly isolating the
 abstraction boundary. However, the current codebase is a single crate, and the
 db modules are tightly integrated with the `config`, `types`, and `error` modules.
 Extracting into a separate crate would require also extracting or duplicating those
@@ -518,13 +518,13 @@ server:
 
     # PostgreSQL-specific
     postgres:
-      url: "postgres://user:pass@host:5432/taskgraph"
+      url: "postgres://user:pass@host:5432/pensum"
       max_connections: 10
       connect_timeout_secs: 5
 
     # MySQL-specific
     mysql:
-      url: "mysql://user:pass@host:3306/taskgraph"
+      url: "mysql://user:pass@host:3306/pensum"
       max_connections: 10
 ```
 
@@ -532,13 +532,13 @@ server:
 
 ```bash
 # Select backend
-TASK_GRAPH_DB_BACKEND=postgres
+PENSUM_DB_BACKEND=postgres
 
 # Backend-specific connection
-TASK_GRAPH_DB_URL="postgres://user:pass@host:5432/taskgraph"
+PENSUM_DB_URL="postgres://user:pass@host:5432/pensum"
 
 # Backward compatible: still works for SQLite
-TASK_GRAPH_DB_PATH="./tasks.db"
+PENSUM_DB_PATH="./tasks.db"
 ```
 
 ### 6.3 Backward Compatibility

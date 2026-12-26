@@ -174,7 +174,7 @@ protocol:
   launch:
     - step: "Start lead agent"
       command: >
-        claude --task "Connect to the task-graph as lead with
+        claude --task "Connect to the pensum as lead with
         workflow=hierarchical and tags=[lead,coordinator]. You are in a
         HYBRID experiment: decompose root tasks into top-level components
         and PUSH them to workers via update(assignee='worker-N'). Do NOT

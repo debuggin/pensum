@@ -1,4 +1,4 @@
-//! Template instantiation system for the task-graph database.
+//! Template instantiation system for the pensum database.
 //!
 //! Templates are Snapshot-format JSON files that define reusable task structures.
 //! Instantiation creates fresh copies with new IDs while preserving the internal

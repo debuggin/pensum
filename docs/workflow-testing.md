@@ -114,7 +114,7 @@ A good workflow benchmark needs:
 - **File contention** — multiple tasks that touch shared files
 - **Varying complexity** — mix of small (1-3 pt) and medium (5-8 pt) tasks
 - **Clear acceptance criteria** — objective pass/fail for each task
-- **Reproducible** — same task graph can be run against different workflows
+- **Reproducible** — same graph of tasks can be run against different workflows
 
 ### Measurable outcomes
 - **Wall-clock time** — total time from first claim to all tasks completed
@@ -125,11 +125,11 @@ A good workflow benchmark needs:
 
 ### Candidate benchmark approaches
 
-1. **Self-hosting** — use task-graph-mcp's own codebase as the benchmark target.
+1. **Self-hosting** — use pensum's own codebase as the benchmark target.
    Define a feature set, run it through each workflow, measure outcomes.
    Advantage: dogfooding, realistic. Disadvantage: moving target.
 
-2. **Replay a real session** — export the task graph from the hierarchical test,
+2. **Replay a real session** — export the graph of tasks from the hierarchical test,
    strip implementation details, reuse the structure with a different codebase.
    Advantage: realistic dependency patterns. Disadvantage: codebase-specific.
 
@@ -138,7 +138,7 @@ A good workflow benchmark needs:
    Advantage: realistic + reproducible. Disadvantage: setup effort.
 
 4. **Synthetic codebase task** — generate a multi-file project with known structure,
-   create a task graph that requires coordinated changes across files.
+   create a graph of tasks that requires coordinated changes across files.
    Advantage: fully reproducible, no external deps. Disadvantage: artificial.
 
 ### Workflow comparison matrix
@@ -166,7 +166,7 @@ audit-overlay-prompts
 **Round 3 (DONE):** update-prompts-param
 
 ### Phase 2: Choose benchmark
-Select one of the approaches above and build the task graph template.
+Select one of the approaches above and build the graph of tasks template.
 Self-hosting (option 1) is the current front-runner — already dogfooding with the
 hierarchical test that produced these improvements.
 

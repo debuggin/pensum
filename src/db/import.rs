@@ -1,4 +1,4 @@
-//! Import functionality for the task-graph database.
+//! Import functionality for the pensum database.
 //!
 //! Provides methods to import data from a JSON snapshot into the database.
 //! Supports multiple import modes:

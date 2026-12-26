@@ -2,7 +2,7 @@
 //!
 //! Watches for changes to:
 //! - `config/*.yaml` files (workflow definitions, config)
-//! - `task-graph/skills/` directory (custom skills)
+//! - `pensum/skills/` directory (custom skills)
 //!
 //! Emits reload events through a tokio watch channel when changes are detected.
 //! Uses debouncing to coalesce rapid file changes.
@@ -71,13 +71,13 @@ impl Default for WatcherConfig {
 /// Paths to watch for configuration changes.
 #[derive(Debug, Clone)]
 pub struct WatchPaths {
-    /// Project config directory (typically `task-graph/` or `.task-graph/`)
+    /// Project config directory (typically `pensum/` or `.pensum/`)
     pub config_dir: Option<PathBuf>,
     /// Install/package config directory (typically `config/`)
     pub install_dir: Option<PathBuf>,
-    /// User-level config directory (typically `~/.task-graph/`)
+    /// User-level config directory (typically `~/.pensum/`)
     pub user_dir: Option<PathBuf>,
-    /// Skills directory (typically `task-graph/skills/`)
+    /// Skills directory (typically `pensum/skills/`)
     pub skills_dir: Option<PathBuf>,
 }
 
@@ -129,8 +129,8 @@ impl ConfigWatcherHandle {
 /// # Example
 /// ```ignore
 /// let paths = WatchPaths {
-///     config_dir: Some(PathBuf::from("./task-graph")),
-///     skills_dir: Some(PathBuf::from("./task-graph/skills")),
+///     config_dir: Some(PathBuf::from("./pensum")),
+///     skills_dir: Some(PathBuf::from("./pensum/skills")),
 /// };
 /// let handle = start_config_watcher(paths, WatcherConfig::default())?;
 ///
@@ -362,13 +362,13 @@ mod tests {
     #[test]
     fn test_classify_config_yaml() {
         let paths = WatchPaths {
-            config_dir: Some(PathBuf::from("task-graph")),
+            config_dir: Some(PathBuf::from("pensum")),
             install_dir: None,
             user_dir: None,
-            skills_dir: Some(PathBuf::from("task-graph/skills")),
+            skills_dir: Some(PathBuf::from("pensum/skills")),
         };
 
-        let result = classify_path(&PathBuf::from("task-graph/config.yaml"), &paths);
+        let result = classify_path(&PathBuf::from("pensum/config.yaml"), &paths);
         assert!(matches!(result, Some(ConfigChangeEvent::ConfigYaml(_))));
     }
 
@@ -391,13 +391,10 @@ mod tests {
             config_dir: None,
             install_dir: None,
             user_dir: None,
-            skills_dir: Some(PathBuf::from("task-graph/skills")),
+            skills_dir: Some(PathBuf::from("pensum/skills")),
         };
 
-        let result = classify_path(
-            &PathBuf::from("task-graph/skills/coordinator/SKILL.md"),
-            &paths,
-        );
+        let result = classify_path(&PathBuf::from("pensum/skills/coordinator/SKILL.md"), &paths);
         assert!(matches!(result, Some(ConfigChangeEvent::SkillsChanged(_))));
     }
 

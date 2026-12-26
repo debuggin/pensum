@@ -1,19 +1,19 @@
 ---
-name: task-graph-reporting
-description: Reporting and analytics for task-graph-mcp - generate progress reports, analyze metrics, track costs and velocity across projects
+name: pensum-reporting
+description: Reporting and analytics for pensum - generate progress reports, analyze metrics, track costs and velocity across projects
 license: Apache-2.0
 metadata:
   version: 1.0.0
-  suite: task-graph-mcp
+  suite: pensum
   role: reporting
-  requires: task-graph-basics
+  requires: pensum-basics
 ---
 
-# Task Graph Reporting
+# Pensum Reporting
 
-Generate progress reports, analyze metrics, track costs and velocity across task-graph projects.
+Generate progress reports, analyze metrics, track costs and velocity across pensum projects.
 
-**Prerequisite:** Understand `task-graph-basics` for tool reference.
+**Prerequisite:** Understand `pensum-basics` for tool reference.
 
 ---
 
@@ -379,5 +379,5 @@ attach(
 
 | Skill | When to Use |
 |-------|-------------|
-| `task-graph-basics` | Tool reference, task trees, query patterns |
-| `task-graph-repair` | Fix data issues before reporting |
+| `pensum-basics` | Tool reference, task trees, query patterns |
+| `pensum-repair` | Fix data issues before reporting |

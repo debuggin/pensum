@@ -90,7 +90,7 @@ template: experiments/templates/browser-parallel.json
 # template_alternatives:
 #   - experiments/templates/browser-flat.json       # Flat structure, all independent
 #   - experiments/templates/browser-phased.json     # Phased structure (less parallelism)
-#   - task-graph/templates/browser-flat.json        # Original flat template
+#   - pensum/templates/browser-flat.json        # Original flat template
 
 # ---------------------------------------------------------------------------
 # Agent Protocol
@@ -104,7 +104,7 @@ protocol:
     complete it, repeat until no tasks remain.
   steps:
     - action: connect
-      description: "Register with task-graph server"
+      description: "Register with pensum server"
       tool: connect
       params:
         workflow: swarm

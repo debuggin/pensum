@@ -1,13 +1,13 @@
 //! Skill resources - expose bundled skills via MCP resources with override support.
 //!
 //! Skills can be overridden by placing custom SKILL.md files in:
-//! - `~/.task-graph/skills/{name}/SKILL.md` (user-level, highest priority)
-//! - `task-graph/skills/{name}/SKILL.md` (project-level)
-//! - `.task-graph/skills/{name}/SKILL.md` (project-level, deprecated)
+//! - `~/.pensum/skills/{name}/SKILL.md` (user-level, highest priority)
+//! - `pensum/skills/{name}/SKILL.md` (project-level)
+//! - `.pensum/skills/{name}/SKILL.md` (project-level, deprecated)
 //!
 //! The lookup order is:
-//! 1. User override (`~/.task-graph/skills/`)
-//! 2. Project override (`task-graph/skills/` or `.task-graph/skills/`)
+//! 1. User override (`~/.pensum/skills/`)
+//! 2. Project override (`pensum/skills/` or `.pensum/skills/`)
 //! 3. Embedded default (compiled into binary from `config/skills/`)
 
 use anyhow::Result;
@@ -17,10 +17,10 @@ use std::path::{Path, PathBuf};
 /// Embedded skill content (compiled into binary).
 /// These are the SKILL.md files from the config/skills/ directory.
 pub mod embedded {
-    pub const BASICS: &str = include_str!("../../config/skills/task-graph-basics/SKILL.md");
-    pub const REPORTING: &str = include_str!("../../config/skills/task-graph-reporting/SKILL.md");
-    pub const MIGRATION: &str = include_str!("../../config/skills/task-graph-migration/SKILL.md");
-    pub const REPAIR: &str = include_str!("../../config/skills/task-graph-repair/SKILL.md");
+    pub const BASICS: &str = include_str!("../../config/skills/pensum-basics/SKILL.md");
+    pub const REPORTING: &str = include_str!("../../config/skills/pensum-reporting/SKILL.md");
+    pub const MIGRATION: &str = include_str!("../../config/skills/pensum-migration/SKILL.md");
+    pub const REPAIR: &str = include_str!("../../config/skills/pensum-repair/SKILL.md");
 }
 
 /// Skill metadata for listing.
@@ -36,25 +36,25 @@ pub struct SkillInfo {
 pub const SKILLS: &[SkillInfo] = &[
     SkillInfo {
         name: "basics",
-        full_name: "task-graph-basics",
+        full_name: "pensum-basics",
         description: "Foundation - tool reference, connection workflow, task trees, search, shared patterns",
         role: "foundation",
     },
     SkillInfo {
         name: "reporting",
-        full_name: "task-graph-reporting",
+        full_name: "pensum-reporting",
         description: "Analytics - generate reports, track costs and velocity",
         role: "reporting",
     },
     SkillInfo {
         name: "migration",
-        full_name: "task-graph-migration",
+        full_name: "pensum-migration",
         description: "Import - migrate from GitHub Issues, Linear, Jira, markdown",
         role: "migration",
     },
     SkillInfo {
         name: "repair",
-        full_name: "task-graph-repair",
+        full_name: "pensum-repair",
         description: "Maintenance - fix orphaned tasks, broken deps, stale claims",
         role: "repair",
     },
@@ -63,10 +63,10 @@ pub const SKILLS: &[SkillInfo] = &[
 /// Get the embedded skill content by name.
 fn get_embedded_skill(name: &str) -> Option<&'static str> {
     match name {
-        "basics" | "task-graph-basics" => Some(embedded::BASICS),
-        "reporting" | "task-graph-reporting" => Some(embedded::REPORTING),
-        "migration" | "task-graph-migration" => Some(embedded::MIGRATION),
-        "repair" | "task-graph-repair" => Some(embedded::REPAIR),
+        "basics" | "pensum-basics" => Some(embedded::BASICS),
+        "reporting" | "pensum-reporting" => Some(embedded::REPORTING),
+        "migration" | "pensum-migration" => Some(embedded::MIGRATION),
+        "repair" | "pensum-repair" => Some(embedded::REPAIR),
         _ => None,
     }
 }
@@ -88,9 +88,9 @@ fn parse_frontmatter_description(content: &str) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-/// Normalize skill name (strip "task-graph-" prefix if present).
+/// Normalize skill name (strip "pensum-" prefix if present).
 fn normalize_name(name: &str) -> &str {
-    name.strip_prefix("task-graph-").unwrap_or(name)
+    name.strip_prefix("pensum-").unwrap_or(name)
 }
 
 /// Check if a skill name is a built-in skill (embedded or override of embedded).
@@ -134,7 +134,7 @@ fn validate_skill_name(name: &str) -> Result<()> {
 fn get_override_path(skills_dir: &Path, name: &str) -> PathBuf {
     let normalized = normalize_name(name);
     // Try both naming conventions
-    let full_name = format!("task-graph-{}", normalized);
+    let full_name = format!("pensum-{}", normalized);
 
     let short_path = skills_dir.join(normalized).join("SKILL.md");
     let full_path = skills_dir.join(&full_name).join("SKILL.md");
@@ -283,15 +283,15 @@ mod tests {
     #[test]
     fn test_get_embedded_skill() {
         assert!(get_embedded_skill("basics").is_some());
-        assert!(get_embedded_skill("task-graph-basics").is_some());
+        assert!(get_embedded_skill("pensum-basics").is_some());
         assert!(get_embedded_skill("unknown").is_none());
     }
 
     #[test]
     fn test_normalize_name() {
         assert_eq!(normalize_name("basics"), "basics");
-        assert_eq!(normalize_name("task-graph-basics"), "basics");
-        assert_eq!(normalize_name("task-graph-reporting"), "reporting");
+        assert_eq!(normalize_name("pensum-basics"), "basics");
+        assert_eq!(normalize_name("pensum-reporting"), "reporting");
     }
 
     #[test]

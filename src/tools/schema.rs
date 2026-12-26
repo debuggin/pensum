@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 pub fn get_tools() -> Vec<Tool> {
     vec![make_tool(
         "get_schema",
-        "Get the task-graph database schema. Returns table names, columns (with types), indexes, foreign keys, and optionally the SQL definitions. Useful for agents writing reports or queries.",
+        "Get the pensum database schema. Returns table names, columns (with types), indexes, foreign keys, and optionally the SQL definitions. Useful for agents writing reports or queries.",
         json!({
             "table": {
                 "type": "string",

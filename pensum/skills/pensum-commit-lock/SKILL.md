@@ -1,19 +1,19 @@
 ---
-name: task-graph-commit-lock
-description: Git commit serialization pattern using task-graph claim/release as a mutex - prevents concurrent git operations in multi-agent workflows
+name: pensum-commit-lock
+description: Git commit serialization pattern using pensum claim/release as a mutex - prevents concurrent git operations in multi-agent workflows
 license: Apache-2.0
 metadata:
   version: 1.0.0
-  suite: task-graph-mcp
+  suite: pensum
   role: pattern
-  requires: task-graph-basics
+  requires: pensum-basics
 ---
 
 # Git Commit Lock Pattern
 
-Serialize git operations across multiple concurrent agents using a well-known sentinel task as a mutex. This pattern uses existing task-graph primitives (claim/release) -- no code changes or new tools are needed.
+Serialize git operations across multiple concurrent agents using a well-known sentinel task as a mutex. This pattern uses existing pensum primitives (claim/release) -- no code changes or new tools are needed.
 
-**Prerequisite:** Understand `task-graph-basics` for tool reference.
+**Prerequisite:** Understand `pensum-basics` for tool reference.
 
 ---
 
@@ -35,7 +35,7 @@ Create a well-known task with a reserved ID (e.g., `_lock:git-commit`) that serv
 
 ### How It Works
 
-The task-graph claiming system already provides the semantics we need:
+The pensum claiming system already provides the semantics we need:
 
 1. **`claim()`** transitions a task to `working` (a timed state), which sets exclusive ownership. If another agent already owns it, the claim **fails**.
 2. **`update(status="pending")`** releases ownership by transitioning to a non-timed state, making the task claimable again.
@@ -124,7 +124,7 @@ raise Error("Could not acquire git lock after retries")
 
 ### Why This Works
 
-| Property | Task-Graph Behavior | Mutex Equivalent |
+| Property | Pensum Behavior | Mutex Equivalent |
 |----------|-------------------|------------------|
 | `claim()` succeeds | Task transitions to `working`, owner set | Lock acquired |
 | `claim()` fails | Task already owned by another agent | Lock contention |
@@ -137,7 +137,7 @@ raise Error("Could not acquire git lock after retries")
 If an agent crashes or disconnects while holding the lock:
 
 1. The agent's heartbeat stops
-2. After the stale timeout (default: 5 minutes), the task-graph server evicts the stale worker
+2. After the stale timeout (default: 5 minutes), the pensum server evicts the stale worker
 3. The eviction releases all claims, including the sentinel task
 4. The sentinel returns to `pending`, and other agents can claim it
 
@@ -266,4 +266,4 @@ get(task="_lock:git-commit")
 
 | Skill | When to Use |
 |-------|-------------|
-| `task-graph-basics` | Tool reference, connection workflow, task trees |
+| `pensum-basics` | Tool reference, connection workflow, task trees |

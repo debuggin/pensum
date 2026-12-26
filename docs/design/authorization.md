@@ -5,7 +5,7 @@
 > **Status:** Proposal
 > **Task:** intriguing-mooneye
 
-This document proposes an authorization model for task-graph-mcp. The goal is to let project owners control which agents and users can perform specific operations within the task graph, without breaking existing deployments that have no authorization configured.
+This document proposes an authorization model for pensum. The goal is to let project owners control which agents and users can perform specific operations within the graph of tasks, without breaking existing deployments that have no authorization configured.
 
 ---
 
@@ -23,7 +23,7 @@ This document proposes an authorization model for task-graph-mcp. The goal is to
 
 ## Current State Analysis
 
-Task-graph-mcp already has several authorization-like features scattered across its codebase. Understanding these is critical to designing a coherent authorization layer.
+Pensum already has several authorization-like features scattered across its codebase. Understanding these is critical to designing a coherent authorization layer.
 
 ### 1. Ownership Checks (force flag)
 
@@ -150,7 +150,7 @@ When an agent attempts an operation:
 
 **ACL (Access Control Lists):** Would require per-task or per-resource access lists. This is overkill for a local MCP server and creates management overhead.
 
-**Tag-based:** Tags are already the lingua franca of task-graph-mcp. Agents have tags, tasks have tags, roles are matched by tags. Authorization policies that reference tags fit naturally into the existing conceptual model. A policy like "only agents with the `admin` tag can delete tasks" reads naturally and requires no new primitives.
+**Tag-based:** Tags are already the lingua franca of pensum. Agents have tags, tasks have tags, roles are matched by tags. Authorization policies that reference tags fit naturally into the existing conceptual model. A policy like "only agents with the `admin` tag can delete tasks" reads naturally and requires no new primitives.
 
 In practice, tag-based authorization *can express* role-based patterns: define a policy that requires the `lead` tag for `force` operations, and any agent connecting with `tags: ["lead"]` gets that capability. But it also supports finer-grained patterns without the rigid role hierarchy.
 

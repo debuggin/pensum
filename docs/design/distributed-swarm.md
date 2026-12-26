@@ -6,10 +6,10 @@
 
 ## Overview
 
-This document describes the design and phased roadmap for evolving task-graph-mcp
+This document describes the design and phased roadmap for evolving pensum
 from a single-machine MCP server into a distributed system where multiple
-task-graph instances share state and agents on different machines collaborate
-through a shared task graph.
+pensum instances share state and agents on different machines collaborate
+through a shared graph of tasks.
 
 ---
 
@@ -17,7 +17,7 @@ through a shared task graph.
 
 ### Single-Machine Model
 
-Today, task-graph-mcp runs as a **single-process, stdio-based MCP server** with
+Today, pensum runs as a **single-process, stdio-based MCP server** with
 a local SQLite database. Each agent spawns its own server process, and all
 processes on the same machine share state via SQLite WAL mode.
 
@@ -26,7 +26,7 @@ processes on the same machine share state via SQLite WAL mode.
     |               |               |
   [stdio]         [stdio]         [stdio]
     |               |               |
-  task-graph      task-graph      task-graph
+  pensum      pensum      pensum
   (process 1)     (process 2)     (process 3)
     \               |               /
      \              |              /
@@ -83,7 +83,7 @@ processes on the same machine share state via SQLite WAL mode.
 
 ### Target State
 
-Multiple task-graph-mcp instances running on different machines, all connected to
+Multiple pensum instances running on different machines, all connected to
 a shared database, with agents connecting over the network:
 
 ```
@@ -91,7 +91,7 @@ a shared database, with agents connecting over the network:
   +------------------+        +------------------+
   | Agent 1          |        | Agent 3          |
   |   |              |        |   |              |
-  | task-graph-mcp   |        | task-graph-mcp   |
+  | pensum   |        | pensum   |
   |   (instance 1)   |        |   (instance 2)   |
   +--------+---------+        +--------+---------+
            |                           |
@@ -101,14 +101,14 @@ a shared database, with agents connecting over the network:
   +--------+---------+        +--------+---------+
   | Agent 2          |        | Dashboard        |
   |   |   [network]  |        |   [web UI]       |
-  | task-graph-mcp   |        | task-graph-mcp   |
+  | pensum   |        | pensum   |
   |   (instance 3)   |        |   (instance 4)   |
   +------------------+        +------------------+
 ```
 
 ### Key Properties
 
-- **Horizontal scaling.** Any number of task-graph instances can run
+- **Horizontal scaling.** Any number of pensum instances can run
   simultaneously. Agents can connect to any instance.
 - **Shared state.** All instances see the same tasks, dependencies, agents, and
   file marks through the shared database.
@@ -171,9 +171,9 @@ distribution.
      database:
        backend: sqlite          # or "postgres"
        # SQLite options
-       path: "task-graph/tasks.db"
+       path: "pensum/tasks.db"
        # PostgreSQL options
-       url: "postgresql://user:pass@host/taskgraph"
+       url: "postgresql://user:pass@host/pensum"
        pool_size: 10
    ```
 
@@ -294,7 +294,7 @@ Agents connecting over the network instead of stdio.
 4. **Multi-client support:**
    - The current `SubscriptionManager` assumes a single client. For network
      transport, each connected client needs its own subscription tracking.
-   - The `TaskGraphServer` struct needs to handle multiple concurrent sessions.
+   - The `PensumServer` struct needs to handle multiple concurrent sessions.
 
 **Risks:**
 - Network transport introduces latency, connection drops, and reconnection logic
@@ -310,7 +310,7 @@ transport, to prevent unauthorized access.
 
 ### 3d. Conflict Resolution
 
-When multiple task-graph instances write to the same database concurrently,
+When multiple pensum instances write to the same database concurrently,
 conflicts can arise that SQLite's single-writer model previously prevented.
 
 **Current state:**
@@ -354,7 +354,7 @@ conflicts can arise that SQLite's single-writer model previously prevented.
 
 ### 3e. Cross-Instance Notifications
 
-When one task-graph instance modifies state, other instances (and their connected
+When one pensum instance modifies state, other instances (and their connected
 agents) need to be notified.
 
 **Current state:**
@@ -394,7 +394,7 @@ Centralized configuration management for enterprise deployments.
 **Current state:**
 - Config is loaded from local files using `ConfigLoader` with tier merging:
   defaults < project < user < environment variables
-- Hot-reload via filesystem watcher monitors `task-graph/` directory
+- Hot-reload via filesystem watcher monitors `pensum/` directory
 - Named workflows (`workflow-*.yaml`) and overlays (`overlay-*.yaml`) are loaded
   from local directories
 
@@ -405,9 +405,9 @@ Centralized configuration management for enterprise deployments.
    config:
      sources:
        - type: local       # Existing behavior
-         path: "task-graph/"
+         path: "pensum/"
        - type: remote
-         url: "https://config.company.com/task-graph/v1"
+         url: "https://config.company.com/pensum/v1"
          poll_interval: 300s
          auth:
            type: bearer
@@ -470,7 +470,7 @@ over a network.
 ```
 
 **Why second:** Must be in place before opening network transport. Exposing an
-unauthenticated task-graph to the network is a security risk.
+unauthenticated pensum to the network is a security risk.
 
 ### Phase 3: Network Transport + Conflict Resolution
 
@@ -607,7 +607,7 @@ Phase 1                Phase 2              Phase 3              Phase 4
 - **Multi-region replication.** Focus on single-region shared database first.
 - **Custom consensus protocols.** Use database-level consistency (PostgreSQL
   transactions) rather than building distributed consensus.
-- **Agent-to-agent communication.** Agents coordinate through the task graph,
+- **Agent-to-agent communication.** Agents coordinate through the graph of tasks,
   not directly with each other.
 - **Real-time streaming.** Polling-based coordination (mark_updates, list_tasks)
   is sufficient. Real-time push is a Phase 4 enhancement.

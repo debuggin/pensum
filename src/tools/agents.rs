@@ -10,7 +10,7 @@ use anyhow::Result;
 use rmcp::model::Tool;
 use serde_json::{Value, json};
 
-/// Options for connecting a worker to the task graph.
+/// Options for connecting a worker to the graph of tasks.
 pub struct ConnectOptions<'a> {
     pub db: &'a Database,
     pub server_paths: &'a ServerPaths,
@@ -40,19 +40,19 @@ pub fn get_tools(prompts: &Prompts) -> Vec<Tool> {
                 },
                 "db_path": {
                     "type": "string",
-                    "description": "Override database file path (same as TASK_GRAPH_DB_PATH env var). Note: Can only be set before server starts."
+                    "description": "Override database file path (same as PENSUM_DB_PATH env var). Note: Can only be set before server starts."
                 },
                 "media_dir": {
                     "type": "string",
-                    "description": "Override media directory path (same as TASK_GRAPH_MEDIA_DIR env var). Note: Can only be set before server starts."
+                    "description": "Override media directory path (same as PENSUM_MEDIA_DIR env var). Note: Can only be set before server starts."
                 },
                 "log_dir": {
                     "type": "string",
-                    "description": "Override log directory path (same as TASK_GRAPH_LOG_DIR env var). Note: Can only be set before server starts."
+                    "description": "Override log directory path (same as PENSUM_LOG_DIR env var). Note: Can only be set before server starts."
                 },
                 "config_path": {
                     "type": "string",
-                    "description": "Override config file path (same as TASK_GRAPH_CONFIG_PATH env var). Note: Can only be set before server starts."
+                    "description": "Override config file path (same as PENSUM_CONFIG_PATH env var). Note: Can only be set before server starts."
                 },
                 "workflow": {
                     "type": "string",
@@ -206,7 +206,7 @@ pub fn connect(opts: ConnectOptions<'_>, args: Value) -> Result<Value> {
         && server_paths.db_path.to_string_lossy() != requested_db
     {
         path_notes.push(format!(
-                "db_path: requested '{}' but server is using '{}' (set TASK_GRAPH_DB_PATH before starting server)",
+                "db_path: requested '{}' but server is using '{}' (set PENSUM_DB_PATH before starting server)",
                 requested_db,
                 server_paths.db_path.display()
             ));
@@ -216,7 +216,7 @@ pub fn connect(opts: ConnectOptions<'_>, args: Value) -> Result<Value> {
         && server_paths.media_dir.to_string_lossy() != requested_media
     {
         path_notes.push(format!(
-                "media_dir: requested '{}' but server is using '{}' (set TASK_GRAPH_MEDIA_DIR before starting server)",
+                "media_dir: requested '{}' but server is using '{}' (set PENSUM_MEDIA_DIR before starting server)",
                 requested_media,
                 server_paths.media_dir.display()
             ));
@@ -226,7 +226,7 @@ pub fn connect(opts: ConnectOptions<'_>, args: Value) -> Result<Value> {
         && server_paths.log_dir.to_string_lossy() != requested_log
     {
         path_notes.push(format!(
-                "log_dir: requested '{}' but server is using '{}' (set TASK_GRAPH_LOG_DIR before starting server)",
+                "log_dir: requested '{}' but server is using '{}' (set PENSUM_LOG_DIR before starting server)",
                 requested_log,
                 server_paths.log_dir.display()
             ));
@@ -239,7 +239,7 @@ pub fn connect(opts: ConnectOptions<'_>, args: Value) -> Result<Value> {
             .map(|p| p.to_string_lossy().to_string());
         if current_config.as_deref() != Some(&requested_config) {
             path_notes.push(format!(
-                "config_path: requested '{}' but server is using '{}' (set TASK_GRAPH_CONFIG_PATH before starting server)",
+                "config_path: requested '{}' but server is using '{}' (set PENSUM_CONFIG_PATH before starting server)",
                 requested_config,
                 current_config.unwrap_or_else(|| "default locations".to_string())
             ));

@@ -1,10 +1,10 @@
-# Task Graph MCP Server
+# Pensum Server
 
 **Agent task workflows that actually work.**
 
-When you have AI agents working on complex tasks, things go wrong fast. Agents lose context, skip steps, forget to coordinate. Task Graph solves this with structured workflows: phases to guide work, prompts for automatic guidance, gates to enforce quality, and coordination primitives for multi-agent scenarios—all through the Model Context Protocol.
+When you have AI agents working on complex tasks, things go wrong fast. Agents lose context, skip steps, forget to coordinate. Pensum solves this with structured workflows: phases to guide work, prompts for automatic guidance, gates to enforce quality, and coordination primitives for multi-agent scenarios—all through the Model Context Protocol.
 
-## Why Task Graph?
+## Why Pensum?
 
 **The problem**: You've got complex tasks that need structured execution. Maybe a single agent working through phases, or multiple agents coordinating in parallel. Without proper workflows, agents lose track, skip steps, and produce inconsistent results.
 
@@ -43,7 +43,7 @@ When you have AI agents working on complex tasks, things go wrong fast. Agents l
 
 ```bash
 # Install
-cargo install task-graph-mcp
+cargo install pensum
 
 # Add to your MCP client (Claude Code, etc.)
 ```
@@ -51,8 +51,8 @@ cargo install task-graph-mcp
 ```json
 {
   "mcpServers": {
-    "task-graph": {
-      "command": "task-graph-mcp"
+    "pensum": {
+      "command": "pensum"
     }
   }
 }
@@ -75,31 +75,16 @@ update(worker_id="bright-lunar-swift-fox", task="add-auth",
 ### From crates.io (Recommended)
 
 ```bash
-cargo install task-graph-mcp
+cargo install pensum
 ```
-
-### Pre-built Binaries
-
-Download the latest release for your platform from [GitHub Releases](https://github.com/Oortonaut/task-graph-mcp/releases):
-
-| Platform | Download |
-|----------|----------|
-| Linux (x64) | `task-graph-mcp-x86_64-unknown-linux-gnu.tar.gz` |
-| macOS (Intel) | `task-graph-mcp-x86_64-apple-darwin.tar.gz` |
-| macOS (Apple Silicon) | `task-graph-mcp-aarch64-apple-darwin.tar.gz` |
-| Windows (x64) | `task-graph-mcp-x86_64-pc-windows-msvc.zip` |
-
-Extract and place the binary in your PATH.
 
 ### From Source
 
 ```bash
-git clone https://github.com/Oortonaut/task-graph-mcp.git
-cd task-graph-mcp
 cargo build --release
 ```
 
-The binary will be at `target/release/task-graph-mcp`.
+The binary will be at `target/release/pensum`.
 
 ## Usage
 
@@ -110,8 +95,8 @@ Add to your MCP client configuration:
 ```json
 {
   "mcpServers": {
-    "task-graph": {
-      "command": "task-graph-mcp",
+    "pensum": {
+      "command": "pensum",
       "args": []
     }
   }
@@ -121,7 +106,7 @@ Add to your MCP client configuration:
 ### CLI Options
 
 ```
-task-graph-mcp [OPTIONS]
+pensum [OPTIONS]
 
 Options:
   -c, --config <FILE>     Path to configuration file
@@ -135,13 +120,13 @@ Options:
 
 > **Full reference**: See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for complete configuration documentation including workflows, prompts, gates, roles, and tags.
 
-Create `.task-graph/config.yaml`:
+Create `.pensum/config.yaml`:
 
 ```yaml
 server:
-  db_path: .task-graph/tasks.db
-  media_dir: .task-graph/media  # Directory for file attachments
-  skills_dir: .task-graph/skills  # Custom skill overrides
+  db_path: .pensum/tasks.db
+  media_dir: .pensum/media  # Directory for file attachments
+  skills_dir: .pensum/skills  # Custom skill overrides
   stale_timeout_seconds: 900
   default_format: json  # or markdown
 
@@ -277,10 +262,10 @@ attach(task="123", name="commit", mime="text/plain", content="override")
 ```
 
 Environment variables:
-- `TASK_GRAPH_CONFIG_PATH`: Path to configuration file (takes precedence over `.task-graph/config.yaml`)
-- `TASK_GRAPH_DB_PATH`: Database file path (fallback if no config file)
-- `TASK_GRAPH_MEDIA_DIR`: Media directory for file attachments (fallback if no config file)
-- `TASK_GRAPH_LOG_DIR`: Log directory path (fallback if no config file)
+- `PENSUM_CONFIG_PATH`: Path to configuration file (takes precedence over `.pensum/config.yaml`)
+- `PENSUM_DB_PATH`: Database file path (fallback if no config file)
+- `PENSUM_MEDIA_DIR`: Media directory for file attachments (fallback if no config file)
+- `PENSUM_LOG_DIR`: Log directory path (fallback if no config file)
 
 ## MCP Tools
 
@@ -305,7 +290,7 @@ Environment variables:
 | `list_tasks(status?: status_str[], ready?: bool, blocked?: bool, claimed?: bool, owner?: worker_str, parent?: task_str, recursive?: bool, agent?: worker_str, tags_any?: str[], tags_all?: str[], sort_by?: str, sort_order?: str, limit?: int, offset?: int)` | Query tasks with filters. Use `ready=true` for claimable tasks. |
 | `update(worker_id: worker_str, task: task_str, status?: status_str, phase?: str, assignee?: worker_str, title?: str, description?: str, priority?: int, points?: int, tags?: str[], needed_tags?: str[], wanted_tags?: str[], time_estimate_ms?: int, reason?: str, force?: bool, attachments?: object[])` | Update task. Status/phase changes auto-manage ownership and trigger prompts. Include `attachments` to record commits/changelists. |
 | `delete(worker_id: worker_str, task: task_str, cascade?: bool, reason?: str, obliterate?: bool, force?: bool)` | Delete task. Soft delete by default; `obliterate=true` for permanent. |
-| `scan(task: task_str, before?: int, after?: int, above?: int, below?: int)` | Scan task graph in multiple directions. Depth: 0=none, N=levels, -1=all. |
+| `scan(task: task_str, before?: int, after?: int, above?: int, below?: int)` | Scan graph of tasks in multiple directions. Depth: 0=none, N=levels, -1=all. |
 | `search(query: str, limit?: int = 20, include_attachments?: bool, status_filter?: status_str)` | FTS5 search. Supports phrases, prefix*, AND/OR/NOT, title:word. |
 | `rename(worker_id: worker_str, task: task_str, new_id: task_str)` | Atomically rename a task ID across all referencing tables. |
 
@@ -371,7 +356,7 @@ Environment variables:
 
 | URI | Description |
 |-----|-------------|
-| `query://tasks/all` | Full task graph with dependencies |
+| `query://tasks/all` | All tasks with dependencies |
 | `query://tasks/ready` | Tasks ready to claim |
 | `query://tasks/blocked` | Tasks blocked by dependencies |
 | `query://tasks/claimed` | All claimed tasks |
@@ -599,7 +584,7 @@ Worker B: mark_file("worker-b", "src/main.rs", "adding tests")
        │ stdio             │ stdio             │ stdio
        ▼                   ▼                   ▼
 ┌─────────────┐     ┌─────────────┐     ┌─────────────┐
-│ task-graph  │     │ task-graph  │     │ task-graph  │
+│ pensum  │     │ pensum  │     │ pensum  │
 │    MCP      │     │    MCP      │     │    MCP      │
 └──────┬──────┘     └──────┬──────┘     └──────┬──────┘
        │                   │                   │
@@ -607,7 +592,7 @@ Worker B: mark_file("worker-b", "src/main.rs", "adding tests")
                            ▼
                   ┌─────────────────┐
                   │   SQLite + WAL  │
-                  │  .task-graph/   │
+                  │  .pensum/   │
                   │    tasks.db     │
                   └─────────────────┘
 ```
@@ -618,7 +603,7 @@ Worker B: mark_file("worker-b", "src/main.rs", "adding tests")
 
 ## Compared to Alternatives
 
-| | Task Graph | Linear task lists | Custom databases |
+| | Pensum | Linear task lists | Custom databases |
 |---|---|---|---|
 | Workflow phases | ✓ Built-in with prompts | ✗ Manual tracking | DIY |
 | Quality gates | ✓ Configurable enforcement | ✗ | DIY |

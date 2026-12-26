@@ -2,11 +2,11 @@
 //!
 //! These tests verify the read-only SQL query functionality.
 
+use pensum::config::{IdsConfig, StatesConfig};
+use pensum::db::Database;
+use pensum::format::{OutputFormat, ToolResult};
+use pensum::tools::query;
 use serde_json::{Value, json};
-use task_graph_mcp::config::{IdsConfig, StatesConfig};
-use task_graph_mcp::db::Database;
-use task_graph_mcp::format::{OutputFormat, ToolResult};
-use task_graph_mcp::tools::query;
 
 /// Helper to extract JSON from ToolResult.
 fn unwrap_json(result: ToolResult) -> Value {

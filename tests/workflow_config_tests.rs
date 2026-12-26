@@ -4,8 +4,8 @@
 //! - load_workflow_by_name() - Load specific workflow files
 //! - list_workflows() - Discover available workflows
 
+use pensum::config::{ConfigLoader, ConfigPaths};
 use std::fs;
-use task_graph_mcp::config::{ConfigLoader, ConfigPaths};
 use tempfile::TempDir;
 
 /// Helper to create a ConfigLoader with specific temp directories.
@@ -99,7 +99,7 @@ mod load_workflow_by_name_tests {
     #[test]
     fn loads_workflow_from_project_directory() {
         let temp = TempDir::new().unwrap();
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         fs::create_dir_all(&project_dir).unwrap();
 
         // Create workflow-swarm.yaml in project directory
@@ -147,7 +147,7 @@ mod load_workflow_by_name_tests {
     #[test]
     fn loads_workflow_from_user_directory_when_not_in_project() {
         let temp = TempDir::new().unwrap();
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         let user_dir = temp.path().join("user");
         fs::create_dir_all(&project_dir).unwrap();
         fs::create_dir_all(&user_dir).unwrap();
@@ -173,7 +173,7 @@ mod load_workflow_by_name_tests {
     #[test]
     fn user_workflow_takes_precedence_over_project() {
         let temp = TempDir::new().unwrap();
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         let user_dir = temp.path().join("user");
         fs::create_dir_all(&project_dir).unwrap();
         fs::create_dir_all(&user_dir).unwrap();
@@ -233,7 +233,7 @@ phases: {}
     #[test]
     fn returns_error_for_nonexistent_workflow() {
         let temp = TempDir::new().unwrap();
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         fs::create_dir_all(&project_dir).unwrap();
 
         let loader = create_loader_with_dirs(Some(project_dir), None);
@@ -265,7 +265,7 @@ phases: {}
     #[test]
     fn merges_workflow_with_defaults() {
         let temp = TempDir::new().unwrap();
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         fs::create_dir_all(&project_dir).unwrap();
 
         // Create a partial workflow that only overrides some settings
@@ -309,7 +309,7 @@ states:
 
 mod list_workflows_tests {
     use super::*;
-    use task_graph_mcp::config::embedded;
+    use pensum::config::embedded;
 
     /// The embedded workflows that are always included in list_workflows results.
     fn embedded_workflow_names() -> Vec<String> {
@@ -322,7 +322,7 @@ mod list_workflows_tests {
     #[test]
     fn lists_workflows_from_project_directory() {
         let temp = TempDir::new().unwrap();
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         fs::create_dir_all(&project_dir).unwrap();
 
         // Create multiple workflow files (these overlap with embedded names)
@@ -363,7 +363,7 @@ mod list_workflows_tests {
     #[test]
     fn lists_workflows_from_both_directories() {
         let temp = TempDir::new().unwrap();
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         let user_dir = temp.path().join("user");
         fs::create_dir_all(&project_dir).unwrap();
         fs::create_dir_all(&user_dir).unwrap();
@@ -407,7 +407,7 @@ mod list_workflows_tests {
     #[test]
     fn deduplicates_workflows_present_in_both_directories() {
         let temp = TempDir::new().unwrap();
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         let user_dir = temp.path().join("user");
         fs::create_dir_all(&project_dir).unwrap();
         fs::create_dir_all(&user_dir).unwrap();
@@ -444,7 +444,7 @@ mod list_workflows_tests {
     #[test]
     fn embedded_workflows_always_present() {
         let temp = TempDir::new().unwrap();
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         fs::create_dir_all(&project_dir).unwrap();
 
         // Create some non-workflow files only
@@ -465,7 +465,7 @@ mod list_workflows_tests {
     #[test]
     fn returns_sorted_workflow_names() {
         let temp = TempDir::new().unwrap();
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         fs::create_dir_all(&project_dir).unwrap();
 
         // Create workflows in non-alphabetical order
@@ -500,7 +500,7 @@ mod list_workflows_tests {
     #[test]
     fn ignores_invalid_workflow_filenames() {
         let temp = TempDir::new().unwrap();
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         fs::create_dir_all(&project_dir).unwrap();
 
         // Valid workflow (non-embedded name)
@@ -554,7 +554,7 @@ mod workflow_content_tests {
     #[test]
     fn loaded_workflow_has_correct_state_transitions() {
         let temp = TempDir::new().unwrap();
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         fs::create_dir_all(&project_dir).unwrap();
 
         fs::write(
@@ -587,7 +587,7 @@ mod workflow_content_tests {
     #[test]
     fn loaded_workflow_has_correct_phase_prompts() {
         let temp = TempDir::new().unwrap();
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         fs::create_dir_all(&project_dir).unwrap();
 
         fs::write(
@@ -621,7 +621,7 @@ mod workflow_content_tests {
     #[test]
     fn workflow_settings_are_correctly_loaded() {
         let temp = TempDir::new().unwrap();
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         fs::create_dir_all(&project_dir).unwrap();
 
         fs::write(
@@ -659,7 +659,7 @@ mod workflow_content_tests {
 
 mod install_directory_tests {
     use super::*;
-    use task_graph_mcp::config::ConfigPaths;
+    use pensum::config::ConfigPaths;
 
     /// Helper to create a ConfigLoader with all three directories.
     fn create_loader_with_all_dirs(
@@ -716,7 +716,7 @@ mod install_directory_tests {
         assert!(workflows.contains(&"swarm".to_string()));
         assert!(workflows.contains(&"solo".to_string()));
         // Install dir files (swarm, solo) overlap with embedded; total is all 7 embedded
-        let embedded_count = task_graph_mcp::config::embedded::workflows::names().len();
+        let embedded_count = pensum::config::embedded::workflows::names().len();
         assert_eq!(workflows.len(), embedded_count);
     }
 
@@ -724,7 +724,7 @@ mod install_directory_tests {
     fn project_overrides_install_for_same_workflow() {
         let temp = TempDir::new().unwrap();
         let install_dir = temp.path().join("config");
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         fs::create_dir_all(&install_dir).unwrap();
         fs::create_dir_all(&project_dir).unwrap();
 
@@ -782,7 +782,7 @@ phases: {}
     fn user_overrides_project_overrides_install() {
         let temp = TempDir::new().unwrap();
         let install_dir = temp.path().join("config");
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         let user_dir = temp.path().join("user");
         fs::create_dir_all(&install_dir).unwrap();
         fs::create_dir_all(&project_dir).unwrap();
@@ -834,15 +834,15 @@ mod named_workflows_cache_tests {
 
     #[test]
     fn named_workflows_cache_starts_empty() {
-        let workflow = task_graph_mcp::config::workflows::WorkflowsConfig::default();
+        let workflow = pensum::config::workflows::WorkflowsConfig::default();
         assert!(workflow.named_workflows.is_empty());
         assert!(workflow.default_workflow_key.is_none());
     }
 
     #[test]
     fn can_insert_and_retrieve_named_workflow() {
-        let mut base = task_graph_mcp::config::workflows::WorkflowsConfig::default();
-        let swarm = task_graph_mcp::config::workflows::WorkflowsConfig::default();
+        let mut base = pensum::config::workflows::WorkflowsConfig::default();
+        let swarm = pensum::config::workflows::WorkflowsConfig::default();
 
         base.named_workflows
             .insert("swarm".to_string(), Arc::new(swarm));
@@ -853,8 +853,8 @@ mod named_workflows_cache_tests {
 
     #[test]
     fn default_workflow_key_returns_correct_workflow() {
-        let mut base = task_graph_mcp::config::workflows::WorkflowsConfig::default();
-        let swarm = task_graph_mcp::config::workflows::WorkflowsConfig::default();
+        let mut base = pensum::config::workflows::WorkflowsConfig::default();
+        let swarm = pensum::config::workflows::WorkflowsConfig::default();
 
         base.named_workflows
             .insert("swarm".to_string(), Arc::new(swarm));
@@ -869,7 +869,7 @@ mod named_workflows_cache_tests {
 
     #[test]
     fn default_workflow_key_with_missing_workflow_returns_none() {
-        let base = task_graph_mcp::config::workflows::WorkflowsConfig {
+        let base = pensum::config::workflows::WorkflowsConfig {
             default_workflow_key: Some("nonexistent".to_string()),
             ..Default::default()
         };
@@ -885,7 +885,7 @@ mod workflow_prompts_differ_from_defaults_tests {
     #[test]
     fn swarm_workflow_has_distinct_working_prompt() {
         let temp = TempDir::new().unwrap();
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         fs::create_dir_all(&project_dir).unwrap();
 
         fs::write(
@@ -896,7 +896,7 @@ mod workflow_prompts_differ_from_defaults_tests {
 
         let loader = create_loader_with_dirs(Some(project_dir), None);
         let swarm_workflow = loader.load_workflow_by_name("swarm").unwrap();
-        let default_workflow = task_graph_mcp::config::workflows::WorkflowsConfig::default();
+        let default_workflow = pensum::config::workflows::WorkflowsConfig::default();
 
         // Get working state prompts from both
         let swarm_working = swarm_workflow.states.get("working").unwrap();
@@ -935,7 +935,7 @@ mod workflow_prompts_differ_from_defaults_tests {
     #[test]
     fn loaded_workflow_prompts_override_defaults() {
         let temp = TempDir::new().unwrap();
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         fs::create_dir_all(&project_dir).unwrap();
 
         // Create a workflow with a custom prompt that's obviously different

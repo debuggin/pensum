@@ -1,4 +1,4 @@
-//! Export functionality for the task-graph database.
+//! Export functionality for the pensum database.
 //!
 //! Provides methods to serialize database tables for structured export.
 //! Each table is queried with deterministic ordering to produce

@@ -1,4 +1,4 @@
-# Task Graph MCP - Experiment Metrics
+# Pensum - Experiment Metrics
 
 > **Version:** 1.0  
 > **Last Updated:** 2026-01-28  
@@ -523,7 +523,7 @@ FROM times;
 
 ### Automatic Collection
 
-The following data is collected automatically by the task-graph system:
+The following data is collected automatically by the pensum system:
 
 | Data | Storage | Trigger |
 |------|---------|---------|
@@ -559,11 +559,11 @@ Use the export functionality to extract data for external analysis:
 
 ```bash
 # Export full database snapshot
-task-graph export --format json --output experiment-data.json
+pensum export --format json --output experiment-data.json
 
 # Export specific tables
-task-graph query --sql "SELECT * FROM tasks" --format csv > tasks.csv
-task-graph query --sql "SELECT * FROM task_state_sequence" --format csv > transitions.csv
+pensum query --sql "SELECT * FROM tasks" --format csv > tasks.csv
+pensum query --sql "SELECT * FROM task_state_sequence" --format csv > transitions.csv
 ```
 
 ---

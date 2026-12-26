@@ -2,7 +2,7 @@
   "schema_version": 3,
   "export_version": "1.0.0",
   "exported_at": "2026-01-29T00:00:00+00:00",
-  "exported_by": "task-graph-mcp template (browser-flat)",
+  "exported_by": "pensum template (browser-flat)",
   "tables": {
     "tasks": [
       {

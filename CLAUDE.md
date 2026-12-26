@@ -2,7 +2,7 @@
 
 ## Project Tools
 
-This project uses the **task-graph MCP** for project and task tracking, workflows, and bug management.
+This project uses the **pensum MCP** for project and task tracking, workflows, and bug management.
 
 ## Worktree Merge Strategy
 

@@ -9,15 +9,15 @@ configuration management for distributed swarm agents.
 
 ### 1.1 Layered Config System
 
-The task-graph MCP server uses a four-tier configuration hierarchy, loaded and
+The pensum MCP server uses a four-tier configuration hierarchy, loaded and
 merged by `ConfigLoader` in `src/config/loader.rs`:
 
 | Tier | Priority | Source | Example Path |
 |------|----------|--------|--------------|
 | 0 - Defaults | Lowest | Embedded in binary | (compiled-in `Default` impls) |
-| 1 - Project | Low | `$CWD/task-graph/config.yaml` | `./task-graph/config.yaml` |
-| 2 - User | Medium | `~/.task-graph/config.yaml` | `~/.task-graph/config.yaml` |
-| 3 - Environment | Highest | `TASK_GRAPH_*` env vars | `TASK_GRAPH_DB_PATH` |
+| 1 - Project | Low | `$CWD/pensum/config.yaml` | `./pensum/config.yaml` |
+| 2 - User | Medium | `~/.pensum/config.yaml` | `~/.pensum/config.yaml` |
+| 3 - Environment | Highest | `PENSUM_*` env vars | `PENSUM_DB_PATH` |
 
 Merging uses **deep merge** (`src/config/merge.rs`): objects merge recursively
 (later keys override earlier), arrays are replaced entirely, and `null` means
@@ -28,10 +28,10 @@ a list of `serde_json::Value` objects from lowest to highest tier.
 
 `ConfigPaths::discover()` resolves paths from the environment or conventions:
 
-- **Project dir**: `TASK_GRAPH_PROJECT_DIR` env, or `$CWD/task-graph/`
-  (with fallback to deprecated `.task-graph/`).
-- **User dir**: `TASK_GRAPH_USER_DIR` env, or `~/.task-graph/`.
-- **Install dir**: `TASK_GRAPH_INSTALL_DIR` env, or `$CWD/config/`
+- **Project dir**: `PENSUM_PROJECT_DIR` env, or `$CWD/pensum/`
+  (with fallback to deprecated `.pensum/`).
+- **User dir**: `PENSUM_USER_DIR` env, or `~/.pensum/`.
+- **Install dir**: `PENSUM_INSTALL_DIR` env, or `$CWD/config/`
   (used for built-in workflow files shipped with the binary).
 
 Non-YAML files (skills, templates) use **first-found-wins** resolution via
@@ -84,7 +84,7 @@ gates, and roles:
 
 ### 2.1 Org-Wide Defaults
 
-Organizations running task-graph across many projects and teams need a way to
+Organizations running pensum across many projects and teams need a way to
 establish baseline configuration that applies everywhere unless a project
 explicitly overrides it.
 
@@ -185,13 +185,13 @@ Key takeaway: **remote registry + policy-as-code** for enforcement.
 
 ### 3.5 Kubernetes (Kustomize)
 
-Kubernetes uses base/overlay layering very similar to task-graph's model:
+Kubernetes uses base/overlay layering very similar to pensum's model:
 
 - `kustomization.yaml` references a `base/` and applies `patches/`.
 - Helm charts support `values.yaml` hierarchy (chart defaults, release values,
   CLI overrides).
 
-Key takeaway: the **base + overlay** model task-graph already uses maps well
+Key takeaway: the **base + overlay** model pensum already uses maps well
 to enterprise distribution.
 
 ---
@@ -205,10 +205,10 @@ Insert a new tier between Defaults and Project in the merge hierarchy:
 | Tier | Priority | Source |
 |------|----------|--------|
 | 0 - Defaults | Lowest | Embedded in binary |
-| **1 - Organization** | **Low-Medium** | **`~/.task-graph/org/` or remote** |
-| 2 - Project | Medium | `$CWD/task-graph/config.yaml` |
-| 3 - User | Medium-High | `~/.task-graph/config.yaml` |
-| 4 - Environment | Highest | `TASK_GRAPH_*` env vars |
+| **1 - Organization** | **Low-Medium** | **`~/.pensum/org/` or remote** |
+| 2 - Project | Medium | `$CWD/pensum/config.yaml` |
+| 3 - User | Medium-High | `~/.pensum/config.yaml` |
+| 4 - Environment | Highest | `PENSUM_*` env vars |
 
 The `ConfigTier` enum becomes:
 
@@ -224,11 +224,11 @@ pub enum ConfigTier {
 
 ### 4.2 Organization Config Directory
 
-The org config lives at `~/.task-graph/org/` (or overridden by
-`TASK_GRAPH_ORG_DIR`), containing:
+The org config lives at `~/.pensum/org/` (or overridden by
+`PENSUM_ORG_DIR`), containing:
 
 ```
-~/.task-graph/org/
+~/.pensum/org/
   config.yaml           # Org defaults (merged at tier 1)
   policies.yaml         # Field locks and constraints (NEW concept)
   workflows.yaml        # Org-wide workflow defaults
@@ -245,7 +245,7 @@ Policies define constraints that **cannot be relaxed** by lower-priority tiers
 define floors, ceilings, and locks.
 
 ```yaml
-# ~/.task-graph/org/policies.yaml
+# ~/.pensum/org/policies.yaml
 
 # Fields that are locked to a specific value.
 # Project and user config cannot change these.
@@ -375,7 +375,7 @@ Which config fields should be lockable by org admins?
 ### 6.1 Git-Based (Recommended for v1)
 
 The simplest approach: org config lives in a git repo, cloned or symlinked to
-`~/.task-graph/org/`.
+`~/.pensum/org/`.
 
 **Pros:**
 - Zero new infrastructure.
@@ -391,13 +391,13 @@ The simplest approach: org config lives in a git repo, cloned or symlinked to
 
 ```bash
 # One-time setup
-git clone git@github.com:acme-corp/task-graph-org.git ~/.task-graph/org
+git clone git@github.com:acme-corp/pensum-org.git ~/.pensum/org
 
 # Periodic update (could be a cron job or systemd timer)
-cd ~/.task-graph/org && git pull --ff-only
+cd ~/.pensum/org && git pull --ff-only
 ```
 
-The existing file watcher could be extended to watch `~/.task-graph/org/` for
+The existing file watcher could be extended to watch `~/.pensum/org/` for
 changes, triggering a hot-reload when the admin runs `git pull`.
 
 ### 6.2 HTTP Fetch (Future)
@@ -405,13 +405,13 @@ changes, triggering a hot-reload when the admin runs `git pull`.
 For environments where git is not available or instant propagation is needed:
 
 ```yaml
-# ~/.task-graph/config.yaml
+# ~/.pensum/config.yaml
 organization:
-  source: "https://config.acme.com/task-graph/org/"
+  source: "https://config.acme.com/pensum/org/"
   poll_interval_seconds: 3600  # Re-fetch hourly
   auth:
     type: bearer
-    token_env: "TASK_GRAPH_ORG_TOKEN"
+    token_env: "PENSUM_ORG_TOKEN"
 ```
 
 The server would fetch `config.yaml`, `policies.yaml`, etc. from the URL at
@@ -429,14 +429,14 @@ startup and on the configured interval.
 ### 6.3 File Sync (Alternative)
 
 For air-gapped or corporate environments: use existing file sync tools (rsync,
-SMB share, OneDrive/Dropbox/Google Drive) to keep `~/.task-graph/org/` updated.
+SMB share, OneDrive/Dropbox/Google Drive) to keep `~/.pensum/org/` updated.
 
 This is effectively the git model without git. The file watcher handles
 hot-reload.
 
 ### 6.4 Package Manager (Future, Not Recommended for v1)
 
-Similar to ESLint's npm package model, but task-graph config is YAML, not code.
+Similar to ESLint's npm package model, but pensum config is YAML, not code.
 A package manager adds complexity without proportional benefit. If needed,
 it could use the same `source` mechanism as HTTP fetch but with a registry
 protocol.
@@ -450,7 +450,7 @@ protocol.
 **Phase 1: Org defaults layer (low risk)**
 - Add `ConfigTier::Organization` to the enum.
 - Add `org_dir` to `ConfigPaths`.
-- Load and merge `~/.task-graph/org/config.yaml` at the new tier.
+- Load and merge `~/.pensum/org/config.yaml` at the new tier.
 - Extend `list_overlays()`, `list_workflows()`, `find_file()` to include
   the org directory.
 - No policy enforcement yet -- org config is just another defaults layer.
@@ -463,11 +463,11 @@ protocol.
 **Phase 3: Distribution**
 - Document git-based setup.
 - Optionally add HTTP fetch for `organization.source` config.
-- Add `task-graph org sync` CLI command for manual refresh.
+- Add `pensum org sync` CLI command for manual refresh.
 
 ### 7.2 Backward Compatibility
 
-- The org layer is entirely opt-in. If `~/.task-graph/org/` does not exist,
+- The org layer is entirely opt-in. If `~/.pensum/org/` does not exist,
   behavior is identical to today.
 - Policy enforcement only activates when `policies.yaml` is present.
 - No existing config files need to change.
@@ -507,7 +507,7 @@ layered config with deep merge, overlays for additive customization, and file
 watching for hot-reload. Enterprise configuration builds on this foundation
 with two additions:
 
-1. **Organization tier**: a new merge layer at `~/.task-graph/org/` providing
+1. **Organization tier**: a new merge layer at `~/.pensum/org/` providing
    org-wide defaults for config, workflows, overlays, and skills.
 
 2. **Policy enforcement**: a `policies.yaml` file that locks fields, sets

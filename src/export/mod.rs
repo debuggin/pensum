@@ -1,4 +1,4 @@
-//! Export/Import module for task-graph databases.
+//! Export/Import module for pensum databases.
 //!
 //! This module provides structured export functionality enabling:
 //! - Version control of project task data
@@ -38,7 +38,7 @@ pub const EXCLUDED_TABLES: &[&str] = &[
     // FTS virtual tables are also excluded (they end with _fts*)
 ];
 
-/// A structured export snapshot of the task-graph database.
+/// A structured export snapshot of the pensum database.
 ///
 /// This is a flexible format that can load exports created by either
 /// the Database::export_tables (strongly-typed) or any JSON conforming
@@ -46,7 +46,7 @@ pub const EXCLUDED_TABLES: &[&str] = &[
 /// to support comparison across schema versions.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
-    /// Database schema version (from task-graph internals)
+    /// Database schema version (from pensum internals)
     /// Uses i32 for compatibility with existing exports.
     pub schema_version: i32,
 
@@ -71,7 +71,7 @@ impl Snapshot {
             schema_version: CURRENT_SCHEMA_VERSION,
             export_version: EXPORT_VERSION.to_string(),
             exported_at: chrono::Utc::now().to_rfc3339(),
-            exported_by: format!("task-graph-mcp v{}", env!("CARGO_PKG_VERSION")),
+            exported_by: format!("pensum v{}", env!("CARGO_PKG_VERSION")),
             tables: BTreeMap::new(),
         }
     }

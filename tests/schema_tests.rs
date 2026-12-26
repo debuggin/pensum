@@ -1,6 +1,6 @@
 //! Tests for schema introspection functionality.
 
-use task_graph_mcp::db::Database;
+use pensum::db::Database;
 
 /// Helper to create a fresh in-memory database for testing.
 fn setup_db() -> Database {

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Experiment Runner for task-graph-mcp
+Experiment Runner for pensum
 
-Automates the full lifecycle of a task-graph experiment:
+Automates the full lifecycle of a pensum experiment:
   1. Reset the database (delete and recreate tasks.db)
   2. Import a task template from a snapshot file
   3. Generate agent launch commands for N agents with a chosen workflow
@@ -16,7 +16,7 @@ state, then auto-exports metrics.
 
 Requirements:
   - Python 3.9+
-  - The `task-graph-mcp` binary must be on PATH or specified via --binary
+  - The `pensum` binary must be on PATH or specified via --binary
   - SQLite3 (bundled with Python)
 
 Usage:
@@ -57,9 +57,9 @@ from typing import Optional
 # Configuration defaults
 # ---------------------------------------------------------------------------
 
-DEFAULT_DB_PATH = Path("task-graph") / "tasks.db"
-DEFAULT_CONFIG_DIR = Path("task-graph")
-DEFAULT_BINARY = "task-graph-mcp"
+DEFAULT_DB_PATH = Path("pensum") / "tasks.db"
+DEFAULT_CONFIG_DIR = Path("pensum")
+DEFAULT_BINARY = "pensum"
 AVAILABLE_WORKFLOWS = ["hierarchical", "swarm", "relay", "solo", "push"]
 POLL_INTERVAL_SECONDS = 10
 
@@ -75,7 +75,7 @@ def log(msg: str, level: str = "INFO") -> None:
 
 
 def find_binary(binary: str) -> str:
-    """Locate the task-graph-mcp binary."""
+    """Locate the pensum binary."""
     # Try the provided path first
     if os.path.isfile(binary):
         return binary
@@ -110,7 +110,7 @@ def find_binary(binary: str) -> str:
 
 def run_cli(binary: str, args: list, db_path: Optional[str] = None,
             capture: bool = True) -> subprocess.CompletedProcess:
-    """Run a task-graph-mcp CLI command."""
+    """Run a pensum CLI command."""
     cmd = [binary]
     if db_path:
         cmd.extend(["--database", str(db_path)])
@@ -140,7 +140,7 @@ def run_cli(binary: str, args: list, db_path: Optional[str] = None,
 def reset_database(db_path: Path) -> bool:
     """Delete the existing database to start fresh.
 
-    The task-graph-mcp server will auto-create and migrate a new database
+    The pensum server will auto-create and migrate a new database
     on first connection, so we only need to remove the old files.
     """
     files_to_remove = [
@@ -392,7 +392,7 @@ def generate_agent_commands(
     """Generate shell commands to launch N agents.
 
     Returns a list of command strings that can be run in separate terminals.
-    Each agent connects to the same task-graph MCP server with the specified
+    Each agent connects to the same pensum MCP server with the specified
     workflow. The first agent in a hierarchical workflow is designated as lead.
     """
     commands = []
@@ -427,12 +427,12 @@ def generate_agent_commands(
             tags = "worker,implementer,code"
             role_note = f"# Agent {i}"
 
-        # Claude Code launch command with task-graph MCP
+        # Claude Code launch command with pensum MCP
         if workflow == "push" and i == 1:
             # Coordinator gets push-specific instructions
             cmd = (
                 f'{role_note}\n'
-                f'claude --task "Connect to the task-graph as {worker_id} '
+                f'claude --task "Connect to the pensum as {worker_id} '
                 f'with workflow={workflow} and tags=[{tags}]. '
                 f'You are the coordinator in a pure-push experiment. '
                 f'Assign ALL tasks to workers via update(assignee=worker-id). '
@@ -442,7 +442,7 @@ def generate_agent_commands(
             # Workers get passive instructions
             cmd = (
                 f'{role_note}\n'
-                f'claude --task "Connect to the task-graph as {worker_id} '
+                f'claude --task "Connect to the pensum as {worker_id} '
                 f'with workflow={workflow} and tags=[{tags}]. '
                 f'Wait for the coordinator to assign tasks to you. '
                 f'Do NOT browse for tasks. When assigned, claim and complete, then wait."'
@@ -450,7 +450,7 @@ def generate_agent_commands(
         else:
             cmd = (
                 f'{role_note}\n'
-                f'claude --task "Connect to the task-graph as {worker_id} '
+                f'claude --task "Connect to the pensum as {worker_id} '
                 f'with workflow={workflow} and tags=[{tags}]. '
                 f'Then find ready tasks and work through them until all are complete."'
             )
@@ -554,7 +554,7 @@ def wait_for_completion(db_path: Path, poll_interval: int = POLL_INTERVAL_SECOND
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Experiment runner for task-graph-mcp",
+        description="Experiment runner for pensum",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -607,13 +607,13 @@ Examples:
         "--db",
         type=Path,
         default=DEFAULT_DB_PATH,
-        help=f"Path to the task-graph database (default: {DEFAULT_DB_PATH})",
+        help=f"Path to the pensum database (default: {DEFAULT_DB_PATH})",
     )
     parser.add_argument(
         "--binary",
         type=str,
         default=DEFAULT_BINARY,
-        help=f"Path to the task-graph-mcp binary (default: {DEFAULT_BINARY})",
+        help=f"Path to the pensum binary (default: {DEFAULT_BINARY})",
     )
 
     # --- Mode flags ---
@@ -824,8 +824,8 @@ Examples:
     # Step 4: Post-run instructions
     log("\n--- Next Steps ---")
     log("1. Launch each agent in a separate terminal using the commands above")
-    log("2. Agents will connect to the task-graph and start working")
-    log("3. Monitor progress via: task-graph-mcp --ui web")
+    log("2. Agents will connect to the pensum and start working")
+    log("3. Monitor progress via: pensum --ui web")
     if args.output:
         log(f"4. When done, export metrics:")
         log(f"   python scripts/run_experiment.py --export-only --output {args.output}")

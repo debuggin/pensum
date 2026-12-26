@@ -1,6 +1,6 @@
 ## What your MCP already supports (relevant to this design)
 
-Task Graph already has the right "coordination primitives" for scaling role/state complexity: DAG dependencies with cycle detection, atomic claiming, configurable states/transitions (including `blocking_states`, `timed`), tag-based routing (`needed_tags`/`wanted_tags`), advisory file marks with polling, attachments, and project/task history/metrics. 
+Pensum already has the right "coordination primitives" for scaling role/state complexity: DAG dependencies with cycle detection, atomic claiming, configurable states/transitions (including `blocking_states`, `timed`), tag-based routing (`needed_tags`/`wanted_tags`), advisory file marks with polling, attachments, and project/task history/metrics. 
 
 That means you can implement richer workflows either as:
 

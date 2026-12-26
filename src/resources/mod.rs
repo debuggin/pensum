@@ -21,7 +21,7 @@ pub struct ResourceHandler {
     pub db: Arc<Database>,
     /// Consolidated application configuration.
     pub config: AppConfig,
-    /// Directory for skill overrides (e.g., `.task-graph/skills/`)
+    /// Directory for skill overrides (e.g., `.pensum/skills/`)
     pub skills_dir: Option<std::path::PathBuf>,
     /// Directory containing documentation markdown files (e.g., `docs/`)
     pub docs_dir: Option<std::path::PathBuf>,
@@ -58,7 +58,7 @@ impl ResourceHandler {
                     uri_template: "query://tasks/all".into(),
                     name: "All Tasks".into(),
                     title: None,
-                    description: Some("Full task graph with dependencies".into()),
+                    description: Some("All tasks with dependencies".into()),
                     mime_type: Some("application/json".into()),
                     icons: None,
                 },
@@ -214,7 +214,7 @@ impl ResourceHandler {
                     uri_template: "docs://skills/list".into(),
                     name: "Available Skills".into(),
                     title: None,
-                    description: Some("List all bundled task-graph skills".into()),
+                    description: Some("List all bundled pensum skills".into()),
                     mime_type: Some("application/json".into()),
                     icons: None,
                 },
@@ -326,7 +326,7 @@ impl ResourceHandler {
                     uri: "query://tasks/all".into(),
                     name: "All Tasks".into(),
                     title: None,
-                    description: Some("Full task graph with dependencies".into()),
+                    description: Some("All tasks with dependencies".into()),
                     mime_type: Some("application/json".into()),
                     size: None,
                     icons: None,
@@ -487,7 +487,7 @@ impl ResourceHandler {
                     uri: "docs://skills/list".into(),
                     name: "Available Skills".into(),
                     title: None,
-                    description: Some("List all bundled task-graph skills".into()),
+                    description: Some("List all bundled pensum skills".into()),
                     mime_type: Some("application/json".into()),
                     size: None,
                     icons: None,

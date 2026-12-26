@@ -4,7 +4,7 @@
 > **Last Updated:** 2026-01-28
 > **Status:** Living Document
 
-This document describes the workflow topology system for task-graph-mcp, enabling different multi-agent coordination patterns.
+This document describes the workflow topology system for pensum, enabling different multi-agent coordination patterns.
 
 ---
 

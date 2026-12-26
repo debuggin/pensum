@@ -14,9 +14,9 @@ use tracing::warn;
 pub enum ConfigTier {
     /// Embedded defaults (lowest priority)
     Defaults = 0,
-    /// Project-level config ($CWD/task-graph/ or .task-graph/)
+    /// Project-level config ($CWD/pensum/ or .pensum/)
     Project = 1,
-    /// User-level config (~/.task-graph/)
+    /// User-level config (~/.pensum/)
     User = 2,
     /// Environment variables (highest priority)
     Environment = 3,
@@ -42,7 +42,7 @@ pub struct ConfigPaths {
     pub install_dir: Option<PathBuf>,
     /// Project-level config directory
     pub project_dir: Option<PathBuf>,
-    /// Deprecated project-level config directory (.task-graph)
+    /// Deprecated project-level config directory (.pensum)
     pub project_dir_deprecated: Option<PathBuf>,
     /// User-level config directory
     pub user_dir: Option<PathBuf>,
@@ -57,7 +57,7 @@ impl Default for ConfigPaths {
 /// Walk up from CWD looking for an existing directory with the given name.
 /// Returns an absolute path if found, otherwise falls back to a relative path
 /// (creating it in CWD on first use). This lets agents running in
-/// subdirectories (e.g., git worktrees) share the project root's task-graph
+/// subdirectories (e.g., git worktrees) share the project root's pensum
 /// directory. Works regardless of source control system.
 fn find_project_dir(dir_name: &str) -> Option<PathBuf> {
     let cwd = std::env::current_dir().ok()?;
@@ -105,23 +105,23 @@ fn find_project_dir_from(
 impl ConfigPaths {
     /// Discover configuration paths from environment and defaults.
     pub fn discover() -> Self {
-        // User dir: TASK_GRAPH_USER_DIR or ~/.task-graph
-        let user_dir = std::env::var("TASK_GRAPH_USER_DIR")
+        // User dir: PENSUM_USER_DIR or ~/.pensum
+        let user_dir = std::env::var("PENSUM_USER_DIR")
             .ok()
             .map(PathBuf::from)
-            .or_else(|| dirs::home_dir().map(|h| h.join(".task-graph")));
+            .or_else(|| dirs::home_dir().map(|h| h.join(".pensum")));
 
-        // Project dir: TASK_GRAPH_PROJECT_DIR or walk up from CWD to find task-graph/
-        let project_dir = std::env::var("TASK_GRAPH_PROJECT_DIR")
+        // Project dir: PENSUM_PROJECT_DIR or walk up from CWD to find pensum/
+        let project_dir = std::env::var("PENSUM_PROJECT_DIR")
             .ok()
             .map(PathBuf::from)
-            .or_else(|| find_project_dir("task-graph"));
+            .or_else(|| find_project_dir("pensum"));
 
-        // Deprecated project dir: walk up for .task-graph/
-        let project_dir_deprecated = find_project_dir(".task-graph");
+        // Deprecated project dir: walk up for .pensum/
+        let project_dir_deprecated = find_project_dir(".pensum");
 
-        // Install dir: TASK_GRAPH_INSTALL_DIR or walk up for config/
-        let install_dir = std::env::var("TASK_GRAPH_INSTALL_DIR")
+        // Install dir: PENSUM_INSTALL_DIR or walk up for config/
+        let install_dir = std::env::var("PENSUM_INSTALL_DIR")
             .ok()
             .map(PathBuf::from)
             .or_else(|| find_project_dir("config"));
@@ -142,7 +142,7 @@ impl ConfigPaths {
             defaults_dir: None,
             install_dir: None, // Not included for test isolation
             project_dir,
-            project_dir_deprecated: Some(PathBuf::from(".task-graph")),
+            project_dir_deprecated: Some(PathBuf::from(".pensum")),
             user_dir,
         }
     }
@@ -157,7 +157,7 @@ impl ConfigPaths {
             defaults_dir: None,
             install_dir,
             project_dir,
-            project_dir_deprecated: Some(PathBuf::from(".task-graph")),
+            project_dir_deprecated: Some(PathBuf::from(".pensum")),
             user_dir,
         }
     }
@@ -223,13 +223,13 @@ impl ConfigLoader {
 
         if using_deprecated {
             warn!(
-                "Using deprecated config directory '.task-graph/'. \
-                 Run 'task-graph migrate' to move to 'task-graph/'."
+                "Using deprecated config directory '.pensum/'. \
+                 Run 'pensum migrate' to move to 'pensum/'."
             );
         }
 
         // Check for explicit config path override
-        if let Ok(explicit_path) = std::env::var("TASK_GRAPH_CONFIG_PATH") {
+        if let Ok(explicit_path) = std::env::var("PENSUM_CONFIG_PATH") {
             let path = PathBuf::from(&explicit_path);
             let config = Config::load(&path)?;
             return Ok(Self {
@@ -314,19 +314,19 @@ impl ConfigLoader {
     }
 
     fn apply_env_overrides(config: &mut Config) {
-        if let Ok(db_path) = std::env::var("TASK_GRAPH_DB_PATH") {
+        if let Ok(db_path) = std::env::var("PENSUM_DB_PATH") {
             config.server.db_path = PathBuf::from(db_path);
         }
 
-        if let Ok(media_dir) = std::env::var("TASK_GRAPH_MEDIA_DIR") {
+        if let Ok(media_dir) = std::env::var("PENSUM_MEDIA_DIR") {
             config.server.media_dir = PathBuf::from(media_dir);
         }
 
-        if let Ok(log_dir) = std::env::var("TASK_GRAPH_LOG_DIR") {
+        if let Ok(log_dir) = std::env::var("PENSUM_LOG_DIR") {
             config.server.log_dir = PathBuf::from(log_dir);
         }
 
-        if let Ok(skills_dir) = std::env::var("TASK_GRAPH_SKILLS_DIR") {
+        if let Ok(skills_dir) = std::env::var("PENSUM_SKILLS_DIR") {
             config.server.skills_dir = PathBuf::from(skills_dir);
         }
     }
@@ -445,7 +445,7 @@ impl ConfigLoader {
     /// Get the skills directory, checking all tiers.
     pub fn skills_dir(&self) -> PathBuf {
         // Environment override takes precedence
-        if let Ok(skills_dir) = std::env::var("TASK_GRAPH_SKILLS_DIR") {
+        if let Ok(skills_dir) = std::env::var("PENSUM_SKILLS_DIR") {
             return PathBuf::from(skills_dir);
         }
 
@@ -800,7 +800,7 @@ mod tests {
     #[test]
     fn test_project_config_overrides_defaults() {
         let temp = TempDir::new().unwrap();
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         std::fs::create_dir_all(&project_dir).unwrap();
 
         // Create project config that overrides claim_limit
@@ -824,7 +824,7 @@ server:
     #[test]
     fn test_user_config_overrides_project() {
         let temp = TempDir::new().unwrap();
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         let user_dir = temp.path().join("user");
         std::fs::create_dir_all(&project_dir).unwrap();
         std::fs::create_dir_all(&user_dir).unwrap();
@@ -856,7 +856,7 @@ server:
     }
 
     /// Verifies that `find_project_dir_from` walks up from a subdirectory to find
-    /// a `task-graph/` directory in an ancestor. This is the core mechanism that
+    /// a `pensum/` directory in an ancestor. This is the core mechanism that
     /// enables agents running in git worktrees or project subdirectories to share
     /// the parent project's database and configuration.
     #[test]
@@ -866,17 +866,17 @@ server:
 
         // Create project structure:
         //   root/
-        //     task-graph/         ← the project config dir
+        //     pensum/         ← the project config dir
         //     src/
         //       deep/
         //         nested/        ← agent runs from here
-        let project_dir = root.join("task-graph");
+        let project_dir = root.join("pensum");
         let nested_dir = root.join("src").join("deep").join("nested");
         std::fs::create_dir_all(&project_dir).unwrap();
         std::fs::create_dir_all(&nested_dir).unwrap();
 
-        // Starting from nested subdir (3 levels deep), should find task-graph/ in root
-        let found = find_project_dir_from("task-graph", &nested_dir, Some(5));
+        // Starting from nested subdir (3 levels deep), should find pensum/ in root
+        let found = find_project_dir_from("pensum", &nested_dir, Some(5));
         assert_eq!(found, Some(project_dir));
     }
 
@@ -889,19 +889,19 @@ server:
 
         // Create nested project structure:
         //   root/
-        //     task-graph/              ← outer (should NOT be found)
+        //     pensum/              ← outer (should NOT be found)
         //     subproject/
-        //       task-graph/            ← inner (should be found)
+        //       pensum/            ← inner (should be found)
         //       src/                   ← agent runs from here
-        let outer = root.join("task-graph");
+        let outer = root.join("pensum");
         let inner_project = root.join("subproject");
-        let inner = inner_project.join("task-graph");
+        let inner = inner_project.join("pensum");
         let working_dir = inner_project.join("src");
         std::fs::create_dir_all(&outer).unwrap();
         std::fs::create_dir_all(&inner).unwrap();
         std::fs::create_dir_all(&working_dir).unwrap();
 
-        let found = find_project_dir_from("task-graph", &working_dir, Some(3));
+        let found = find_project_dir_from("pensum", &working_dir, Some(3));
         assert_eq!(found, Some(inner));
     }
 
@@ -912,18 +912,18 @@ server:
         let temp = TempDir::new().unwrap();
         let root = temp.path();
 
-        // Create: root/task-graph/ and root/a/b/c/ (3 levels deep)
-        let project_dir = root.join("task-graph");
+        // Create: root/pensum/ and root/a/b/c/ (3 levels deep)
+        let project_dir = root.join("pensum");
         let deep_dir = root.join("a").join("b").join("c");
         std::fs::create_dir_all(&project_dir).unwrap();
         std::fs::create_dir_all(&deep_dir).unwrap();
 
         // Depth 2 can't reach root from a/b/c (needs 3 hops)
-        let not_found = find_project_dir_from("task-graph", &deep_dir, Some(2));
-        assert_eq!(not_found, Some(PathBuf::from("task-graph")));
+        let not_found = find_project_dir_from("pensum", &deep_dir, Some(2));
+        assert_eq!(not_found, Some(PathBuf::from("pensum")));
 
         // Depth 3 can reach it
-        let found = find_project_dir_from("task-graph", &deep_dir, Some(3));
+        let found = find_project_dir_from("pensum", &deep_dir, Some(3));
         assert_eq!(found, Some(project_dir));
     }
 
@@ -936,7 +936,7 @@ server:
         std::fs::create_dir_all(&empty_dir).unwrap();
 
         // max_depth=0 means only check start_dir itself
-        let found = find_project_dir_from("task-graph", &empty_dir, Some(0));
-        assert_eq!(found, Some(PathBuf::from("task-graph")));
+        let found = find_project_dir_from("pensum", &empty_dir, Some(0));
+        assert_eq!(found, Some(PathBuf::from("pensum")));
     }
 }

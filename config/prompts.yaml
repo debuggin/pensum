@@ -1,14 +1,14 @@
-# Task Graph MCP Server Prompts Configuration
+# Pensum Server Prompts Configuration
 #
 # Override LLM-facing instructions and tool descriptions.
 # Create prompts.yaml in:
-#   - task-graph/prompts.yaml (project-level)
-#   - ~/.task-graph/prompts.yaml (user-level)
+#   - pensum/prompts.yaml (project-level)
+#   - ~/.pensum/prompts.yaml (user-level)
 #
 # Server instructions shown to the LLM at MCP initialization.
 # This is the FIRST thing an LLM sees. Make it count.
 # instructions: |
-#   Task graph for multi-agent coordination.
+#   Tasks for multi-agent coordination.
 #   Start: connect() -> list_tasks(ready=true) -> claim() -> work -> update(status="completed").
 #   Use get_skill("basics") for full documentation.
 #   Use get_skill("worker") or get_skill("coordinator") for role-specific guidance.

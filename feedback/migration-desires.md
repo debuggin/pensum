@@ -2,7 +2,7 @@
 
 ## Overview
 
-A schema-versioned structured export format for task-graph databases, enabling:
+A schema-versioned structured export format for pensum databases, enabling:
 - Version control of project task data
 - Database reconstruction from exports
 - Migration between schema versions
@@ -21,7 +21,7 @@ A schema-versioned structured export format for task-graph databases, enabling:
 ### File Structure
 
 ```
-.task-graph/
+.pensum/
   db.sqlite              # gitignored - runtime database
   snapshot.json          # tracked - structured export
   snapshot.json.gz       # alternative: compressed export
@@ -34,7 +34,7 @@ A schema-versioned structured export format for task-graph databases, enabling:
   "schema_version": 3,
   "export_version": "1.0.0",
   "exported_at": "2026-01-25T10:30:00Z",
-  "exported_by": "task-graph-mcp v0.5.0",
+  "exported_by": "pensum v0.5.0",
   "tables": {
     "tasks": [...],
     "dependencies": [...],
@@ -51,7 +51,7 @@ A schema-versioned structured export format for task-graph databases, enabling:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `schema_version` | integer | Database schema version (from task-graph internals) |
+| `schema_version` | integer | Database schema version (from pensum internals) |
 | `export_version` | string | Export format version (semver) |
 | `exported_at` | string | ISO 8601 timestamp |
 | `exported_by` | string | Tool name and version |
@@ -141,47 +141,47 @@ Each table entry is a JSON object with column names as keys:
 
 ```bash
 # Standard export
-task-graph export > snapshot.json
-task-graph export -o snapshot.json
+pensum export > snapshot.json
+pensum export -o snapshot.json
 
 # Compressed export
-task-graph export --gzip -o snapshot.json.gz
-task-graph export -o snapshot.json.gz  # auto-detect from extension
+pensum export --gzip -o snapshot.json.gz
+pensum export -o snapshot.json.gz  # auto-detect from extension
 
 # Export specific tables only
-task-graph export --tables tasks,dependencies
+pensum export --tables tasks,dependencies
 
 # Export without audit history
-task-graph export --no-history
+pensum export --no-history
 ```
 
 ### Import
 
 ```bash
 # Import (creates new or replaces existing)
-task-graph import snapshot.json
+pensum import snapshot.json
 
 # Import compressed
-task-graph import snapshot.json.gz
+pensum import snapshot.json.gz
 
 # Dry run (validate without modifying)
-task-graph import --dry-run snapshot.json
+pensum import --dry-run snapshot.json
 
 # Merge mode (add missing, skip existing)
-task-graph import --merge snapshot.json
+pensum import --merge snapshot.json
 
 # Force overwrite conflicts
-task-graph import --force snapshot.json
+pensum import --force snapshot.json
 ```
 
 ### Diff
 
 ```bash
 # Compare export to current database
-task-graph diff snapshot.json
+pensum diff snapshot.json
 
 # Compare two exports
-task-graph diff old.json new.json
+pensum diff old.json new.json
 ```
 
 ## Import Behavior
@@ -245,7 +245,7 @@ Supported migrations: v2→v3, v3→v4
 
 ```bash
 # Compress if over 100KB
-task-graph export --compress-threshold 100KB -o snapshot.json
+pensum export --compress-threshold 100KB -o snapshot.json
 # Outputs snapshot.json or snapshot.json.gz based on size
 ```
 
@@ -254,19 +254,19 @@ task-graph export --compress-threshold 100KB -o snapshot.json
 ### Recommended .gitignore
 
 ```gitignore
-.task-graph/db.sqlite
-.task-graph/db.sqlite-*
-.task-graph/*.log
+.pensum/db.sqlite
+.pensum/db.sqlite-*
+.pensum/*.log
 ```
 
 ### Recommended Tracking
 
 ```bash
 # Track the snapshot
-git add .task-graph/snapshot.json
+git add .pensum/snapshot.json
 
 # Or compressed
-git add .task-graph/snapshot.json.gz
+git add .pensum/snapshot.json.gz
 ```
 
 ### Pre-commit Hook (Optional)
@@ -275,9 +275,9 @@ git add .task-graph/snapshot.json.gz
 #!/bin/bash
 # .git/hooks/pre-commit
 
-if [ -f .task-graph/db.sqlite ]; then
-  task-graph export -o .task-graph/snapshot.json
-  git add .task-graph/snapshot.json
+if [ -f .pensum/db.sqlite ]; then
+  pensum export -o .pensum/snapshot.json
+  git add .pensum/snapshot.json
 fi
 ```
 
@@ -310,12 +310,12 @@ Given two snapshots, a git diff would show:
 Soft-deleted tasks (with `deleted_at` set) are included in exports by default. They can be excluded:
 
 ```bash
-task-graph export --exclude-deleted
+pensum export --exclude-deleted
 ```
 
 ### Large Attachments
 
-Attachments with `file_path` (stored externally in `.task-graph/media/`) export the path reference, not the content:
+Attachments with `file_path` (stored externally in `.pensum/media/`) export the path reference, not the content:
 
 ```json
 {

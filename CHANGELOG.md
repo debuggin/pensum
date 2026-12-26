@@ -53,7 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Config hot-reload watcher now monitors all config directories (`config/`, `~/.task-graph/`) matching the loader's search paths
+- Config hot-reload watcher now monitors all config directories (`config/`, `~/.pensum/`) matching the loader's search paths
 - Default output format changed to markdown
 - Empty `blocked_by`, `attachments`, and `attachment_counts` fields omitted from task `get` responses
 - Markdown tool responses (`list_tasks`, `get`, `scan`, `task_history`, `project_history`, `attachments`, `list_marks`) now return raw text instead of JSON-wrapped `{"format":"markdown","content":"..."}`
@@ -89,8 +89,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- `task-graph-coordinator` skill (merged into basics v2.0.0)
-- `task-graph-worker` skill (merged into basics v2.0.0)
+- `pensum-coordinator` skill (merged into basics v2.0.0)
+- `pensum-worker` skill (merged into basics v2.0.0)
 
 ### Fixed
 
@@ -112,7 +112,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Context-sensitive prompts**: 7 template variables (`task_id`, `task_title`, `task_priority`, `task_tags`, `agent_id`, `agent_role`, `agent_tags`) for richer transition guidance
 - **MCP resource subscriptions**: Change notification system for resource URIs
 - **Import enhancements**: `--parent` flag for attaching imports under parent tasks, `--remap-ids` for fresh ID generation
-- **GitHub linking skill**: Bidirectional linking between GitHub issues/PRs and task-graph tasks via attachments, tags, and `tracks` dependency type
+- **GitHub linking skill**: Bidirectional linking between GitHub issues/PRs and pensum tasks via attachments, tags, and `tracks` dependency type
 - **MIME type validation**: RFC 6838-compliant validation and 255-char filename limits for attachments
 - **Experiment framework**: Push/pull/hybrid experiment configs, workflow-push topology, runner and comparison scripts, browser task templates
 - **Process documentation**: `docs/PROCESSES.md` with release process and changelog maintenance
@@ -220,7 +220,7 @@ Initial release.
 
 ### Added
 
-- Task graph management with parent-child hierarchies
+- Tasks management with parent-child hierarchies
 - Typed dependency edges (blocks, needs, suggests)
 - Worker coordination with claim/release mechanics
 - Advisory file marks for conflict prevention

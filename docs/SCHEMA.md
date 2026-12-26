@@ -1,4 +1,4 @@
-# Task Graph MCP - Database Schema
+# Pensum - Database Schema
 
 > **Current Version:** V006
 > **Last Updated:** 2026-01-31
@@ -6,7 +6,7 @@
 
 ## Overview
 
-The Task Graph MCP server uses a SQLite database to store tasks, workers, dependencies, file locks, and attachments. The schema supports hierarchical task management via typed dependency edges, multi-agent coordination, phase tracking, and cost accounting.
+The Pensum server uses a SQLite database to store tasks, workers, dependencies, file locks, and attachments. The schema supports hierarchical task management via typed dependency edges, multi-agent coordination, phase tracking, and cost accounting.
 
 ---
 
@@ -95,7 +95,7 @@ Task outputs, logs, and artifacts with support for inline content or file refere
 | `name` | TEXT | NOT NULL DEFAULT '' | Arbitrary label for the attachment |
 | `mime_type` | TEXT | NOT NULL DEFAULT 'text/plain' | Content MIME type |
 | `content` | TEXT | NOT NULL | Text content or base64-encoded binary |
-| `file_path` | TEXT | | Path to file in `.task-graph/media/` (if set, content is in file) |
+| `file_path` | TEXT | | Path to file in `.pensum/media/` (if set, content is in file) |
 | `created_at` | INTEGER | NOT NULL | Unix timestamp of creation |
 
 **Primary Key:** `(task_id, attachment_type, sequence)`
@@ -489,7 +489,7 @@ tasks 1──────< task_wanted_tags (task_id)
 - All timestamps are Unix epoch integers (milliseconds)
 - JSON fields (`tags`, `needed_tags`, `wanted_tags`, `overlays`) are stored as TEXT
 - File paths in `file_locks` and `claim_sequence` are relative to the project root
-- Attachment `file_path` references files in `.task-graph/media/` directory
+- Attachment `file_path` references files in `.pensum/media/` directory
 - Foreign keys use `ON DELETE CASCADE` for automatic cleanup
 - The database uses WAL mode for concurrent access with a 5000ms busy timeout
 - Schema migrations are managed by [refinery](https://crates.io/crates/refinery) embedded migrations

@@ -14,7 +14,7 @@ use serde_json::Value;
 /// # Example
 /// ```
 /// use serde_json::json;
-/// use task_graph_mcp::config::deep_merge;
+/// use pensum::config::deep_merge;
 ///
 /// let base = json!({
 ///     "server": { "port": 8080, "host": "localhost" },

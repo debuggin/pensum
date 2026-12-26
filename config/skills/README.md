@@ -1,15 +1,15 @@
-# Task Graph MCP Skills
+# Pensum Skills
 
-Claude Code skills for multi-agent task coordination with task-graph-mcp.
+Claude Code skills for multi-agent task coordination with pensum.
 
 ## Skills in this Suite
 
 | Skill | Role | Description |
 |-------|------|-------------|
-| `task-graph-basics` | Foundation | Shared patterns, tool reference, connection workflow, task trees, search |
-| `task-graph-reporting` | Analytics | Generate reports, track costs and velocity |
-| `task-graph-migration` | Import | Migrate from GitHub Issues, Linear, Jira, markdown |
-| `task-graph-repair` | Maintenance | Fix orphaned tasks, broken deps, stale claims |
+| `pensum-basics` | Foundation | Shared patterns, tool reference, connection workflow, task trees, search |
+| `pensum-reporting` | Analytics | Generate reports, track costs and velocity |
+| `pensum-migration` | Import | Migrate from GitHub Issues, Linear, Jira, markdown |
+| `pensum-repair` | Maintenance | Fix orphaned tasks, broken deps, stale claims |
 
 > **Coordination patterns** (roles, phases, states, push/pull models, gates)
 > are defined by workflow configs, not skills. See `config/workflow-*.yaml` and
@@ -47,7 +47,7 @@ python skills\scripts\install.py --target C:\path\to\skills
 
 ```bash
 # Install only specific skills
-python skills/scripts/install.py --skills task-graph-basics,task-graph-reporting
+python skills/scripts/install.py --skills pensum-basics,pensum-reporting
 
 # Preview what would be installed
 python skills/scripts/install.py --dry-run
@@ -68,23 +68,23 @@ After installation, skills are available in Claude Code:
 
 ```
 # View skill help
-/task-graph-basics
-/task-graph-reporting
+/pensum-basics
+/pensum-reporting
 
 # Or reference in prompts
-"Use the task-graph-basics skill to understand available tools"
+"Use the pensum-basics skill to understand available tools"
 ```
 
 ## Skill Dependencies
 
 ```
-task-graph-basics (foundation)
-    ├── task-graph-reporting
-    ├── task-graph-migration
-    └── task-graph-repair
+pensum-basics (foundation)
+    ├── pensum-reporting
+    ├── pensum-migration
+    └── pensum-repair
 ```
 
-All skills reference `task-graph-basics` for shared tool documentation.
+All skills reference `pensum-basics` for shared tool documentation.
 
 ## Multi-Agent Workflows
 
@@ -117,12 +117,12 @@ skills://repair
 
 ### Overriding Built-in Skills
 
-Place custom skills in `.task-graph/skills/` to override embedded ones:
+Place custom skills in `.pensum/skills/` to override embedded ones:
 
 ```
-.task-graph/
+.pensum/
 ├── skills/
-│   ├── task-graph-basics/     # Overrides embedded basics
+│   ├── pensum-basics/     # Overrides embedded basics
 │   │   └── SKILL.md
 │   └── my-custom-skill/       # Add new skills
 │       └── SKILL.md
@@ -134,8 +134,8 @@ The server checks for overrides first, then falls back to embedded skills.
 
 - Python 3.8+
 - Claude Code with skills support
-- task-graph-mcp server running
+- pensum server running
 
 ## License
 
-Apache-2.0 (same as task-graph-mcp)
+Apache-2.0 (same as pensum)

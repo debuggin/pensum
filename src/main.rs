@@ -1,4 +1,4 @@
-//! Task Graph MCP Server
+//! Pensum Server
 //!
 //! A Rust MCP server providing atomic, token-efficient task management
 //! for multi-agent coordination.
@@ -6,6 +6,28 @@
 use anyhow::Result;
 use arc_swap::ArcSwap;
 use clap::Parser;
+use pensum::cli::diff::DiffArgs;
+use pensum::cli::diff::DiffFormat;
+use pensum::cli::export::ExportArgs;
+use pensum::cli::import::ImportArgs;
+use pensum::cli::{Cli, Command, UiMode as CliUiMode, migrate};
+use pensum::config::{
+    AppConfig, Config, ConfigLoader, PhasesConfig, Prompts, ServerPaths, StatesConfig, UiMode,
+    watcher::{WatchPaths, WatcherConfig, start_config_watcher},
+    workflows::WorkflowsConfig,
+};
+use pensum::dashboard;
+use pensum::db::Database;
+use pensum::db::export::ExportOptions;
+use pensum::db::import::ImportMode;
+use pensum::error::ToolError;
+use pensum::export::diff::{diff_snapshot_vs_database, diff_snapshots};
+use pensum::export::{CURRENT_SCHEMA_VERSION, Snapshot};
+use pensum::format::OutputFormat;
+use pensum::logging::{LogLevelFilter, Logger};
+use pensum::resources::ResourceHandler;
+use pensum::subscriptions::{MutationKind, SubscriptionManager};
+use pensum::tools::{ToolContext, ToolHandler};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     model::{
@@ -22,28 +44,6 @@ use serde_json::{Value, json};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::Arc;
-use task_graph_mcp::cli::diff::DiffArgs;
-use task_graph_mcp::cli::diff::DiffFormat;
-use task_graph_mcp::cli::export::ExportArgs;
-use task_graph_mcp::cli::import::ImportArgs;
-use task_graph_mcp::cli::{Cli, Command, UiMode as CliUiMode, migrate};
-use task_graph_mcp::config::{
-    AppConfig, Config, ConfigLoader, PhasesConfig, Prompts, ServerPaths, StatesConfig, UiMode,
-    watcher::{WatchPaths, WatcherConfig, start_config_watcher},
-    workflows::WorkflowsConfig,
-};
-use task_graph_mcp::dashboard;
-use task_graph_mcp::db::Database;
-use task_graph_mcp::db::export::ExportOptions;
-use task_graph_mcp::db::import::ImportMode;
-use task_graph_mcp::error::ToolError;
-use task_graph_mcp::export::diff::{diff_snapshot_vs_database, diff_snapshots};
-use task_graph_mcp::export::{CURRENT_SCHEMA_VERSION, Snapshot};
-use task_graph_mcp::format::OutputFormat;
-use task_graph_mcp::logging::{LogLevelFilter, Logger};
-use task_graph_mcp::resources::ResourceHandler;
-use task_graph_mcp::subscriptions::{MutationKind, SubscriptionManager};
-use task_graph_mcp::tools::{ToolContext, ToolHandler};
 use tracing::{Level, debug, info, warn};
 use tracing_subscriber::FmtSubscriber;
 
@@ -66,7 +66,7 @@ fn discover_docs_dir() -> Option<std::path::PathBuf> {
 /// file watcher can atomically swap in rebuilt handlers when config files change
 /// on disk, without restarting the server.
 #[derive(Clone)]
-struct TaskGraphServer {
+struct PensumServer {
     tool_handler: Arc<ArcSwap<ToolHandler>>,
     resource_handler: Arc<ArcSwap<ResourceHandler>>,
     prompts: Arc<ArcSwap<Prompts>>,
@@ -77,7 +77,7 @@ struct TaskGraphServer {
     subscriptions: Arc<SubscriptionManager>,
 }
 
-impl TaskGraphServer {
+impl PensumServer {
     #[allow(clippy::too_many_arguments)]
     fn new(
         db: Arc<Database>,
@@ -88,7 +88,7 @@ impl TaskGraphServer {
         app_config: AppConfig,
         default_format: OutputFormat,
         default_page_size: i32,
-        path_mapper: Arc<task_graph_mcp::paths::PathMapper>,
+        path_mapper: Arc<pensum::paths::PathMapper>,
         level_filter: Arc<LogLevelFilter>,
     ) -> Self {
         let tool_handler = Arc::new(ToolHandler::new(
@@ -122,12 +122,12 @@ impl TaskGraphServer {
 
 /// Default server instructions when no prompts.yaml is present.
 const DEFAULT_INSTRUCTIONS: &str = "\
-Task graph for multi-agent coordination. Start: connect() \u{2192} list_tasks(ready=true) \u{2192} claim() \u{2192} work \u{2192} update(state=\"completed\").
+Tasks for multi-agent coordination. Start: connect() \u{2192} list_tasks(ready=true) \u{2192} claim() \u{2192} work \u{2192} update(state=\"completed\").
 Use get_skill(\"basics\") for full documentation. \
 Use resources (config://, docs://, query://) for live configuration and documentation \u{2014} \
 e.g. config://current for active settings, query://tasks/ready for claimable tasks, docs://skills/list for available skills.";
 
-impl ServerHandler for TaskGraphServer {
+impl ServerHandler for PensumServer {
     fn get_info(&self) -> InitializeResult {
         let prompts = self.prompts.load();
         let instructions = prompts
@@ -138,7 +138,7 @@ impl ServerHandler for TaskGraphServer {
         InitializeResult {
             protocol_version: Default::default(),
             server_info: rmcp::model::Implementation {
-                name: "task-graph-mcp".into(),
+                name: "pensum".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
                 ..Default::default()
             },
@@ -446,7 +446,7 @@ async fn main() -> Result<()> {
     if let Some(config_path) = &cli.config {
         // Use unsafe block for set_var which is required in Rust 2024 edition
         unsafe {
-            std::env::set_var("TASK_GRAPH_CONFIG_PATH", config_path);
+            std::env::set_var("PENSUM_CONFIG_PATH", config_path);
         }
     }
     let mut loader = ConfigLoader::load()?;
@@ -454,8 +454,8 @@ async fn main() -> Result<()> {
     // Track if using deprecated paths
     if loader.is_using_deprecated() {
         eprintln!(
-            "Warning: Using deprecated config directory '.task-graph/'. \
-             Run 'task-graph migrate' to move to 'task-graph/'."
+            "Warning: Using deprecated config directory '.pensum/'. \
+             Run 'pensum migrate' to move to 'pensum/'."
         );
     }
 
@@ -503,7 +503,7 @@ async fn main() -> Result<()> {
         Some(Command::Agent(agent_args)) => {
             // Run agent CLI command - it loads its own config internally
             // The agent module handles its own exit codes internally
-            use task_graph_mcp::cli::agent;
+            use pensum::cli::agent;
             agent::run_agent_command_and_exit(agent_args);
         }
         Some(Command::Serve) => {
@@ -535,34 +535,34 @@ async fn main() -> Result<()> {
 fn print_usage_info() {
     let version = env!("CARGO_PKG_VERSION");
     eprintln!(
-        r#"task-graph-mcp v{version} - Task Graph MCP Server
+        r#"pensum v{version} - Pensum Server
 
 This is an MCP (Model Context Protocol) server for multi-agent task coordination.
 It provides tools for creating, managing, and tracking tasks across multiple agents.
 
 USAGE:
-    task-graph-mcp --stdio         Start the MCP server on stdio (for MCP clients)
-    task-graph-mcp serve           Same as --stdio (explicit subcommand)
-    task-graph-mcp agent <CMD>     CLI commands for background workers
-    task-graph-mcp export [FILE]   Export database to JSON
-    task-graph-mcp import <FILE>   Import from JSON export
-    task-graph-mcp --help          Show full help
+    pensum --stdio         Start the MCP server on stdio (for MCP clients)
+    pensum serve           Same as --stdio (explicit subcommand)
+    pensum agent <CMD>     CLI commands for background workers
+    pensum export [FILE]   Export database to JSON
+    pensum import <FILE>   Import from JSON export
+    pensum --help          Show full help
 
 EXAMPLES:
     # Configure in Claude Code or other MCP clients:
-    task-graph-mcp --stdio
+    pensum --stdio
 
     # CLI access for scripts and background agents:
-    task-graph-mcp agent connect --tags build,test
-    task-graph-mcp agent list-tasks --ready
-    task-graph-mcp agent claim <task-id>
-    task-graph-mcp agent update <task-id> --status completed
-    task-graph-mcp agent disconnect
+    pensum agent connect --tags build,test
+    pensum agent list-tasks --ready
+    pensum agent claim <task-id>
+    pensum agent update <task-id> --status completed
+    pensum agent disconnect
 
     # Interactive mode for debugging:
-    task-graph-mcp agent interactive
+    pensum agent interactive
 
-For more information, visit: https://github.com/crates/task-graph-mcp
+For more information, visit: 
 "#
     );
 }
@@ -656,7 +656,7 @@ fn load_workflows_with_cache(loader: &ConfigLoader) -> WorkflowsConfig {
 /// Immutable state (db, server_paths, path_mapper, level_filter, media/skills dirs)
 /// is carried over from the original server construction since those are not
 /// expected to change via config file edits.
-fn reload_config(server: &TaskGraphServer, reload_ctx: &ReloadContext) {
+fn reload_config(server: &PensumServer, reload_ctx: &ReloadContext) {
     info!("Reloading configuration from disk...");
 
     // Re-load configuration from disk using a fresh ConfigLoader
@@ -764,7 +764,7 @@ struct ReloadContext {
     media_dir: std::path::PathBuf,
     skills_dir: std::path::PathBuf,
     server_paths: Arc<ServerPaths>,
-    path_mapper: Arc<task_graph_mcp::paths::PathMapper>,
+    path_mapper: Arc<pensum::paths::PathMapper>,
     default_format: OutputFormat,
     default_page_size: i32,
 }
@@ -795,10 +795,7 @@ async fn run_server(
     let states_config = Arc::new(states_config);
     let phases_config = Arc::new(phases_config);
 
-    info!(
-        "Starting Task Graph MCP Server v{}",
-        env!("CARGO_PKG_VERSION")
-    );
+    info!("Starting Pensum Server v{}", env!("CARGO_PKG_VERSION"));
     info!("Database: {:?}", config.server.db_path);
     info!("Media dir: {:?}", config.server.media_dir);
     info!("Log dir: {:?}", config.server.log_dir);
@@ -866,14 +863,14 @@ async fn run_server(
 
     // Create path mapper from config
     let path_mapper = Arc::new(
-        task_graph_mcp::paths::PathMapper::from_config(&config.paths, Some(&config))
+        pensum::paths::PathMapper::from_config(&config.paths, Some(&config))
             .map_err(|e| anyhow::anyhow!("Failed to create path mapper from config: {}", e))?,
     );
 
     // Create level filter for unified logging (defaults to Debug - logs everything)
     let level_filter = Arc::new(LogLevelFilter::default());
 
-    let server = TaskGraphServer::new(
+    let server = PensumServer::new(
         Arc::clone(&db),
         config.server.media_dir.clone(),
         config.server.skills_dir.clone(),
@@ -937,13 +934,13 @@ async fn run_server(
 ///
 /// If the watcher fails to start (e.g., because the directories don't exist),
 /// the server continues without hot-reload and a warning is logged.
-fn start_config_file_watcher(server: &TaskGraphServer, reload_ctx: ReloadContext, config: &Config) {
+fn start_config_file_watcher(server: &PensumServer, reload_ctx: ReloadContext, config: &Config) {
     // Determine the config directory to watch.
-    // Prefer the project's task-graph/ directory; fall back to .task-graph/.
-    let config_dir = if std::path::Path::new("task-graph").exists() {
-        Some(std::path::PathBuf::from("task-graph"))
-    } else if std::path::Path::new(".task-graph").exists() {
-        Some(std::path::PathBuf::from(".task-graph"))
+    // Prefer the project's pensum/ directory; fall back to .pensum/.
+    let config_dir = if std::path::Path::new("pensum").exists() {
+        Some(std::path::PathBuf::from("pensum"))
+    } else if std::path::Path::new(".pensum").exists() {
+        Some(std::path::PathBuf::from(".pensum"))
     } else {
         None
     };
@@ -967,9 +964,9 @@ fn start_config_file_watcher(server: &TaskGraphServer, reload_ctx: ReloadContext
         None
     };
 
-    // User dir: ~/.task-graph (if it exists)
+    // User dir: ~/.pensum (if it exists)
     let user_dir = dirs::home_dir()
-        .map(|h| h.join(".task-graph"))
+        .map(|h| h.join(".pensum"))
         .filter(|p| p.exists());
 
     let watch_paths = WatchPaths {
@@ -1138,7 +1135,7 @@ fn run_export(config: &Config, args: ExportArgs) -> Result<()> {
 
 /// Run the import command
 fn run_import(config: &Config, args: ImportArgs) -> Result<()> {
-    use task_graph_mcp::db::import::{ImportOptions, remap_snapshot};
+    use pensum::db::import::{ImportOptions, remap_snapshot};
 
     // Load snapshot from file
     let mut snapshot = Snapshot::from_file(&args.file)?;
@@ -1322,7 +1319,7 @@ fn run_diff(config: &Config, args: DiffArgs) -> Result<()> {
         .filter(|(name, _)| args.should_include_table(name))
         .collect();
 
-    let diff = task_graph_mcp::export::diff::SnapshotDiff {
+    let diff = pensum::export::diff::SnapshotDiff {
         source_label: diff.source_label,
         target_label: diff.target_label,
         tables: filtered_tables,

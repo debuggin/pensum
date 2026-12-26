@@ -1,6 +1,6 @@
 # PlantUML Diagrams
 
-This directory contains PlantUML source files for Task Graph MCP architecture diagrams.
+This directory contains PlantUML source files for Pensum architecture diagrams.
 
 ## Files
 

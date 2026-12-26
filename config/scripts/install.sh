@@ -1,5 +1,5 @@
 #!/bin/bash
-# Task Graph MCP Skills Installer (Shell wrapper)
+# Pensum Skills Installer (Shell wrapper)
 #
 # Usage:
 #   ./install.sh                    # Install to ~/.claude/skills/

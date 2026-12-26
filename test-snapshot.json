@@ -2,13 +2,13 @@
   "schema_version": 3,
   "export_version": "1.0.0",
   "exported_at": "2026-01-26T01:38:09.074938300+00:00",
-  "exported_by": "task-graph-mcp v0.1.2",
+  "exported_by": "pensum v0.1.2",
   "tables": {
     "tasks": [
       {
         "id": "019bf7d3-8903-7661-94ca-fccbf801127f",
-        "title": "Add prefix search capability for tags in the task-graph system. This would allow queries like `tags_any: [\"feat*\"]` to match tags starting with \"feat\" (e.g., \"feature\", \"feat-ui\", \"feat-backend\"). This enables more flexible tag filtering without needing to know exact tag names.\n\nAcceptance criteria:\n- Support prefix matching syntax (e.g., \"feat*\" or \"feat%\") in tags_any and tags_all filters\n- Works in list_tasks and other tag-filtering queries\n- Document the syntax in relevant tool descriptions\n- Add tests for prefix tag matching",
-        "description": "Add prefix search capability for tags in the task-graph system. This would allow queries like `tags_any: [\"feat*\"]` to match tags starting with \"feat\" (e.g., \"feature\", \"feat-ui\", \"feat-backend\"). This enables more flexible tag filtering without needing to know exact tag names.\n\nAcceptance criteria:\n- Support prefix matching syntax (e.g., \"feat*\" or \"feat%\") in tags_any and tags_all filters\n- Works in list_tasks and other tag-filtering queries\n- Document the syntax in relevant tool descriptions\n- Add tests for prefix tag matching",
+        "title": "Add prefix search capability for tags in the pensum system. This would allow queries like `tags_any: [\"feat*\"]` to match tags starting with \"feat\" (e.g., \"feature\", \"feat-ui\", \"feat-backend\"). This enables more flexible tag filtering without needing to know exact tag names.\n\nAcceptance criteria:\n- Support prefix matching syntax (e.g., \"feat*\" or \"feat%\") in tags_any and tags_all filters\n- Works in list_tasks and other tag-filtering queries\n- Document the syntax in relevant tool descriptions\n- Add tests for prefix tag matching",
+        "description": "Add prefix search capability for tags in the pensum system. This would allow queries like `tags_any: [\"feat*\"]` to match tags starting with \"feat\" (e.g., \"feature\", \"feat-ui\", \"feat-backend\"). This enables more flexible tag filtering without needing to know exact tag names.\n\nAcceptance criteria:\n- Support prefix matching syntax (e.g., \"feat*\" or \"feat%\") in tags_any and tags_all filters\n- Works in list_tasks and other tag-filtering queries\n- Document the syntax in relevant tool descriptions\n- Add tests for prefix tag matching",
         "status": "completed",
         "priority": 5,
         "worker_id": null,
@@ -43,7 +43,7 @@
       {
         "id": "019bf7e2-360e-7110-aa34-749c0409603f",
         "title": "Structured Export/Import Feature",
-        "description": "Implement schema-versioned structured export format for task-graph databases, enabling version control, database reconstruction, migration between schema versions, and human-readable git diffs. See migration-desires.md for full spec.",
+        "description": "Implement schema-versioned structured export format for pensum databases, enabling version control, database reconstruction, migration between schema versions, and human-readable git diffs. See migration-desires.md for full spec.",
         "status": "pending",
         "priority": 8,
         "worker_id": null,
@@ -893,7 +893,7 @@
       {
         "id": "019bf7e2-3611-7a10-a206-4d2b877e72c8",
         "title": "CLI Integration",
-        "description": "Wire up subcommands to the task-graph CLI",
+        "description": "Wire up subcommands to the pensum CLI",
         "status": "pending",
         "priority": 7,
         "worker_id": null,
@@ -926,7 +926,7 @@
       {
         "id": "019bf7e2-3611-7a10-a206-4d3c957e7c05",
         "title": "Add 'export' subcommand",
-        "description": "CLI: task-graph export [-o FILE] [--gzip] [--tables LIST] [--no-history] [--exclude-deleted] [--compress-threshold SIZE]",
+        "description": "CLI: pensum export [-o FILE] [--gzip] [--tables LIST] [--no-history] [--exclude-deleted] [--compress-threshold SIZE]",
         "status": "completed",
         "priority": 5,
         "worker_id": null,
@@ -957,7 +957,7 @@
       {
         "id": "019bf7e2-3611-7a10-a206-4d471fe9a89b",
         "title": "Add 'import' subcommand",
-        "description": "CLI: task-graph import FILE [--dry-run] [--merge] [--force] [--strict]",
+        "description": "CLI: pensum import FILE [--dry-run] [--merge] [--force] [--strict]",
         "status": "completed",
         "priority": 5,
         "worker_id": null,
@@ -988,7 +988,7 @@
       {
         "id": "019bf7e2-3611-7a10-a206-4d5849824d81",
         "title": "Add 'diff' subcommand",
-        "description": "CLI: task-graph diff FILE [FILE2] - compare export to DB or two exports",
+        "description": "CLI: pensum diff FILE [FILE2] - compare export to DB or two exports",
         "status": "completed",
         "priority": 5,
         "worker_id": null,
@@ -1144,8 +1144,8 @@
       },
       {
         "id": "epic-web-dashboard",
-        "title": "Create a web dashboard for human operators to monitor task-graph activity in real-time.\n\n## Vision\nA browser-based UI that provides visibility into multi-agent coordination - connected workers, task states, file marks, and live activity streams. This gives humans a \"control room\" view of what's happening behind the scenes.\n\n## Key Questions to Resolve\n1. **Architecture**: How does the dashboard integrate?\n   - Option A: Separate server mode (`task-graph serve --dashboard`) that MCPs connect to\n   - Option B: Dashboard embedded in existing MCP server with HTTP endpoints\n   - Option C: Standalone dashboard that reads from the SQLite DB directly\n   \n2. **Real-time Updates**: How to push updates to the browser?\n   - WebSockets for live streaming\n   - Server-Sent Events (SSE)\n   - Polling (simpler but less responsive)\n\n3. **Tech Stack**: What to use for the frontend?\n   - Minimal vanilla JS (least dependencies)\n   - htmx + server-rendered HTML\n   - Small framework (Preact, Solid, etc.)\n\n## Proposed Features\n- **Worker Monitor**: List connected agents, their tags, heartbeat status, current claims\n- **Task Board**: Kanban-style view of tasks by status, with drag-drop to reassign\n- **Activity Feed**: Real-time stream of task updates, claims, file marks\n- **Task Graph Visualization**: Visual DAG of task dependencies\n- **Metrics Dashboard**: Cost tracking, velocity, time-in-status charts\n- **File Coordination View**: Who has marked which files\n\n## Implementation Phases\n1. Planning & architecture decision\n2. Backend HTTP/WebSocket endpoints\n3. Core dashboard UI (workers + tasks)\n4. Activity feed & real-time updates\n5. Visualization & metrics\n6. Polish & documentation\n\n## Considerations\n- Should work without requiring Node.js (Rust-native if possible)\n- Minimal footprint - optional feature, not required for basic usage\n- Read-only vs read-write (can operators modify tasks from dashboard?)",
-        "description": "Create a web dashboard for human operators to monitor task-graph activity in real-time.\n\n## Vision\nA browser-based UI that provides visibility into multi-agent coordination - connected workers, task states, file marks, and live activity streams. This gives humans a \"control room\" view of what's happening behind the scenes.\n\n## Key Questions to Resolve\n1. **Architecture**: How does the dashboard integrate?\n   - Option A: Separate server mode (`task-graph serve --dashboard`) that MCPs connect to\n   - Option B: Dashboard embedded in existing MCP server with HTTP endpoints\n   - Option C: Standalone dashboard that reads from the SQLite DB directly\n   \n2. **Real-time Updates**: How to push updates to the browser?\n   - WebSockets for live streaming\n   - Server-Sent Events (SSE)\n   - Polling (simpler but less responsive)\n\n3. **Tech Stack**: What to use for the frontend?\n   - Minimal vanilla JS (least dependencies)\n   - htmx + server-rendered HTML\n   - Small framework (Preact, Solid, etc.)\n\n## Proposed Features\n- **Worker Monitor**: List connected agents, their tags, heartbeat status, current claims\n- **Task Board**: Kanban-style view of tasks by status, with drag-drop to reassign\n- **Activity Feed**: Real-time stream of task updates, claims, file marks\n- **Task Graph Visualization**: Visual DAG of task dependencies\n- **Metrics Dashboard**: Cost tracking, velocity, time-in-status charts\n- **File Coordination View**: Who has marked which files\n\n## Implementation Phases\n1. Planning & architecture decision\n2. Backend HTTP/WebSocket endpoints\n3. Core dashboard UI (workers + tasks)\n4. Activity feed & real-time updates\n5. Visualization & metrics\n6. Polish & documentation\n\n## Considerations\n- Should work without requiring Node.js (Rust-native if possible)\n- Minimal footprint - optional feature, not required for basic usage\n- Read-only vs read-write (can operators modify tasks from dashboard?)",
+        "title": "Create a web dashboard for human operators to monitor pensum activity in real-time.\n\n## Vision\nA browser-based UI that provides visibility into multi-agent coordination - connected workers, task states, file marks, and live activity streams. This gives humans a \"control room\" view of what's happening behind the scenes.\n\n## Key Questions to Resolve\n1. **Architecture**: How does the dashboard integrate?\n   - Option A: Separate server mode (`pensum serve --dashboard`) that MCPs connect to\n   - Option B: Dashboard embedded in existing MCP server with HTTP endpoints\n   - Option C: Standalone dashboard that reads from the SQLite DB directly\n   \n2. **Real-time Updates**: How to push updates to the browser?\n   - WebSockets for live streaming\n   - Server-Sent Events (SSE)\n   - Polling (simpler but less responsive)\n\n3. **Tech Stack**: What to use for the frontend?\n   - Minimal vanilla JS (least dependencies)\n   - htmx + server-rendered HTML\n   - Small framework (Preact, Solid, etc.)\n\n## Proposed Features\n- **Worker Monitor**: List connected agents, their tags, heartbeat status, current claims\n- **Task Board**: Kanban-style view of tasks by status, with drag-drop to reassign\n- **Activity Feed**: Real-time stream of task updates, claims, file marks\n- **Pensum Visualization**: Visual DAG of task dependencies\n- **Metrics Dashboard**: Cost tracking, velocity, time-in-status charts\n- **File Coordination View**: Who has marked which files\n\n## Implementation Phases\n1. Planning & architecture decision\n2. Backend HTTP/WebSocket endpoints\n3. Core dashboard UI (workers + tasks)\n4. Activity feed & real-time updates\n5. Visualization & metrics\n6. Polish & documentation\n\n## Considerations\n- Should work without requiring Node.js (Rust-native if possible)\n- Minimal footprint - optional feature, not required for basic usage\n- Read-only vs read-write (can operators modify tasks from dashboard?)",
+        "description": "Create a web dashboard for human operators to monitor pensum activity in real-time.\n\n## Vision\nA browser-based UI that provides visibility into multi-agent coordination - connected workers, task states, file marks, and live activity streams. This gives humans a \"control room\" view of what's happening behind the scenes.\n\n## Key Questions to Resolve\n1. **Architecture**: How does the dashboard integrate?\n   - Option A: Separate server mode (`pensum serve --dashboard`) that MCPs connect to\n   - Option B: Dashboard embedded in existing MCP server with HTTP endpoints\n   - Option C: Standalone dashboard that reads from the SQLite DB directly\n   \n2. **Real-time Updates**: How to push updates to the browser?\n   - WebSockets for live streaming\n   - Server-Sent Events (SSE)\n   - Polling (simpler but less responsive)\n\n3. **Tech Stack**: What to use for the frontend?\n   - Minimal vanilla JS (least dependencies)\n   - htmx + server-rendered HTML\n   - Small framework (Preact, Solid, etc.)\n\n## Proposed Features\n- **Worker Monitor**: List connected agents, their tags, heartbeat status, current claims\n- **Task Board**: Kanban-style view of tasks by status, with drag-drop to reassign\n- **Activity Feed**: Real-time stream of task updates, claims, file marks\n- **Pensum Visualization**: Visual DAG of task dependencies\n- **Metrics Dashboard**: Cost tracking, velocity, time-in-status charts\n- **File Coordination View**: Who has marked which files\n\n## Implementation Phases\n1. Planning & architecture decision\n2. Backend HTTP/WebSocket endpoints\n3. Core dashboard UI (workers + tasks)\n4. Activity feed & real-time updates\n5. Visualization & metrics\n6. Polish & documentation\n\n## Considerations\n- Should work without requiring Node.js (Rust-native if possible)\n- Minimal footprint - optional feature, not required for basic usage\n- Read-only vs read-write (can operators modify tasks from dashboard?)",
         "status": "pending",
         "priority": 6,
         "worker_id": null,
@@ -1528,7 +1528,7 @@
         "order_index": 0,
         "name": "summary",
         "mime_type": "text/plain",
-        "content": "Implemented basic export to JSON functionality:\n\n1. **Core export function** - `Database::export_tables()` in `src/db/export.rs`:\n   - Queries all EXPORTED_TABLES (tasks, dependencies, attachments, task_tags, task_needed_tags, task_wanted_tags, task_state_sequence)\n   - Proper ordering per spec (e.g., tasks by id, dependencies by from/to/type)\n   - Supports exclude_deleted option\n   - Supports selective table export\n\n2. **ExportSchema JSON format** in `src/types.rs`:\n   - schema_version: 3 (current DB schema)\n   - export_version: \"1.0.0\"\n   - exported_at: ISO 8601 timestamp\n   - exported_by: \"task-graph-mcp v{VERSION}\"\n   - tables: ExportTables with typed fields\n\n3. **CLI integration** in `src/main.rs`:\n   - `run_export()` wires up the export pipeline\n   - Supports stdout output (default)\n   - Supports file output with `-o` flag\n   - Supports gzip compression via `--gzip` or `.gz` extension\n\nAll 194 tests pass. Export command verified working with actual task database.",
+        "content": "Implemented basic export to JSON functionality:\n\n1. **Core export function** - `Database::export_tables()` in `src/db/export.rs`:\n   - Queries all EXPORTED_TABLES (tasks, dependencies, attachments, task_tags, task_needed_tags, task_wanted_tags, task_state_sequence)\n   - Proper ordering per spec (e.g., tasks by id, dependencies by from/to/type)\n   - Supports exclude_deleted option\n   - Supports selective table export\n\n2. **ExportSchema JSON format** in `src/types.rs`:\n   - schema_version: 3 (current DB schema)\n   - export_version: \"1.0.0\"\n   - exported_at: ISO 8601 timestamp\n   - exported_by: \"pensum v{VERSION}\"\n   - tables: ExportTables with typed fields\n\n3. **CLI integration** in `src/main.rs`:\n   - `run_export()` wires up the export pipeline\n   - Supports stdout output (default)\n   - Supports file output with `-o` flag\n   - Supports gzip compression via `--gzip` or `.gz` extension\n\nAll 194 tests pass. Export command verified working with actual task database.",
         "created_at": 1769391070428
       },
       {

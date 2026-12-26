@@ -1,19 +1,19 @@
 ---
-name: task-graph-migration
-description: Migration utilities for task-graph-mcp - import tasks from GitHub Issues, Linear, Jira, markdown TODOs, and other task systems
+name: pensum-migration
+description: Migration utilities for pensum - import tasks from GitHub Issues, Linear, Jira, markdown TODOs, and other task systems
 license: Apache-2.0
 metadata:
   version: 1.0.0
-  suite: task-graph-mcp
+  suite: pensum
   role: migration
-  requires: task-graph-basics
+  requires: pensum-basics
 ---
 
-# Task Graph Migration
+# Pensum Migration
 
 Import tasks from external systems: GitHub Issues, Linear, Jira, markdown TODOs, and plain text task lists.
 
-**Prerequisite:** Understand `task-graph-basics` for tool reference.
+**Prerequisite:** Understand `pensum-basics` for tool reference.
 
 ---
 
@@ -28,7 +28,7 @@ connect(name="migrator", tags=["migration"])
 create(title="Migrated: {source}")
 → root_id
 
-# 3. For each source task, create in task-graph
+# 3. For each source task, create in pensum
 create(parent=root_id, title="...", description="...")
 
 # 4. Preserve relationships
@@ -123,7 +123,7 @@ Mapping:
 ┌─────────────────────────────────────────────────────┐
 │ 1. ANALYZE SOURCE                                   │
 │    • Identify task format                           │
-│    • Map fields to task-graph schema                │
+│    • Map fields to pensum schema                │
 │    • Identify relationships (parent, deps)          │
 ├─────────────────────────────────────────────────────┤
 │ 2. CREATE STRUCTURE                                 │
@@ -234,7 +234,7 @@ create_tree(tree={
 
 ### Status Mapping
 
-| Source | task-graph |
+| Source | pensum |
 |--------|------------|
 | open, todo, backlog | pending |
 | in progress, doing, active | working |
@@ -244,7 +244,7 @@ create_tree(tree={
 
 ### Priority Mapping
 
-| Source | task-graph |
+| Source | pensum |
 |--------|------------|
 | P0, Critical, Highest, 1 | critical |
 | P1, High, 2 | high |
@@ -253,7 +253,7 @@ create_tree(tree={
 
 ### Estimate Mapping
 
-| Source | task-graph |
+| Source | pensum |
 |--------|------------|
 | Story points | points |
 | Hours/days | time_estimate_ms (convert) |
@@ -380,5 +380,5 @@ delete(task=migration_root_id, cascade=true)
 
 | Skill | When to Use |
 |-------|-------------|
-| `task-graph-basics` | Tool reference, task trees |
-| `task-graph-repair` | Fix migration issues |
+| `pensum-basics` | Tool reference, task trees |
+| `pensum-repair` | Fix migration issues |

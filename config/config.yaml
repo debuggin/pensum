@@ -1,12 +1,12 @@
-# Task Graph MCP Server Configuration
+# Pensum Server Configuration
 # 
 # This file contains default configuration values.
 # Override by creating config.yaml in:
-#   - task-graph/config.yaml (project-level)
-#   - ~/.task-graph/config.yaml (user-level)
+#   - pensum/config.yaml (project-level)
+#   - ~/.pensum/config.yaml (user-level)
 #
 # Environment variables take highest precedence:
-#   TASK_GRAPH_DB_PATH, TASK_GRAPH_MEDIA_DIR, TASK_GRAPH_LOG_DIR, TASK_GRAPH_SKILLS_DIR
+#   PENSUM_DB_PATH, PENSUM_MEDIA_DIR, PENSUM_LOG_DIR, PENSUM_SKILLS_DIR
 
 server:
   # Default workflow name (e.g., "solo", "swarm", "relay", "hierarchical")
@@ -15,16 +15,16 @@ server:
   default_workflow: "solo"
   
   # Path to SQLite database file
-  db_path: "task-graph/tasks.db"
+  db_path: "pensum/tasks.db"
   
   # Path to media directory for file attachments
-  media_dir: "task-graph/media"
+  media_dir: "pensum/media"
   
   # Path to skills directory for custom skills
-  skills_dir: "task-graph/skills"
+  skills_dir: "pensum/skills"
   
   # Path to log directory
-  log_dir: "task-graph/logs"
+  log_dir: "pensum/logs"
   
   # Maximum tasks an agent can claim simultaneously
   claim_limit: 5

@@ -4,16 +4,16 @@
 //! persist overlay changes to the database, and return correct responses including
 //! overlay diffs and active overlay lists.
 
-use serde_json::json;
-use std::collections::HashMap;
-use std::sync::Arc;
-use task_graph_mcp::config::workflows::{StateWorkflow, TransitionPrompts, WorkflowsConfig};
-use task_graph_mcp::config::{
+use pensum::config::workflows::{StateWorkflow, TransitionPrompts, WorkflowsConfig};
+use pensum::config::{
     AppConfig, AttachmentsConfig, AutoAdvanceConfig, DependenciesConfig, FeedbackConfig, IdsConfig,
     PhasesConfig, StatesConfig, TagsConfig,
 };
-use task_graph_mcp::db::Database;
-use task_graph_mcp::tools::agents;
+use pensum::db::Database;
+use pensum::tools::agents;
+use serde_json::json;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Helper to create a fresh in-memory database for testing.
 fn setup_db() -> Database {

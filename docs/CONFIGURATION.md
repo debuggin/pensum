@@ -1,26 +1,26 @@
 # Configuration Reference
 
-Complete reference for configuring the Task Graph MCP Server.
+Complete reference for configuring the Pensum Server.
 
 ## Configuration Files
 
 Configuration is loaded from multiple sources with the following precedence (highest first):
 
-1. **Environment variables** - `TASK_GRAPH_*` variables
+1. **Environment variables** - `PENSUM_*` variables
 2. **CLI arguments** - `--config`, `--database`, etc.
-3. **Project-level** - `task-graph/config.yaml` or `.task-graph/config.yaml`
-4. **User-level** - `~/.task-graph/config.yaml`
+3. **Project-level** - `pensum/config.yaml` or `.pensum/config.yaml`
+4. **User-level** - `~/.pensum/config.yaml`
 5. **Built-in defaults**
 
 ### File Locations
 
 | File | Purpose |
 |------|---------|
-| `task-graph/config.yaml` | Main configuration |
-| `task-graph/workflows.yaml` | States, phases, prompts |
-| `task-graph/prompts.yaml` | Tool description overrides |
-| `task-graph/workflow-{name}.yaml` | Named workflow topologies |
-| `task-graph/skills/` | Custom skill definitions |
+| `pensum/config.yaml` | Main configuration |
+| `pensum/workflows.yaml` | States, phases, prompts |
+| `pensum/prompts.yaml` | Tool description overrides |
+| `pensum/workflow-{name}.yaml` | Named workflow topologies |
+| `pensum/skills/` | Custom skill definitions |
 
 ---
 
@@ -31,16 +31,16 @@ Configuration is loaded from multiple sources with the following precedence (hig
 ```yaml
 server:
   # Path to SQLite database file
-  db_path: "task-graph/tasks.db"
+  db_path: "pensum/tasks.db"
 
   # Directory for file attachments
-  media_dir: "task-graph/media"
+  media_dir: "pensum/media"
 
   # Directory for custom skills
-  skills_dir: "task-graph/skills"
+  skills_dir: "pensum/skills"
 
   # Directory for logs
-  log_dir: "task-graph/logs"
+  log_dir: "pensum/logs"
 
   # Maximum tasks an agent can claim simultaneously
   claim_limit: 5
@@ -598,8 +598,8 @@ tools:
 
 **Load Locations:**
 
-- `task-graph/prompts.yaml` (project-level)
-- `~/.task-graph/prompts.yaml` (user-level)
+- `pensum/prompts.yaml` (project-level)
+- `~/.pensum/prompts.yaml` (user-level)
 
 ---
 
@@ -607,18 +607,18 @@ tools:
 
 | Variable | Description |
 |----------|-------------|
-| `TASK_GRAPH_CONFIG_PATH` | Path to config file (highest precedence) |
-| `TASK_GRAPH_DB_PATH` | Database file path |
-| `TASK_GRAPH_MEDIA_DIR` | Media directory for attachments |
-| `TASK_GRAPH_LOG_DIR` | Log directory path |
-| `TASK_GRAPH_SKILLS_DIR` | Custom skills directory |
+| `PENSUM_CONFIG_PATH` | Path to config file (highest precedence) |
+| `PENSUM_DB_PATH` | Database file path |
+| `PENSUM_MEDIA_DIR` | Media directory for attachments |
+| `PENSUM_LOG_DIR` | Log directory path |
+| `PENSUM_SKILLS_DIR` | Custom skills directory |
 
 ---
 
 ## CLI Arguments
 
 ```bash
-task-graph-mcp [OPTIONS]
+pensum [OPTIONS]
 
 Options:
   -c, --config <FILE>     Path to configuration file
@@ -636,10 +636,10 @@ A full `config.yaml` with all sections:
 
 ```yaml
 server:
-  db_path: "task-graph/tasks.db"
-  media_dir: "task-graph/media"
-  skills_dir: "task-graph/skills"
-  log_dir: "task-graph/logs"
+  db_path: "pensum/tasks.db"
+  media_dir: "pensum/media"
+  skills_dir: "pensum/skills"
+  log_dir: "pensum/logs"
   claim_limit: 5
   stale_timeout_seconds: 900
   default_format: json

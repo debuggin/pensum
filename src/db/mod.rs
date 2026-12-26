@@ -1,4 +1,4 @@
-//! Database layer for the Task Graph MCP Server.
+//! Database layer for the Pensum Server.
 //!
 //! # Crash Safety
 //!

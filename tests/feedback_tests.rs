@@ -3,9 +3,9 @@
 //! These tools write/read a human-readable markdown file in a directory. Tests use
 //! a temporary directory so they are fully isolated and leave no artefacts.
 
+use pensum::config::FeedbackConfig;
+use pensum::tools::feedback;
 use serde_json::json;
-use task_graph_mcp::config::FeedbackConfig;
-use task_graph_mcp::tools::feedback;
 use tempfile::TempDir;
 
 /// Create a fresh temporary directory for each test.
@@ -489,17 +489,17 @@ mod tool_definition_tests {
 // ---------------------------------------------------------------------------
 
 mod feature_gate_tests {
-    use std::path::PathBuf;
-    use std::sync::Arc;
-    use task_graph_mcp::config::workflows::WorkflowsConfig;
-    use task_graph_mcp::config::{
+    use pensum::config::workflows::WorkflowsConfig;
+    use pensum::config::{
         AppConfig, AttachmentsConfig, AutoAdvanceConfig, DependenciesConfig, FeedbackConfig,
         IdsConfig, PhasesConfig, Prompts, ServerPaths, StatesConfig, TagsConfig,
     };
-    use task_graph_mcp::db::Database;
-    use task_graph_mcp::format::OutputFormat;
-    use task_graph_mcp::paths::PathMapper;
-    use task_graph_mcp::tools::ToolHandler;
+    use pensum::db::Database;
+    use pensum::format::OutputFormat;
+    use pensum::paths::PathMapper;
+    use pensum::tools::ToolHandler;
+    use std::path::PathBuf;
+    use std::sync::Arc;
 
     /// Build a ToolHandler with a given FeedbackConfig.
     fn handler_with_feedback_config(fc: FeedbackConfig) -> ToolHandler {

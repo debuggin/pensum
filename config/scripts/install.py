@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Task Graph MCP Skills Installer
+Pensum Skills Installer
 
-Installs task-graph skills to a target directory (default: ~/.claude/skills/).
+Installs pensum skills to a target directory (default: ~/.claude/skills/).
 Supports custom targets for different environments.
 
 Usage:
@@ -32,12 +32,12 @@ class Result:
 
 # Skills in this suite
 SKILLS = [
-    "task-graph-basics",
-    "task-graph-coordinator",
-    "task-graph-worker",
-    "task-graph-reporting",
-    "task-graph-migration",
-    "task-graph-repair",
+    "pensum-basics",
+    "pensum-coordinator",
+    "pensum-worker",
+    "pensum-reporting",
+    "pensum-migration",
+    "pensum-repair",
 ]
 
 # Default installation target
@@ -201,7 +201,7 @@ def uninstall_all(
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Install task-graph-mcp skills",
+        description="Install pensum skills",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:

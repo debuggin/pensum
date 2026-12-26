@@ -1,26 +1,26 @@
 ---
 name: github-linking
-description: Processes for linking GitHub issues and PRs to task-graph tasks - bidirectional traceability between task-graph and GitHub
+description: Processes for linking GitHub issues and PRs to pensum tasks - bidirectional traceability between pensum and GitHub
 license: Apache-2.0
 metadata:
   version: 1.0.0
-  suite: task-graph-mcp
+  suite: pensum
   role: integration
-  requires: task-graph-basics
+  requires: pensum-basics
 ---
 
-# GitHub ↔ Task Graph Linking
+# GitHub ↔ Pensum Linking
 
-Conventions and processes for maintaining bidirectional traceability between GitHub issues/PRs and task-graph tasks.
+Conventions and processes for maintaining bidirectional traceability between GitHub issues/PRs and pensum tasks.
 
-**Prerequisite:** Understand `task-graph-basics` for tool reference.
+**Prerequisite:** Understand `pensum-basics` for tool reference.
 
 ---
 
 ## Overview
 
 ```
-GitHub                          Task Graph
+GitHub                          Pensum
 ┌──────────────┐    attach      ┌──────────────┐
 │  Issue #42   │◄──────────────►│  brave-fox    │
 │  (bug report)│  github/issue  │  (work task)  │
@@ -34,13 +34,13 @@ GitHub                          Task Graph
 └──────────────┘                └──────────────┘
 ```
 
-**Key idea:** GitHub is the external record of truth. Task-graph is the internal coordination layer. Attachments bridge them.
+**Key idea:** GitHub is the external record of truth. Pensum is the internal coordination layer. Attachments bridge them.
 
 ---
 
 ## Configuration
 
-The project config (`task-graph/config.yaml`) defines these integration primitives:
+The project config (`pensum/config.yaml`) defines these integration primitives:
 
 ### Attachment Types
 
@@ -68,7 +68,7 @@ The project config (`task-graph/config.yaml`) defines these integration primitiv
 
 ## Process 1: Link Existing Issue to New Task
 
-When a GitHub issue exists and you want to track work in task-graph:
+When a GitHub issue exists and you want to track work in pensum:
 
 ```
 # 1. Create the task
@@ -84,11 +84,11 @@ attach(
     agent=worker_id,
     task="brave-fox",
     type="github/issue",
-    content='{"repo": "Oortonaut/task-graph-mcp", "number": 1, "url": "https://github.com/Oortonaut/task-graph-mcp/issues/1"}'
+    content='{"repo": "owner/repo", "number": 1, "url": "https://github.com/owner/repo/issues/1"}'
 )
 
 # 3. (Optional) Add a comment on the GitHub issue pointing back
-#    gh issue comment 1 --body "Tracked in task-graph: brave-fox"
+#    gh issue comment 1 --body "Tracked in pensum: brave-fox"
 ```
 
 ### JSON Schema for github/issue
@@ -117,7 +117,7 @@ attach(
     agent=worker_id,
     task="brave-fox",
     type="github/pr",
-    content='{"repo": "Oortonaut/task-graph-mcp", "number": 99, "url": "https://github.com/Oortonaut/task-graph-mcp/pull/99"}'
+    content='{"repo": "owner/repo", "number": 99, "url": "https://github.com/owner/repo/pull/99"}'
 )
 ```
 
@@ -143,7 +143,7 @@ Bulk-link issues during project setup:
 
 ```
 # 1. Fetch issues via gh CLI
-#    gh issue list --repo Oortonaut/task-graph-mcp --json number,title,body,state,labels --limit 100
+#    gh issue list --repo owner/repo --json number,title,body,state,labels --limit 100
 
 # 2. For each open issue, create a linked task
 for issue in issues:
@@ -158,9 +158,9 @@ for issue in issues:
         task=task.id,
         type="github/issue",
         content=json.dumps({
-            "repo": "Oortonaut/task-graph-mcp",
+            "repo": "owner/repo",
             "number": issue.number,
-            "url": f"https://github.com/Oortonaut/task-graph-mcp/issues/{issue.number}",
+            "url": f"https://github.com/owner/repo/issues/{issue.number}",
             "labels": issue.labels
         })
     )
@@ -170,7 +170,7 @@ for issue in issues:
 
 ## Process 4: Cross-Reference Between Tasks
 
-Use the `tracks` dependency type for informational links between task-graph tasks that represent different aspects of the same GitHub issue:
+Use the `tracks` dependency type for informational links between pensum tasks that represent different aspects of the same GitHub issue:
 
 ```
 # Task A tracks the bug investigation
@@ -209,16 +209,16 @@ search(query="#42", include_attachments=true)
 ### Search by repo
 
 ```
-search(query="Oortonaut/task-graph-mcp", include_attachments=true)
+search(query="owner/repo", include_attachments=true)
 ```
 
 ---
 
 ## State Synchronization
 
-Task-graph does not auto-sync with GitHub. Use these manual conventions:
+Pensum does not auto-sync with GitHub. Use these manual conventions:
 
-| GitHub Event | Task Graph Action |
+| GitHub Event | Pensum Action |
 |--------------|-------------------|
 | Issue opened | `create()` + `attach(type="github/issue")` |
 | Issue closed | `update(task=id, state="completed")` |
@@ -235,7 +235,7 @@ Task-graph does not auto-sync with GitHub. Use these manual conventions:
 After linking a task to a GitHub issue, leave a comment on the issue for human team members:
 
 ```bash
-gh issue comment 42 --body "Tracked internally: task-graph \`brave-fox\`"
+gh issue comment 42 --body "Tracked internally: pensum \`brave-fox\`"
 ```
 
 This creates a two-way paper trail without requiring any automation.
@@ -263,9 +263,9 @@ attach(agent=worker_id, task="brave-fox", type="commit", content="abc123f")
 
 ## Label-to-Tag Mapping
 
-When importing issues, map GitHub labels to task-graph tags:
+When importing issues, map GitHub labels to pensum tags:
 
-| GitHub Label | Task Graph Tag | Category |
+| GitHub Label | Pensum Tag | Category |
 |-------------|----------------|----------|
 | `bug` | `bug` | type |
 | `enhancement` | `enhancement` | type |
@@ -281,5 +281,5 @@ Not every label needs a tag. Only map labels that affect task routing or filteri
 
 | Skill | When to Use |
 |-------|-------------|
-| `task-graph-basics` | Tool reference, task trees |
-| `task-graph-migration` | Bulk import from GitHub Issues |
+| `pensum-basics` | Tool reference, task trees |
+| `pensum-migration` | Bulk import from GitHub Issues |

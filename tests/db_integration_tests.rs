@@ -3,15 +3,15 @@
 //! These tests verify the core database operations using an in-memory SQLite database.
 //! Tests are organized by module and functionality.
 
-use std::sync::Arc;
-use task_graph_mcp::config::workflows::WorkflowsConfig;
-use task_graph_mcp::config::{
+use pensum::config::workflows::WorkflowsConfig;
+use pensum::config::{
     AppConfig, AttachmentsConfig, AutoAdvanceConfig, DependenciesConfig, FeedbackConfig, IdsConfig,
     PhasesConfig, StatesConfig, TagsConfig,
 };
-use task_graph_mcp::db::Database;
-use task_graph_mcp::db::tasks::ListTasksQuery;
-use task_graph_mcp::types::PRIORITY_DEFAULT;
+use pensum::db::Database;
+use pensum::db::tasks::ListTasksQuery;
+use pensum::types::PRIORITY_DEFAULT;
+use std::sync::Arc;
 
 /// Helper to create a fresh in-memory database for testing.
 fn setup_db() -> Database {
@@ -1886,9 +1886,9 @@ mod task_tests {
     /// to determine has_more, then truncates to limit.
     #[test]
     fn list_tasks_tool_has_more_true_when_more_results_exist() {
+        use pensum::format::OutputFormat;
+        use pensum::tools::tasks::list_tasks;
         use serde_json::json;
-        use task_graph_mcp::format::OutputFormat;
-        use task_graph_mcp::tools::tasks::list_tasks;
 
         let db = setup_db();
         let _ids = create_n_tasks(&db, 5);
@@ -1921,9 +1921,9 @@ mod task_tests {
 
     #[test]
     fn list_tasks_tool_has_more_false_at_end() {
+        use pensum::format::OutputFormat;
+        use pensum::tools::tasks::list_tasks;
         use serde_json::json;
-        use task_graph_mcp::format::OutputFormat;
-        use task_graph_mcp::tools::tasks::list_tasks;
 
         let db = setup_db();
         let _ids = create_n_tasks(&db, 5);
@@ -1956,9 +1956,9 @@ mod task_tests {
 
     #[test]
     fn list_tasks_tool_has_more_false_exact_fit() {
+        use pensum::format::OutputFormat;
+        use pensum::tools::tasks::list_tasks;
         use serde_json::json;
-        use task_graph_mcp::format::OutputFormat;
-        use task_graph_mcp::tools::tasks::list_tasks;
 
         let db = setup_db();
         let _ids = create_n_tasks(&db, 6);
@@ -1990,9 +1990,9 @@ mod task_tests {
 
     #[test]
     fn list_tasks_tool_paging_covers_all_results() {
+        use pensum::format::OutputFormat;
+        use pensum::tools::tasks::list_tasks;
         use serde_json::json;
-        use task_graph_mcp::format::OutputFormat;
-        use task_graph_mcp::tools::tasks::list_tasks;
 
         let db = setup_db();
         let ids = create_n_tasks(&db, 5);
@@ -2041,9 +2041,9 @@ mod task_tests {
 
     #[test]
     fn list_tasks_tool_no_limit_returns_all_with_has_more_false() {
+        use pensum::format::OutputFormat;
+        use pensum::tools::tasks::list_tasks;
         use serde_json::json;
-        use task_graph_mcp::format::OutputFormat;
-        use task_graph_mcp::tools::tasks::list_tasks;
 
         let db = setup_db();
         let _ids = create_n_tasks(&db, 5);
@@ -2073,9 +2073,9 @@ mod task_tests {
 
     #[test]
     fn list_tasks_tool_has_more_with_offset_in_middle() {
+        use pensum::format::OutputFormat;
+        use pensum::tools::tasks::list_tasks;
         use serde_json::json;
-        use task_graph_mcp::format::OutputFormat;
-        use task_graph_mcp::tools::tasks::list_tasks;
 
         let db = setup_db();
         let ids = create_n_tasks(&db, 10);
@@ -2109,9 +2109,9 @@ mod task_tests {
     /// Test that the tool-level list_tasks correctly reports next_offset in markdown mode.
     #[test]
     fn list_tasks_tool_markdown_shows_more_results_hint() {
+        use pensum::format::OutputFormat;
+        use pensum::tools::tasks::list_tasks;
         use serde_json::json;
-        use task_graph_mcp::format::OutputFormat;
-        use task_graph_mcp::tools::tasks::list_tasks;
 
         let db = setup_db();
         let _ids = create_n_tasks(&db, 5);
@@ -2151,9 +2151,9 @@ mod task_tests {
     /// The ready path fetches all matching tasks then applies offset in-memory via split_off.
     #[test]
     fn list_tasks_tool_offset_with_ready_path() {
+        use pensum::format::OutputFormat;
+        use pensum::tools::tasks::list_tasks;
         use serde_json::json;
-        use task_graph_mcp::format::OutputFormat;
-        use task_graph_mcp::tools::tasks::list_tasks;
 
         let db = setup_db();
         // Create 5 tasks - all are ready (pending, no deps, unclaimed)
@@ -2191,9 +2191,9 @@ mod task_tests {
     /// Test that offset with ready=true returns empty when offset exceeds total.
     #[test]
     fn list_tasks_tool_offset_exceeding_ready_results_returns_empty() {
+        use pensum::format::OutputFormat;
+        use pensum::tools::tasks::list_tasks;
         use serde_json::json;
-        use task_graph_mcp::format::OutputFormat;
-        use task_graph_mcp::tools::tasks::list_tasks;
 
         let db = setup_db();
         let _ids = create_n_tasks(&db, 3);
@@ -2227,9 +2227,9 @@ mod task_tests {
     /// With 5 ready tasks, offset=1, limit=2 => 4 remaining, return 2, has_more=true.
     #[test]
     fn list_tasks_tool_has_more_with_ready_offset() {
+        use pensum::format::OutputFormat;
+        use pensum::tools::tasks::list_tasks;
         use serde_json::json;
-        use task_graph_mcp::format::OutputFormat;
-        use task_graph_mcp::tools::tasks::list_tasks;
 
         let db = setup_db();
         let ids = create_n_tasks(&db, 5);
@@ -2289,9 +2289,9 @@ mod task_tests {
     /// Create tasks with unsatisfied blocking dependencies so they appear as blocked.
     #[test]
     fn list_tasks_tool_offset_with_blocked_path() {
+        use pensum::format::OutputFormat;
+        use pensum::tools::tasks::list_tasks;
         use serde_json::json;
-        use task_graph_mcp::format::OutputFormat;
-        use task_graph_mcp::tools::tasks::list_tasks;
 
         let db = setup_db();
         let states_config = default_states_config();
@@ -2373,9 +2373,9 @@ mod task_tests {
     /// When a blocker task is completed, it should no longer appear in blocked_by.
     #[test]
     fn list_tasks_filters_satisfied_blockers() {
+        use pensum::format::OutputFormat;
+        use pensum::tools::tasks::list_tasks;
         use serde_json::json;
-        use task_graph_mcp::format::OutputFormat;
-        use task_graph_mcp::tools::tasks::list_tasks;
 
         let db = setup_db();
         let states_config = default_states_config();
@@ -2590,9 +2590,9 @@ mod task_tests {
     /// When all blockers are completed, the [blocked by ...] annotation should not appear.
     #[test]
     fn list_tasks_markdown_hides_satisfied_blockers() {
+        use pensum::format::OutputFormat;
+        use pensum::tools::tasks::list_tasks;
         use serde_json::json;
-        use task_graph_mcp::format::OutputFormat;
-        use task_graph_mcp::tools::tasks::list_tasks;
 
         let db = setup_db();
         let states_config = default_states_config();
@@ -2722,9 +2722,9 @@ mod task_tests {
     /// Claim tasks so they appear in the claimed path, then paginate with offset.
     #[test]
     fn list_tasks_tool_offset_with_claimed_path() {
+        use pensum::format::OutputFormat;
+        use pensum::tools::tasks::list_tasks;
         use serde_json::json;
-        use task_graph_mcp::format::OutputFormat;
-        use task_graph_mcp::tools::tasks::list_tasks;
 
         let db = setup_db();
         let states_config = default_states_config();
@@ -2795,9 +2795,9 @@ mod task_tests {
     /// can use to compute the next_offset = offset + limit.
     #[test]
     fn list_tasks_tool_json_next_offset_fields() {
+        use pensum::format::OutputFormat;
+        use pensum::tools::tasks::list_tasks;
         use serde_json::json;
-        use task_graph_mcp::format::OutputFormat;
-        use task_graph_mcp::tools::tasks::list_tasks;
 
         let db = setup_db();
         let _ids = create_n_tasks(&db, 8);
@@ -2879,9 +2879,9 @@ mod task_tests {
     /// across multiple pages (not just the first page).
     #[test]
     fn list_tasks_tool_markdown_next_offset_on_second_page() {
+        use pensum::format::OutputFormat;
+        use pensum::tools::tasks::list_tasks;
         use serde_json::json;
-        use task_graph_mcp::format::OutputFormat;
-        use task_graph_mcp::tools::tasks::list_tasks;
 
         let db = setup_db();
         let _ids = create_n_tasks(&db, 10);
@@ -2916,8 +2916,8 @@ mod task_tests {
     /// This is a regression test for BUG-001 where these parameters were silently ignored.
     #[test]
     fn create_tool_stores_needed_and_wanted_tags() {
+        use pensum::tools::tasks::create;
         use serde_json::json;
-        use task_graph_mcp::tools::tasks::create;
 
         let db = setup_db();
         let app_config = default_app_config();
@@ -3717,8 +3717,8 @@ mod task_claiming_tests {
 
     #[test]
     fn update_between_two_timed_states_preserves_ownership() {
+        use pensum::config::StateDefinition;
         use std::collections::HashMap;
-        use task_graph_mcp::config::StateDefinition;
 
         let db = setup_db();
         let deps_config = default_deps_config();
@@ -3778,7 +3778,7 @@ mod task_claiming_tests {
             },
         );
 
-        let states_config = task_graph_mcp::config::StatesConfig {
+        let states_config = pensum::config::StatesConfig {
             initial: "pending".to_string(),
             disconnect_state: "pending".to_string(),
             blocking_states: vec![
@@ -7841,7 +7841,7 @@ mod attachment_tests {
     use super::*;
 
     /// Helper to create a task for attachment tests.
-    fn create_test_task(db: &Database) -> task_graph_mcp::types::Task {
+    fn create_test_task(db: &Database) -> pensum::types::Task {
         db.create_task(
             None,
             "Attachment Test".to_string(),
@@ -8307,7 +8307,7 @@ role_prompts:
         assert_eq!(assigned_task.worker_id, Some("worker-1".to_string()));
 
         // Worker claims the task
-        let result = task_graph_mcp::tools::claiming::claim(
+        let result = pensum::tools::claiming::claim(
             &db,
             &config,
             &workflows,
@@ -8421,7 +8421,7 @@ role_prompts:
         .unwrap();
 
         // Worker claims the task
-        let result = task_graph_mcp::tools::claiming::claim(
+        let result = pensum::tools::claiming::claim(
             &db,
             &config,
             &workflows,
@@ -8500,7 +8500,7 @@ role_prompts:
             .unwrap();
 
         // Worker claims directly from pending (no assignment)
-        let result = task_graph_mcp::tools::claiming::claim(
+        let result = pensum::tools::claiming::claim(
             &db,
             &config,
             &workflows,
@@ -8681,7 +8681,7 @@ mod file_contention_tests {
         .unwrap();
 
         // Worker 2 claims sibling child 2
-        let result = task_graph_mcp::tools::claiming::claim(
+        let result = pensum::tools::claiming::claim(
             &db,
             &config,
             &workflows,
@@ -8784,7 +8784,7 @@ mod file_contention_tests {
         .unwrap();
 
         // Worker 2 claims child 2
-        let result = task_graph_mcp::tools::claiming::claim(
+        let result = pensum::tools::claiming::claim(
             &db,
             &config,
             &workflows,
@@ -8892,7 +8892,7 @@ mod file_contention_tests {
         .unwrap();
 
         // Worker 2 claims child 2
-        let result = task_graph_mcp::tools::claiming::claim(
+        let result = pensum::tools::claiming::claim(
             &db,
             &config,
             &workflows,
@@ -9307,8 +9307,8 @@ mod file_contention_tests {
 
 mod update_prompts_param_tests {
     use super::*;
+    use pensum::tools::tasks;
     use serde_json::json;
-    use task_graph_mcp::tools::tasks;
 
     /// Helper: set up a DB with a registered worker and a task in "pending" status.
     /// Returns (db, worker_id, task_id).

@@ -1,6 +1,6 @@
 //! CLI subcommands for background agents.
 //!
-//! Provides CLI access to task-graph operations for background agents
+//! Provides CLI access to pensum operations for background agents
 //! that don't have MCP access. Calls the same underlying tool functions
 //! used by the MCP server.
 
@@ -52,7 +52,7 @@ impl From<CliOutputFormat> for OutputFormat {
 /// Agent subcommand arguments.
 #[derive(Args, Debug)]
 pub struct AgentArgs {
-    /// Worker ID (overrides TASK_GRAPH_WORKER_ID env var and config)
+    /// Worker ID (overrides PENSUM_WORKER_ID env var and config)
     #[arg(long, global = true)]
     pub worker_id: Option<String>,
 
@@ -1311,7 +1311,7 @@ fn run_interactive(
         }
     } else {
         // Interactive REPL
-        println!("task-graph agent interactive mode. Type 'help' for commands, 'exit' to quit.");
+        println!("pensum agent interactive mode. Type 'help' for commands, 'exit' to quit.");
         if let Some(ref worker_id) = args.worker_id {
             println!("Worker ID: {}", worker_id);
         }

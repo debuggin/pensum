@@ -1,4 +1,4 @@
-//! Schema introspection queries for the task-graph database.
+//! Schema introspection queries for the pensum database.
 
 use super::Database;
 use anyhow::Result;

@@ -1,4 +1,4 @@
-//! CLI command definitions for task-graph-mcp
+//! CLI command definitions for pensum
 //!
 //! This module defines the CLI structure using clap's derive macros.
 //! The main entry point is the `Cli` struct which contains subcommands.
@@ -29,7 +29,7 @@ pub enum UiMode {
 /// Default port for the web dashboard.
 pub const DEFAULT_UI_PORT: u16 = 31994;
 
-/// Task Graph MCP Server and CLI tools
+/// Pensum Server and CLI tools
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 pub struct Cli {
@@ -90,7 +90,7 @@ pub enum Command {
     /// Compare snapshot files or snapshot against database
     Diff(DiffArgs),
 
-    /// Migrate from deprecated .task-graph/ to task-graph/ directory
+    /// Migrate from deprecated .pensum/ to pensum/ directory
     Migrate(MigrateArgs),
 
     /// Agent commands for background workers without MCP access

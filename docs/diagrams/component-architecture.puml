@@ -2,11 +2,11 @@
 !theme plain
 skinparam backgroundColor #FEFEFE
 
-title Task Graph MCP - Component Architecture
+title Pensum - Component Architecture
 
 package "Entry Point" {
     [main.rs] as main
-    [TaskGraphServer] as server
+    [PensumServer] as server
 }
 
 package "Tool Layer" {

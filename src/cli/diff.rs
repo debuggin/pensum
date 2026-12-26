@@ -1,4 +1,4 @@
-//! Diff subcommand for task-graph CLI
+//! Diff subcommand for pensum CLI
 //!
 //! Compares snapshot files against the database or each other.
 

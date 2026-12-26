@@ -22,16 +22,16 @@ Concretely, an experiment:
 1. **Defines a hypothesis** about a coordination pattern (e.g., "hybrid push/pull achieves higher throughput than pure push").
 2. **Loads a task template** (e.g., `browser-parallel.json`) into a fresh database to create an identical workload across runs.
 3. **Configures agents** with a specific workflow, role assignments, and agent count.
-4. **Executes the workload** while the task-graph system automatically tracks state transitions, time, and cost.
+4. **Executes the workload** while the pensum system automatically tracks state transitions, time, and cost.
 5. **Collects metrics** from the database (wall-clock time, tokens, cost, blocking ratio, rework rate, etc.).
 6. **Compares results** across experiment variants (e.g., swarm vs hierarchical vs hybrid) using the same template and agent count.
 
 ### Key Design Principles
 
-- **Grounded in existing infrastructure.** The task-graph already tracks state transitions (`task_sequence`), metrics (`log_metrics`/`get_metrics`), templates (`experiments/templates/`), workflows, and export/import. The experiment framework orchestrates these existing capabilities rather than replacing them.
+- **Grounded in existing infrastructure.** The pensum already tracks state transitions (`task_sequence`), metrics (`log_metrics`/`get_metrics`), templates (`experiments/templates/`), workflows, and export/import. The experiment framework orchestrates these existing capabilities rather than replacing them.
 - **Declarative experiment definitions.** Experiments are YAML files (building on the existing `experiments/*.yaml` pattern) that declare what to run, not how to run it.
 - **Isolation via database snapshotting.** Each experiment run uses a fresh database (or a `Replace`-mode import) so runs do not contaminate each other. The existing `ImportMode::Replace` and `ImportMode::Fresh` modes support this.
-- **Automated metric extraction.** Metrics are computed from SQL queries against the task-graph database, reusing the `query` tool and `task_sequence` table that already exist.
+- **Automated metric extraction.** Metrics are computed from SQL queries against the pensum database, reusing the `query` tool and `task_sequence` table that already exist.
 
 ---
 
@@ -139,7 +139,7 @@ experiment report <result-dir>
    |     |-- Record experiment metadata as an attachment on root task
    |
 2. LAUNCH
-   |-- Start task-graph-mcp server (existing binary)
+   |-- Start pensum server (existing binary)
    |-- For each agent definition:
    |     |-- Launch agent process (e.g., `claude --task "..."`)
    |     |-- Agent calls `connect(workflow=..., tags=...)` (existing tool)
@@ -165,12 +165,12 @@ experiment report <result-dir>
    |
 5. CLEANUP
    |-- Disconnect all agents (existing disconnect tool)
-   |-- Stop task-graph server
+   |-- Stop pensum server
 ```
 
 ### 2.3 Metric Collection
 
-Metrics are collected from existing data sources in the task-graph database. No new tables or columns are needed.
+Metrics are collected from existing data sources in the pensum database. No new tables or columns are needed.
 
 #### Existing Data Sources
 
@@ -265,7 +265,7 @@ experiments/results/swarm-vs-hierarchical-001/
   comparison.json         # Machine-readable comparison data
 ```
 
-The `snapshot.json` file uses the existing `Snapshot` format from `src/export/mod.rs`, which means results are importable back into any task-graph database for further analysis.
+The `snapshot.json` file uses the existing `Snapshot` format from `src/export/mod.rs`, which means results are importable back into any pensum database for further analysis.
 
 ---
 
@@ -273,7 +273,7 @@ The `snapshot.json` file uses the existing `Snapshot` format from `src/export/mo
 
 ### 3.1 Templates
 
-The experiment framework uses templates from `experiments/templates/` and `task-graph/templates/`. Two templates already exist:
+The experiment framework uses templates from `experiments/templates/` and `pensum/templates/`. Two templates already exist:
 
 - **`browser-parallel.json`**: 22 tasks in a parallel (fan-out/fan-in) structure. Designed for swarm workflow testing with maximum concurrency.
 - **`browser-phased.json`**: 40 tasks organized by component, each with explore/design/implement/test subtasks. Designed for relay workflow testing with phase-based handoffs and `needed_tags` for role matching.
@@ -584,7 +584,7 @@ This is a design document. Implementation should proceed in phases:
 
 ### Phase 1: Runner Script (Python)
 - Implement `scripts/run_experiment.py` that reads experiment YAML
-- Template import via CLI (`task-graph import --file <template> --mode fresh`)
+- Template import via CLI (`pensum import --file <template> --mode fresh`)
 - Agent launch via subprocess
 - Polling loop for completion detection
 - Metric query execution and JSON export

@@ -2,7 +2,7 @@
 !theme plain
 skinparam backgroundColor #FEFEFE
 
-title Task Graph MCP - High-Level Architecture
+title Pensum - High-Level Architecture
 
 cloud "AI Agents" as agents {
     actor "Agent A\n(Claude)" as a1
@@ -11,12 +11,12 @@ cloud "AI Agents" as agents {
 }
 
 package "MCP Layer" as mcp {
-    component "task-graph\nMCP Server" as tg1
-    component "task-graph\nMCP Server" as tg2
-    component "task-graph\nMCP Server" as tg3
+    component "pensum\nMCP Server" as tg1
+    component "pensum\nMCP Server" as tg2
+    component "pensum\nMCP Server" as tg3
 }
 
-database "SQLite + WAL\n.task-graph/tasks.db" as db
+database "SQLite + WAL\n.pensum/tasks.db" as db
 
 a1 -down-> tg1 : stdio
 a2 -down-> tg2 : stdio

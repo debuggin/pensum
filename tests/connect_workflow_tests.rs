@@ -3,16 +3,16 @@
 //! These tests verify that the connect tool properly handles the workflow parameter,
 //! returning it in the response and storing it in the database.
 
-use serde_json::json;
-use std::path::PathBuf;
-use std::sync::Arc;
-use task_graph_mcp::config::workflows::WorkflowsConfig;
-use task_graph_mcp::config::{
+use pensum::config::workflows::WorkflowsConfig;
+use pensum::config::{
     AppConfig, AttachmentsConfig, AutoAdvanceConfig, DependenciesConfig, FeedbackConfig, IdsConfig,
     PhasesConfig, ServerPaths, StatesConfig, TagsConfig,
 };
-use task_graph_mcp::db::Database;
-use task_graph_mcp::tools::agents::{self, ConnectOptions};
+use pensum::db::Database;
+use pensum::tools::agents::{self, ConnectOptions};
+use serde_json::json;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Helper to create a fresh in-memory database for testing.
 fn setup_db() -> Database {

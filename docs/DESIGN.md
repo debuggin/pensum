@@ -1,10 +1,10 @@
-# Task Graph MCP - Design Document
+# Pensum - Design Document
 
 > **Version:** 1.0  
 > **Last Updated:** 2026-01-25  
 > **Status:** Living Document
 
-This document describes the architecture, design decisions, and implicit assumptions of the Task Graph MCP server.
+This document describes the architecture, design decisions, and implicit assumptions of the Pensum server.
 
 ---
 
@@ -24,7 +24,7 @@ This document describes the architecture, design decisions, and implicit assumpt
 
 ## Architecture Overview
 
-Task Graph MCP is a multi-agent coordination server that enables AI agents to work together on complex tasks without conflicts. It provides:
+Pensum is a multi-agent coordination server that enables AI agents to work together on complex tasks without conflicts. It provides:
 
 - **Task DAG** - Hierarchical task management with typed dependencies
 - **Atomic Claiming** - Prevents race conditions when agents claim work
@@ -36,7 +36,7 @@ Task Graph MCP is a multi-agent coordination server that enables AI agents to wo
 !theme plain
 skinparam backgroundColor #FEFEFE
 
-title Task Graph MCP - High-Level Architecture
+title Pensum - High-Level Architecture
 
 cloud "AI Agents" as agents {
     actor "Agent A\n(Claude)" as a1
@@ -45,12 +45,12 @@ cloud "AI Agents" as agents {
 }
 
 package "MCP Layer" as mcp {
-    component "task-graph\nMCP Server" as tg1
-    component "task-graph\nMCP Server" as tg2
-    component "task-graph\nMCP Server" as tg3
+    component "pensum\nMCP Server" as tg1
+    component "pensum\nMCP Server" as tg2
+    component "pensum\nMCP Server" as tg3
 }
 
-database "SQLite + WAL\n.task-graph/tasks.db" as db
+database "SQLite + WAL\n.pensum/tasks.db" as db
 
 a1 -down-> tg1 : stdio
 a2 -down-> tg2 : stdio
@@ -80,11 +80,11 @@ The server is organized into distinct layers:
 !theme plain
 skinparam backgroundColor #FEFEFE
 
-title Task Graph MCP - Component Architecture
+title Pensum - Component Architecture
 
 package "Entry Point" {
     [main.rs] as main
-    [TaskGraphServer] as server
+    [PensumServer] as server
 }
 
 package "Tool Layer" {
@@ -538,17 +538,17 @@ All paths in the system are **relative to the project root** unless they begin w
 | Path | Resolves To |
 |------|-------------|
 | `src/main.rs` | `{project_root}/src/main.rs` |
-| `.task-graph/tasks.db` | `{project_root}/.task-graph/tasks.db` |
+| `.pensum/tasks.db` | `{project_root}/.pensum/tasks.db` |
 | `docs/README.md` | `{project_root}/docs/README.md` |
 
 ### Configuration Paths
 
 ```yaml
 server:
-  db_path: .task-graph/tasks.db     # Relative to project root
-  media_dir: .task-graph/media      # Relative to project root
-  log_dir: .task-graph/logs         # Relative to project root
-  skills_dir: .task-graph/skills    # Relative to project root
+  db_path: .pensum/tasks.db     # Relative to project root
+  media_dir: .pensum/media      # Relative to project root
+  log_dir: .pensum/logs         # Relative to project root
+  skills_dir: .pensum/skills    # Relative to project root
 ```
 
 ### File Lock Paths

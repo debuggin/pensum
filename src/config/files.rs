@@ -239,7 +239,7 @@ mod tests {
     use tempfile::TempDir;
 
     fn create_test_loader(temp: &TempDir) -> ConfigLoader {
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         let user_dir = temp.path().join("user");
         std::fs::create_dir_all(&project_dir).unwrap();
         std::fs::create_dir_all(&user_dir).unwrap();
@@ -251,7 +251,7 @@ mod tests {
     #[test]
     fn test_find_file_user_priority() {
         let temp = TempDir::new().unwrap();
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         let user_dir = temp.path().join("user");
         std::fs::create_dir_all(&project_dir).unwrap();
         std::fs::create_dir_all(&user_dir).unwrap();
@@ -271,7 +271,7 @@ mod tests {
     #[test]
     fn test_find_file_project_fallback() {
         let temp = TempDir::new().unwrap();
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         let user_dir = temp.path().join("user");
         std::fs::create_dir_all(&project_dir).unwrap();
         std::fs::create_dir_all(&user_dir).unwrap();
@@ -298,7 +298,7 @@ mod tests {
     #[test]
     fn test_list_files_deduplication() {
         let temp = TempDir::new().unwrap();
-        let project_dir = temp.path().join("task-graph");
+        let project_dir = temp.path().join("pensum");
         let user_dir = temp.path().join("user");
         let project_skills = project_dir.join("skills");
         let user_skills = user_dir.join("skills");

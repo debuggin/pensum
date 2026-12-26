@@ -18,7 +18,7 @@ pub fn get_tools(prompts: &Prompts) -> Vec<Tool> {
              Attachments are indexed by (task_id, type, sequence). Each type auto-increments its own sequence.\n\n\
              For inline content: provide 'content' directly.\n\
              For file reference: provide 'file' path (existing file, will be referenced).\n\
-             For media storage: provide 'content' + 'store_as_file'=true (saves to .task-graph/media/).",
+             For media storage: provide 'content' + 'store_as_file'=true (saves to .pensum/media/).",
             json!({
                 "agent": {
                     "type": "string",
@@ -53,7 +53,7 @@ pub fn get_tools(prompts: &Prompts) -> Vec<Tool> {
                 },
                 "store_as_file": {
                     "type": "boolean",
-                    "description": "If true, store content in .task-graph/media/ instead of database"
+                    "description": "If true, store content in .pensum/media/ instead of database"
                 },
                 "mode": {
                     "type": "string",
@@ -103,7 +103,7 @@ pub fn get_tools(prompts: &Prompts) -> Vec<Tool> {
                 },
                 "delete_files": {
                     "type": "boolean",
-                    "description": "If true, also delete files from .task-graph/media/ (default: false)"
+                    "description": "If true, also delete files from .pensum/media/ (default: false)"
                 }
             }),
             vec!["agent", "task", "type"],

@@ -1,19 +1,19 @@
 ---
-name: task-graph-repair
-description: Repair utilities for task-graph-mcp - fix orphaned tasks, broken dependencies, stale claims, disconnected agents, and data inconsistencies
+name: pensum-repair
+description: Repair utilities for pensum - fix orphaned tasks, broken dependencies, stale claims, disconnected agents, and data inconsistencies
 license: Apache-2.0
 metadata:
   version: 1.0.0
-  suite: task-graph-mcp
+  suite: pensum
   role: repair
-  requires: task-graph-basics
+  requires: pensum-basics
 ---
 
-# Task Graph Repair
+# Pensum Repair
 
 Diagnose and fix common issues: orphaned tasks, broken dependencies, stale claims, disconnected agents, and data inconsistencies.
 
-**Prerequisite:** Understand `task-graph-basics` for tool reference.
+**Prerequisite:** Understand `pensum-basics` for tool reference.
 
 ---
 
@@ -185,10 +185,10 @@ create(title="Reopen: Original Title",
        description="Continuation of task X which was closed prematurely")
 
 # Option B: If custom states configured, add exit
-# (Requires config change - see task-graph-mcp docs)
+# (Requires config change - see pensum docs)
 
 # Option C: Direct DB intervention (last resort)
-# Not recommended - use task-graph tools
+# Not recommended - use pensum tools
 ```
 
 ---
@@ -376,6 +376,6 @@ attach(task=root_id, name="repair-log-{date}",
 
 | Skill | When to Use |
 |-------|-------------|
-| `task-graph-basics` | Tool reference, task trees |
-| `task-graph-reporting` | Verify data integrity |
-| `task-graph-migration` | Re-migrate if severe corruption |
+| `pensum-basics` | Tool reference, task trees |
+| `pensum-reporting` | Verify data integrity |
+| `pensum-migration` | Re-migrate if severe corruption |

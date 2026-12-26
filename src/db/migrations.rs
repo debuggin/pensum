@@ -7,7 +7,7 @@
 //! # Example
 //!
 //! ```ignore
-//! use task_graph::db::migrations::{MigrationRegistry, SchemaVersion};
+//! use pensum::db::migrations::{MigrationRegistry, SchemaVersion};
 //!
 //! let registry = MigrationRegistry::new()
 //!     .register(2, 3, migrate_v2_to_v3)

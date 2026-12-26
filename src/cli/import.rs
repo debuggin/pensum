@@ -1,4 +1,4 @@
-//! Import subcommand for task-graph CLI
+//! Import subcommand for pensum CLI
 //!
 //! Imports task data from a structured JSON export file back into
 //! the database.

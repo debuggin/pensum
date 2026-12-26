@@ -6,7 +6,7 @@
 
 ## Motivation
 
-We have five workflow configurations (solo, swarm, relay, hierarchical, push) that represent different multi-agent coordination patterns. We have opinions about when each works best, but no empirical data. This design describes how to use the existing task-graph infrastructure to run controlled experiments that measure real tradeoffs between coordination patterns.
+We have five workflow configurations (solo, swarm, relay, hierarchical, push) that represent different multi-agent coordination patterns. We have opinions about when each works best, but no empirical data. This design describes how to use the existing pensum infrastructure to run controlled experiments that measure real tradeoffs between coordination patterns.
 
 ### What We Want to Learn
 
@@ -30,7 +30,7 @@ The current codebase provides most of what an experiment system needs. Here is w
 
 Templates are Snapshot-format JSON files that define reusable task structures. They support:
 
-- **Identical starting conditions:** `instantiate_template()` creates fresh copies with new IDs, resetting all status, timestamps, and runtime fields. Two experiments can start from the exact same task graph.
+- **Identical starting conditions:** `instantiate_template()` creates fresh copies with new IDs, resetting all status, timestamps, and runtime fields. Two experiments can start from the exact same graph of tasks.
 - **ID remapping:** Every instantiation generates unique petname IDs via `remap_snapshot()`, so multiple experiment runs never collide.
 - **Parent attachment:** Entry points can be attached to a parent task, allowing an experiment root task to own all instantiated work.
 - **Extra tags:** `InstantiateOptions::with_extra_tags()` can stamp every task with an experiment identifier (e.g., `["exp-swarm-3agent-run1"]`).
@@ -83,11 +83,11 @@ An experiment compares two or more workflow configurations running the same temp
 
 #### 1a. Create the Template Project
 
-Build a representative task graph that exercises the dimensions you want to test. Export it as a template.
+Build a representative graph of tasks that exercises the dimensions you want to test. Export it as a template.
 
 ```
 # Work in a scratch database to build the template
-task-graph export --output templates/medium-feature.json
+pensum export --output templates/medium-feature.json
 ```
 
 Template design guidelines:
@@ -167,7 +167,7 @@ Each run follows this sequence:
 
 5. **Export the results:**
    ```
-   task-graph export --output results/push-vs-pull/swarm-run1.json
+   pensum export --output results/push-vs-pull/swarm-run1.json
    ```
 
 #### Isolation Between Runs
@@ -176,7 +176,7 @@ Each run should use a **fresh database** to avoid cross-contamination. The simpl
 
 ```bash
 # Set a unique DB path for each run
-TASK_GRAPH_DB_PATH=experiments/swarm-run1.db task-graph-mcp
+PENSUM_DB_PATH=experiments/swarm-run1.db pensum
 ```
 
 Alternatively, use the template system's ID remapping to run multiple experiments in one database, filtering by experiment tags in analysis. But separate databases are cleaner.
@@ -243,7 +243,7 @@ To produce meaningful comparisons, these must remain constant across experiment 
 
 | Variable | Why | How to Control |
 |----------|-----|----------------|
-| **Template project** | Same task graph structure, same dependencies, same estimates | Use `instantiate_template` from a single JSON file |
+| **Template project** | Same graph of tasks structure, same dependencies, same estimates | Use `instantiate_template` from a single JSON file |
 | **Agent count** | Same parallelism budget | Start the same number of agent processes per run |
 | **Model** | Same underlying capability | Configure all agents to use the same model and temperature |
 | **Prompt foundation** | Same base instructions | Vary only workflow-specific prompts; keep system prompts constant |
@@ -269,7 +269,7 @@ The existing infrastructure covers about 80% of what a full experiment system ne
 A CLI command or script that automates the execute phase:
 
 ```bash
-task-graph experiment run --manifest experiments/push-vs-pull.yaml
+pensum experiment run --manifest experiments/push-vs-pull.yaml
 ```
 
 This would:
@@ -281,7 +281,7 @@ This would:
 - Export results
 - Repeat for each configuration and run
 
-**Scope:** Shell script or Rust CLI subcommand. The task-graph binary already has a CLI (`src/cli/mod.rs`) that could host an `experiment` subcommand.
+**Scope:** Shell script or Rust CLI subcommand. The pensum binary already has a CLI (`src/cli/mod.rs`) that could host an `experiment` subcommand.
 
 **Complexity:** Medium. The core logic (instantiate + export) exists. The orchestration (starting servers, waiting for completion) is new.
 
@@ -290,7 +290,7 @@ This would:
 A script that reads exported snapshots and computes the metrics table from Phase 3.
 
 ```bash
-task-graph experiment analyze --results-dir results/push-vs-pull/
+pensum experiment analyze --results-dir results/push-vs-pull/
 ```
 
 Output: A comparison table (markdown or CSV) with one row per configuration, columns for each metric.
@@ -315,7 +315,7 @@ These should be checked into `templates/` and documented. They need specialist t
 
 **Scope:** JSON files created by hand or exported from real projects.
 
-**Complexity:** Low. Just careful task graph design.
+**Complexity:** Low. Just careful graph of tasks design.
 
 ### Medium Priority (Improves Experiment Quality)
 
@@ -453,7 +453,7 @@ The experiment system works if:
 
 ## Summary
 
-The task-graph system already has the three pillars needed for experiments:
+The pensum system already has the three pillars needed for experiments:
 
 1. **Templates** provide identical starting conditions (control)
 2. **Workflows** provide the coordination patterns to compare (independent variable)

@@ -132,5 +132,5 @@ gates:
 # - Task ID reference: "Task: <id>" for linking to full reasoning
 #
 # The two reasoning channels serve different purposes:
-# - Attachments: detailed, structured, searchable within task-graph
+# - Attachments: detailed, structured, searchable within pensum
 # - Commits: permanent Git history, visible in blame/log, travels with code

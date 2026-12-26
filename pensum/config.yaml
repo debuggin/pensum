@@ -9,7 +9,7 @@ dependencies:
     tracks:
       display: horizontal
       blocks: none
-      # Informational link: task-graph task tracks an external item
+      # Informational link: pensum task tracks an external item
       # Usage: link(from="task-id", to="github-issue-task", type="tracks")
 
 attachments:

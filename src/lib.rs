@@ -1,4 +1,4 @@
-//! Task Graph MCP Server Library
+//! Pensum Server Library
 //!
 //! This module exports the core components for testing and integration.
 

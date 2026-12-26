@@ -1,4 +1,4 @@
--- Task Graph MCP Server - Initial Schema
+-- Pensum Server - Initial Schema
 
 -- Workers (session-based agents)
 CREATE TABLE workers (

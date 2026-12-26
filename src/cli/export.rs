@@ -1,4 +1,4 @@
-//! Export subcommand for task-graph CLI
+//! Export subcommand for pensum CLI
 //!
 //! Exports the task database to a structured JSON format that can be
 //! version-controlled, diffed, and re-imported.

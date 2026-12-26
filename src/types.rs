@@ -1,4 +1,4 @@
-//! Core types for the Task Graph MCP Server.
+//! Core types for the Pensum Server.
 
 use chrono::SecondsFormat;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -194,7 +194,7 @@ pub fn clamp_priority(p: Priority) -> Priority {
     p.clamp(0, 10)
 }
 
-/// A task in the task graph.
+/// A task in the graph of tasks.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Task {
     pub id: String,
@@ -524,7 +524,7 @@ pub struct TaskSummary {
     pub current_thought: Option<String>,
 }
 
-/// Result of scanning the task graph from a starting task.
+/// Result of scanning the graph of tasks from a starting task.
 /// Contains tasks organized by traversal direction.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanResult {

@@ -1,4 +1,4 @@
-# Task Graph MCP Skills Installer (PowerShell wrapper)
+# Pensum Skills Installer (PowerShell wrapper)
 #
 # Usage:
 #   .\install.ps1                    # Install to ~/.claude/skills/
