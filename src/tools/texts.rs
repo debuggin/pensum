@@ -241,7 +241,7 @@ pub fn all(config: &Config) -> Vec<Tool> {
                 (
                     "give_back",
                     text(
-                        "You stop here and others can take it: what was done, what it showed, what is left. It stands with the comments, so no comment beside it",
+                        "You stop here and others can take it: what was done, what it showed, what is left. This is itself the comment that others will read",
                     ),
                 ),
             ],
@@ -265,7 +265,7 @@ pub fn all(config: &Config) -> Vec<Tool> {
             "complete",
             false,
             &format!(
-                "The work is done and shown, whoever claimed it. {}. If something of it is not shown yet, say so with comment instead.",
+                "The work is done and shown, whoever claimed it. {}. Whoever reads it as completed relies on all of it being shown; what is still open is told with comment.",
                 sentence(&kinds(config, &states.done))
             ),
             complete,
@@ -274,7 +274,7 @@ pub fn all(config: &Config) -> Vec<Tool> {
         tool(
             "close",
             false,
-            "The item is not needed any more. Work that was done is completed instead.",
+            "The item is not needed any more. Work that was done has its end in complete.",
             vec![("id", id()), ("reason", text("Why it is not needed"))],
             &["id", "reason"],
         ),
