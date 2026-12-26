@@ -6,6 +6,7 @@ pub mod claiming;
 pub mod deps;
 pub mod history;
 pub mod search;
+pub mod snapshot;
 pub mod tasks;
 
 use crate::config::Config;
@@ -34,6 +35,7 @@ impl ToolHandler {
             attachments::get_tools(),
             search::get_tools(),
             history::get_tools(&self.config.states),
+            snapshot::get_tools(),
         ]
         .concat()
     }
@@ -68,6 +70,9 @@ impl ToolHandler {
             "search" => search::search(db, args),
             "task_history" => history::task_history(db, &config.states, args),
             "project_history" => history::project_history(db, args),
+
+            "export" => snapshot::export(db, &config.export_dir, args),
+            "import" => snapshot::import(db, &config.export_dir, args),
 
             _ => Err(ToolError::unknown_tool(name).into()),
         }

@@ -6,6 +6,7 @@
 # Where the database, the contents kept as files, and the exports go. Relative to the folder the server starts in.
 db_path: data/pensum.db
 media_dir: data/media
+export_dir: data/exports
 
 # The states of a task. `exits` are the states it may go to next; a state without exits is final. In a state with
 # `timed: true` a worker holds the task: going there claims it. `blocking_states` are not done yet: what waits for a

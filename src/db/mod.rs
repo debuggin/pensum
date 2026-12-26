@@ -5,6 +5,7 @@ pub mod attachments;
 pub mod deps;
 pub mod history;
 pub mod search;
+pub mod snapshot;
 pub mod tasks;
 
 use anyhow::Result;

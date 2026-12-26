@@ -18,6 +18,7 @@ pub const CONFIG_PATH_VAR: &str = "PENSUM_CONFIG_PATH";
 pub struct Config {
     pub db_path: PathBuf,
     pub media_dir: PathBuf,
+    pub export_dir: PathBuf,
     pub states: StatesConfig,
     pub dependencies: DependenciesConfig,
     pub gates: BTreeMap<String, Vec<GateDefinition>>,
