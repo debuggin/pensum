@@ -39,6 +39,7 @@ only those tools are listed. An MCP client is told:
 
 Every change has an author: a runner, a model and a conversation. The program an agent runs in tells them by itself, so
 nobody sets anything for a single agent, and an agent that another one started is another author.
+[deploy/install.sh](deploy/README.md#put-it-into-the-agents) puts all that follows into the settings of each.
 
 - **Codex** sends all of it with each call. It shows an agent the tools from the start only with this in its
   `config.toml`: `[features.code_mode]` and below it `direct_only_tool_namespaces = ["mcp__pensum"]`.

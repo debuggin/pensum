@@ -1,11 +1,14 @@
 # Pensum in a container
 
-The scripts run on the Docker host, in Linux. No container mounts a folder of the host.
+The scripts run on the Docker host, in Linux, but `install.sh`, which runs where the agents do. No container mounts a
+folder of the host.
 
 | File | What it does |
 |---|---|
 | `build.sh COMMIT` | Fetches that commit from the remote, runs its tests, and builds the image `pensum:<first 12 characters of the commit>` |
 | `run.sh IMAGE [VOLUME]` | Starts the container `pensum`, reached at `http://127.0.0.1:8770/mcp` from this machine only |
+| `install.sh` | Puts the server into every agent on this machine, or takes it out, and makes each agent call it |
+| `agents.py` | What `install.sh` runs; it knows no server by itself, so other servers are put in with it too |
 | `backup.sh` | Backs up the store while the server works, checks the backup, and keeps the ten newest |
 | `verify.sh BACKUP` | Starts a server of its own on a backup and asks it; `backup.sh` calls it |
 | `retention.sh` | Deletes the backups beyond the ten newest that passed; `backup.sh` calls it |
@@ -34,6 +37,34 @@ An image with newer tables brings the store to them when it starts. Before that 
 as `pensum.tables-<version>.db`, so three times the size of the store has to be free. When something would be lost or
 the container is stopped on the way, the store stays as it was. An older image refuses a store with newer tables; to go
 back, restore a backup. The copy stays until you remove it.
+
+## Put it into the agents
+
+```
+sh install.sh            says what would change in which file, and changes nothing
+sh install.sh put        changes it, then makes each agent call the server and says which was answered
+sh install.sh out        takes it out again
+sh install.sh ask        only makes each agent call
+```
+
+It needs Python 3.11 or newer and `PENSUM_TOKEN` in the environment, set for good and for all programs of the user
+(on Windows `setx PENSUM_TOKEN <secret>`; what is running already does not see it). It finds each account of Claude Code
+(`~/.claude`, `~/.claude-<name>`), Codex and Antigravity, and names those that are not there. Everything else in their
+files stays as it is, and a file whose form it doesn't know is left alone with the reason. Said twice it changes nothing.
+The file as it was before the first change stays beside it as `<file>.before-pensum`.
+
+Other servers are put in by the same `agents.py`: their own `install.sh` takes it from the clone of Pensum that lies
+beside theirs (`../pensum`).
+
+| Agent | File | Entry | Token |
+|---|---|---|---|
+| Claude Code, each account | `.claude.json` | `mcpServers.pensum` | from the environment |
+| | `settings.json` | the hook with the matcher `mcp__pensum__.*` | from the environment |
+| Codex | `config.toml` | `[mcp_servers.pensum]`, and `mcp__pensum` in the list `direct_only_tool_namespaces` | from the environment |
+| Antigravity | `~/.gemini/config/mcp_config.json` | `mcpServers.pensum` | in the file; it takes no variable there |
+
+When it takes the place of another server, `sh install.sh put <name of that one>` takes the entries of that one out, also
+those in the `.mcp.json` of projects that Claude Code knows. A session that is running sees the change when it starts anew.
 
 ## Back up
 
