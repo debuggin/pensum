@@ -16,9 +16,9 @@ pub struct Lying {
 const SHOWN: usize = 160;
 
 impl Database {
-    /// The unfinished items this caller holds, and those it holds or made in which somebody else said something, or let
-    /// go of the work, after the caller's own last word there. The newest of each first; what is said comes before
-    /// what is only held.
+    /// The unfinished items this caller holds, and those it holds, made, changed or spoke in, in which somebody else said
+    /// something, or let go of the work, after the caller's own last word there. So an answer comes back to who asked,
+    /// also in an item that another one made. The newest of each first; what is said comes before what is only held.
     pub fn mine(&self, me: &Author) -> Result<Vec<Lying>> {
         let states = &self.config.states;
         // An agent is the same whatever model it runs on.
@@ -37,7 +37,8 @@ impl Database {
         let found: Vec<(i64, Option<i64>, Option<i64>, bool)> = rows(
             &self.conn,
             "WITH own(n) AS (
-                 SELECT item FROM history WHERE author IN (SELECT value FROM json_each(?1)) AND what = 'created' AND item IS NOT NULL
+                 SELECT item FROM history WHERE author IN (SELECT value FROM json_each(?1)) AND item IS NOT NULL
+                 UNION SELECT item FROM comments WHERE author IN (SELECT value FROM json_each(?1))
                  UNION SELECT number FROM items WHERE holder IN (SELECT value FROM json_each(?1))),
              last AS (
                  SELECT i.number, i.holder IN (SELECT value FROM json_each(?1)) AS held,

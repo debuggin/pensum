@@ -37,7 +37,13 @@ pub(super) struct Step {
 pub(super) const NOW: Tables = Tables {
     schema: include_str!("schema.sql"),
     first: 8,
-    steps: &[],
+    steps: &[
+        // An index more: comments_author. The rows stay as they are.
+        Step {
+            sql: "",
+            changes: &[],
+        },
+    ],
 };
 
 impl Tables<'_> {

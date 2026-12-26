@@ -15,7 +15,7 @@ use std::time::Duration;
 
 /// Every index of the tables, with one of the questions it is there for. An index that is not here is one too many; one
 /// that no question uses is as good as taken away.
-const INDEXES: [&str; 17] = [
+const INDEXES: [&str; 18] = [
     "sqlite_autoindex_authors_1", // the number of who makes a change; all of a conversation
     "sqlite_autoindex_projects_1", // a project by its name
     "sqlite_autoindex_items_1",   // an item by its short id
@@ -31,6 +31,7 @@ const INDEXES: [&str; 17] = [
     "sqlite_autoindex_memories_2", // the memories of a project
     "memories_memory",            // what names a memory
     "sqlite_autoindex_comments_1", // the comments of an item
+    "comments_author",            // what somebody spoke in
     "history_item",               // the changes of an item; the reason of its state
     "history_author",             // what an author made
 ];

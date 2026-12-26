@@ -90,6 +90,8 @@ CREATE TABLE comments (
     text TEXT NOT NULL CHECK (text <> ''),
     UNIQUE (item, number) -- the comments of an item
 ) STRICT;
+-- The items somebody spoke in.
+CREATE INDEX comments_author ON comments(author, item);
 
 -- What an item means, as the numbers the model makes from its title and texts, and the way they were made.
 CREATE TABLE vectors (

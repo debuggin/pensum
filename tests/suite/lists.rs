@@ -1,7 +1,7 @@
 //! What find and next show.
 
 use crate::common::{Caller, agent, titles};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::time::Duration;
 
 /// An epic with a task in each state and an open bug.
@@ -313,4 +313,28 @@ fn next_says_so_when_nothing_can_start() {
         shown.contains("Nothing in Alpha") && shown.contains("1 item;"),
         "{shown}"
     );
+}
+
+#[test]
+fn an_answer_comes_back_to_who_only_spoke_or_changed_something() {
+    let maker = Caller::new();
+    let epic = maker.make("epic", "e", "Alpha");
+    let (asked, changed) = (
+        maker.make("task", "asked", &epic),
+        maker.make("task", "changed", &epic),
+    );
+    let as_other = |tool: &str, args: Value| maker.call_as(&other(), tool, args).unwrap();
+    as_other("comment", json!({ "id": asked, "text": "which colour?" }));
+    as_other("change", json!({ "id": changed, "priority": 0 }));
+    assert!(!as_other("next", json!({})).contains("Yours"));
+    later();
+    maker.ok("comment", json!({ "id": asked, "text": "green" }));
+    maker.ok(
+        "comment",
+        json!({ "id": changed, "text": "why so urgent?" }),
+    );
+    let shown = as_other("next", json!({}));
+    for answer in ["says: green", "says: why so urgent?"] {
+        assert!(shown.contains(answer), "{answer} is not in {shown}");
+    }
 }
