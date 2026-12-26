@@ -25,7 +25,7 @@ def backup(database, copy):
         sys.exit("backup: the copy is damaged")
     if target.execute("PRAGMA foreign_key_check").fetchall():
         sys.exit("backup: the copy names rows it does not hold")
-    tasks = target.execute("SELECT count(*) FROM tasks").fetchone()[0]
+    items = target.execute("SELECT count(*) FROM items").fetchone()[0]
     target.close()
     with open(part, "rb+") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
@@ -33,7 +33,7 @@ def backup(database, copy):
     with open(copy + ".sha256", "w", encoding="ascii", newline="\n") as f:
         f.write(f"{digest}  {os.path.basename(copy)}\n")
     os.rename(part, copy)
-    print(f"backup: {copy}, {tasks} tasks, {os.path.getsize(copy)} bytes")
+    print(f"backup: {copy}, {items} items, {os.path.getsize(copy)} bytes")
 
 
 def ask(database, url, token):
@@ -49,22 +49,23 @@ def ask(database, url, token):
 
     for _ in range(100):  # the server was started a moment ago
         try:
-            total = call("status_summary")["total"]
+            projects = call("projects")["projects"]
             break
         except OSError:
             time.sleep(0.1)
     else:
         sys.exit("verify: the server does not answer")
     db = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
-    held = db.execute("SELECT count(*) FROM live_tasks").fetchone()[0]
+    total = sum(call("summary", project=project["name"])["total"] for project in projects)
+    held = db.execute("SELECT count(*) FROM items").fetchone()[0]
     if total != held:
-        sys.exit(f"verify: the server counts {total} tasks, its database holds {held}")
-    newest = db.execute("SELECT id, title, status FROM live_tasks ORDER BY updated_at DESC, id LIMIT 1").fetchone()
+        sys.exit(f"verify: the server counts {total} items, its database holds {held}")
+    newest = db.execute("SELECT id, title, state FROM items ORDER BY number DESC LIMIT 1").fetchone()
     if newest:
-        task = call("get", task=newest[0])
-        if (task["id"], task["title"], task["status"]) != newest:
-            sys.exit(f"verify: the server shows {task}, its database holds {newest}")
-    print(f"verify: a server on the backup answers, {total} tasks")
+        item = call("get", id=newest[0])
+        if (item["id"], item["title"], item["state"]) != newest:
+            sys.exit(f"verify: the server shows {item}, its database holds {newest}")
+    print(f"verify: a server on the backup answers, {total} items")
 
 
 if __name__ == "__main__":

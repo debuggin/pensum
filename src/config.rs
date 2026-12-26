@@ -1,11 +1,14 @@
 //! The settings: one file, checked when the server starts.
 //!
 //! The defaults stand in `config/pensum.yaml`, which is built into the program. A file named in
-//! `PENSUM_CONFIG_PATH` replaces the sections it contains.
+//! `PENSUM_CONFIG_PATH` replaces the sections it contains. The file gives the names; what the program does with a
+//! link or a state follows from the part it plays there.
 
-use anyhow::{Context, Result, anyhow, bail};
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use crate::error::ToolError;
+use anyhow::{Context, Result, anyhow};
+use indexmap::IndexMap;
+use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -14,21 +17,157 @@ const BUILT_IN: &str = include_str!("../config/pensum.yaml");
 /// Names the file with the settings that differ from the built-in ones.
 pub const CONFIG_PATH_VAR: &str = "PENSUM_CONFIG_PATH";
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// What an item has whatever its kind, the arguments beside it, and the columns the search table keeps for itself. No
+/// field or link can bear one of these names.
+const TAKEN: [&str; 28] = [
+    "id",
+    "ids",
+    "long_id",
+    "kind",
+    "title",
+    "state",
+    "priority",
+    "own_priority",
+    "priority_from",
+    "project",
+    "memories",
+    "claimed_by",
+    "blocked_by",
+    "reason",
+    "force",
+    "comments",
+    "ready",
+    "blocked",
+    "memory",
+    "limit",
+    "offset",
+    "rank",
+    "rowid",
+    "claimed",
+    "recursive",
+    "author",
+    "can_start_now",
+    "finished_with_it",
+];
+
+#[derive(Debug, Clone)]
 pub struct Config {
     pub listen: SocketAddr,
     pub db_path: PathBuf,
     pub export_dir: PathBuf,
-    pub states: StatesConfig,
-    pub dependencies: DependenciesConfig,
-    pub gates: BTreeMap<String, Vec<GateDefinition>>,
-    pub attachments: AttachmentsConfig,
+    pub kinds: IndexMap<String, Kind>,
+    pub links: Links,
+    pub states: States,
+    /// What each level means; the smallest is the most urgent.
+    pub priorities: BTreeMap<i64, String>,
+    pub gates: Vec<Gate>,
 }
+
+/// The file as it is written: every section may be left out.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sections {
+    listen: Option<SocketAddr>,
+    db_path: Option<PathBuf>,
+    export_dir: Option<PathBuf>,
+    kinds: Option<IndexMap<String, Kind>>,
+    links: Option<Links>,
+    states: Option<States>,
+    priorities: Option<BTreeMap<i64, String>>,
+    gates: Option<Vec<Gate>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kind {
+    pub help: String,
+    /// The kinds that can stand in one of this kind. None: the kind is work.
+    #[serde(default)]
+    pub holds: Vec<String>,
+    pub fields: IndexMap<String, Field>,
+}
+
+impl Kind {
+    /// Whether it only organises others and has no work of its own.
+    pub fn organises(&self) -> bool {
+        !self.holds.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Field {
+    /// What it tells. A field of another kind with the same word is the counterpart of this one.
+    pub about: String,
+    pub help: String,
+    /// Whether it holds several single words instead of a text.
+    #[serde(default)]
+    pub list: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Links {
+    /// From an item to what must be finished before it can start.
+    pub order: Link,
+    /// From an item to the one it stands in.
+    pub place: Link,
+}
+
+/// The name of a link, and what it is called from its other end.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Link {
+    pub name: String,
+    pub back: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct States {
+    /// The state of a new item.
+    pub new: String,
+    /// The state in which somebody works on it.
+    pub held: String,
+    /// Finished, and done.
+    pub done: String,
+    /// Finished, because it is not needed.
+    pub dropped: String,
+    /// Every state, with those an item may go to next.
+    pub ways: IndexMap<String, Vec<String>>,
+}
+
+impl States {
+    pub fn names(&self) -> Vec<&str> {
+        self.ways.keys().map(String::as_str).collect()
+    }
+
+    pub fn is_finished(&self, state: &str) -> bool {
+        state == self.done || state == self.dropped
+    }
+
+    pub fn ways_from(&self, state: &str) -> &[String] {
+        self.ways.get(state).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// What an item of these kinds must have to go into a state.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gate {
+    pub state: String,
+    pub kinds: Vec<String>,
+    /// Fields of the kind, or `reason`.
+    pub needs: Vec<String>,
+    pub why: String,
+}
+
+/// The reason given with a change, as a gate asks for it.
+pub const REASON: &str = "reason";
 
 impl Default for Config {
     fn default() -> Self {
-        serde_yaml::from_str(BUILT_IN).expect("the built-in settings are valid")
+        Self::from_text("").expect("the built-in settings are valid")
     }
 }
 
@@ -42,295 +181,354 @@ impl Config {
 
     pub fn from_file(path: &Path) -> Result<Self> {
         let named = || format!("settings file {}", path.display());
-        let own: serde_yaml::Mapping =
-            serde_yaml::from_str(&std::fs::read_to_string(path).with_context(named)?)
-                .with_context(named)?;
-        let mut all: serde_yaml::Mapping = serde_yaml::from_str(BUILT_IN)?;
-        all.extend(own);
-        let config: Self =
-            serde_yaml::from_value(serde_yaml::Value::Mapping(all)).with_context(named)?;
-        config.validate().with_context(named)?;
+        let text = std::fs::read_to_string(path).with_context(named)?;
+        Self::from_text(&text).with_context(named)
+    }
+
+    /// The built-in settings with the sections this text has in place of theirs.
+    pub fn from_text(text: &str) -> Result<Self> {
+        // Read as plain YAML first: that refuses a name that stands twice, of which the last would count otherwise.
+        serde_yaml::from_str::<serde_yaml::Value>(text)?;
+        // An empty text, or one of comments only, changes nothing.
+        let own: Sections = serde_yaml::from_str::<Option<Sections>>(text)?.unwrap_or_default();
+        let base: Sections = serde_yaml::from_str(BUILT_IN)?;
+        fn section<T>(own: Option<T>, built_in: Option<T>) -> T {
+            own.or(built_in)
+                .expect("the built-in settings have every section")
+        }
+        let config = Self {
+            listen: section(own.listen, base.listen),
+            db_path: section(own.db_path, base.db_path),
+            export_dir: section(own.export_dir, base.export_dir),
+            kinds: section(own.kinds, base.kinds),
+            links: section(own.links, base.links),
+            states: section(own.states, base.states),
+            priorities: section(own.priorities, base.priorities),
+            gates: section(own.gates, base.gates),
+        };
+        config.check().map_err(|wrong| wrong.at_its_line(text))?;
         Ok(config)
     }
 
-    pub fn validate(&self) -> Result<()> {
-        self.states.validate()?;
-        self.dependencies.validate()?;
-        for key in self.gates.keys() {
-            match key.split_once(':') {
-                Some(("status", state)) if self.states.is_valid_state(state) => {}
-                Some(("tag", tag)) if !tag.is_empty() => {}
-                _ => bail!("gate '{key}' is neither status:<defined state> nor tag:<tag>"),
+    fn check(&self) -> Result<(), Wrong> {
+        self.check_kinds()?;
+        self.check_links()?;
+        self.check_states()?;
+        if self.priorities.is_empty() {
+            return Err(Wrong::new(&["priorities"], "", "there is no priority"));
+        }
+        self.check_gates()
+    }
+
+    fn check_kinds(&self) -> Result<(), Wrong> {
+        for (name, kind) in &self.kinds {
+            let wrong = |keys: &[&str], word: &str, why: String| {
+                Err(Wrong::new(
+                    &[&["kinds", name.as_str()], keys].concat(),
+                    word,
+                    why,
+                ))
+            };
+            if !is_name(name) {
+                return wrong(&[], "", not_a_name(name));
+            }
+            if let Some(held) = kind.holds.iter().find(|k| !self.kinds.contains_key(*k)) {
+                return wrong(
+                    &["holds"],
+                    held,
+                    format!("'{name}' holds '{held}', which is no kind"),
+                );
+            }
+            for (field, definition) in &kind.fields {
+                let at = ["fields", field.as_str()];
+                if !is_name(field) {
+                    return wrong(&at, "", not_a_name(field));
+                }
+                if TAKEN.contains(&field.as_str()) {
+                    return wrong(
+                        &at,
+                        "",
+                        format!("'{field}' cannot be a field: every item has that already"),
+                    );
+                }
+                let same = self.kinds.values().filter_map(|k| k.fields.get(field));
+                if same.into_iter().any(|other| other.list != definition.list) {
+                    return wrong(
+                        &at,
+                        "",
+                        format!("'{field}' is a list in one kind and a text in another"),
+                    );
+                }
+            }
+        }
+        for organises in [true, false] {
+            if !self.kinds.values().any(|k| k.organises() == organises) {
+                let sort = if organises {
+                    "holds others"
+                } else {
+                    "is work and holds none"
+                };
+                return Err(Wrong::new(
+                    &["kinds"],
+                    "",
+                    format!("there is no kind that {sort}"),
+                ));
             }
         }
         Ok(())
     }
 
-    /// The gates a task has to pass to leave its state.
-    pub fn exit_gates(&self, status: &str, tags: &[String]) -> Vec<&GateDefinition> {
-        std::iter::once(format!("status:{status}"))
-            .chain(tags.iter().map(|tag| format!("tag:{tag}")))
-            .filter_map(|key| self.gates.get(&key))
-            .flatten()
-            .collect()
-    }
-}
-
-/// The states of a task and the ways between them.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StatesConfig {
-    /// The state of a new task.
-    pub initial: String,
-    /// The state a task goes back to when its worker disconnects.
-    pub disconnect_state: String,
-    /// The states in which a task is not done: what waits for it cannot start.
-    pub blocking_states: Vec<String>,
-    pub definitions: BTreeMap<String, StateDefinition>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StateDefinition {
-    /// The states a task may go to next.
-    pub exits: Vec<String>,
-    /// Whether a worker holds the task in this state.
-    #[serde(default)]
-    pub timed: bool,
-}
-
-impl StatesConfig {
-    pub fn is_valid_state(&self, state: &str) -> bool {
-        self.definitions.contains_key(state)
-    }
-
-    pub fn is_valid_transition(&self, from: &str, to: &str) -> bool {
-        self.exits(from).iter().any(|exit| exit == to)
-    }
-
-    pub fn is_timed_state(&self, state: &str) -> bool {
-        self.definitions.get(state).is_some_and(|d| d.timed)
-    }
-
-    pub fn is_blocking_state(&self, state: &str) -> bool {
-        self.blocking_states.iter().any(|s| s == state)
-    }
-
-    pub fn state_names(&self) -> Vec<&str> {
-        self.definitions.keys().map(String::as_str).collect()
-    }
-
-    pub fn exits(&self, state: &str) -> &[String] {
-        self.definitions.get(state).map_or(&[], |d| &d.exits)
-    }
-
-    pub fn timed_state_names(&self) -> Vec<&str> {
-        self.names_where(|d| d.timed)
-    }
-
-    pub fn untimed_state_names(&self) -> Vec<&str> {
-        self.names_where(|d| !d.timed)
-    }
-
-    fn names_where(&self, wanted: impl Fn(&StateDefinition) -> bool) -> Vec<&str> {
-        self.definitions
-            .iter()
-            .filter(|(_, d)| wanted(d))
-            .map(|(name, _)| name.as_str())
-            .collect()
-    }
-
-    /// The state a claim leads to: the first exit of the initial state in which a worker holds the task.
-    pub fn claim_state(&self) -> Result<&str> {
-        self.exits(&self.initial)
-            .iter()
-            .find(|exit| self.is_timed_state(exit))
-            .map(String::as_str)
-            .ok_or_else(|| {
-                anyhow!(
-                    "no timed state can be reached from the initial state '{}', so nothing could be claimed",
-                    self.initial
-                )
-            })
-    }
-
-    pub fn validate(&self) -> Result<()> {
-        let exits = self.definitions.values().flat_map(|d| &d.exits);
-        for state in [&self.initial, &self.disconnect_state]
-            .into_iter()
-            .chain(&self.blocking_states)
-            .chain(exits)
-        {
-            if !self.is_valid_state(state) {
-                bail!("state '{state}' is named but not defined");
-            }
+    fn check_links(&self) -> Result<(), Wrong> {
+        let Links { order, place } = &self.links;
+        let mut seen = BTreeSet::new();
+        for (part, key, name) in [
+            ("order", "name", &order.name),
+            ("order", "back", &order.back),
+            ("place", "name", &place.name),
+            ("place", "back", &place.back),
+        ] {
+            let taken = TAKEN.contains(&name.as_str())
+                || self.kinds.values().any(|k| k.fields.contains_key(name));
+            let why = if !is_name(name) {
+                not_a_name(name)
+            } else if taken || !seen.insert(name) {
+                format!("'{name}' is the name of something else already")
+            } else {
+                continue;
+            };
+            return Err(Wrong::new(&["links", part, key], "", why));
         }
-        if self.is_timed_state(&self.disconnect_state) {
-            bail!(
-                "disconnect_state '{}' must not be a timed state",
-                self.disconnect_state
-            );
-        }
-        self.claim_state()?;
         Ok(())
     }
-}
 
-/// The types of links between tasks.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(transparent)]
-pub struct DependenciesConfig {
-    pub definitions: BTreeMap<String, DependencyDefinition>,
-}
+    fn check_states(&self) -> Result<(), Wrong> {
+        let states = &self.states;
+        let parts = [
+            ("new", &states.new),
+            ("held", &states.held),
+            ("done", &states.done),
+            ("dropped", &states.dropped),
+        ];
+        let mut seen = BTreeSet::new();
+        for (part, state) in parts {
+            let why = if !states.ways.contains_key(state) {
+                format!("the state '{state}' is not in 'ways'")
+            } else if !seen.insert(state) {
+                format!("the state '{state}' plays two parts")
+            } else {
+                continue;
+            };
+            return Err(Wrong::new(&["states", part], "", why));
+        }
+        for (from, to) in &states.ways {
+            if let Some(unknown) = to.iter().find(|s| !states.ways.contains_key(*s)) {
+                return Err(Wrong::new(
+                    &["states", "ways", from],
+                    unknown,
+                    format!("'{from}' leads to '{unknown}', which is no state"),
+                ));
+            }
+        }
+        // What organises others goes from the first state to a finished one when all it holds is finished.
+        for (from, to) in [
+            (&states.new, &states.held),
+            (&states.new, &states.done),
+            (&states.new, &states.dropped),
+            (&states.held, &states.done),
+        ] {
+            if !states.ways_from(from).contains(to) {
+                return Err(Wrong::new(
+                    &["states", "ways", from],
+                    "",
+                    format!("no way leads from '{from}' to '{to}'"),
+                ));
+            }
+        }
+        Ok(())
+    }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DependencyDefinition {
-    pub display: DependencyDisplay,
-    pub blocks: BlockTarget,
-}
+    fn check_gates(&self) -> Result<(), Wrong> {
+        for (number, gate) in self.gates.iter().enumerate() {
+            let wrong = |word: &str, why: String| {
+                Err(Wrong {
+                    entry: Some(number),
+                    ..Wrong::new(&["gates"], word, why)
+                })
+            };
+            if !self.states.ways.contains_key(&gate.state) {
+                return wrong(&gate.state, format!("'{}' is no state", gate.state));
+            }
+            for kind in &gate.kinds {
+                let Some(definition) = self.kinds.get(kind) else {
+                    return wrong(kind, format!("'{kind}' is no kind"));
+                };
+                let known =
+                    |need: &&String| *need == REASON || definition.fields.contains_key(*need);
+                if let Some(need) = gate.needs.iter().find(|need| !known(need)) {
+                    return wrong(
+                        need,
+                        format!("a gate asks a {kind} for '{need}', which it does not have"),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DependencyDisplay {
-    /// Between tasks of the same level.
-    Horizontal,
-    /// From a parent to its child.
-    Vertical,
-}
-
-/// What a link holds up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BlockTarget {
-    None,
-    Start,
-    Completion,
-}
-
-impl DependenciesConfig {
-    pub fn get_definition(&self, dep_type: &str) -> Result<&DependencyDefinition> {
-        self.definitions.get(dep_type).ok_or_else(|| {
-            anyhow!(
-                "Invalid dependency type '{}'. Valid types: {:?}",
-                dep_type,
-                self.dep_type_names()
+    pub fn kind(&self, name: &str) -> Result<&Kind> {
+        self.kinds.get(name).ok_or_else(|| {
+            let names: Vec<&String> = self.kinds.keys().collect();
+            ToolError::invalid_value(
+                "kind",
+                format!("'{name}' is no kind; the kinds are {names:?}"),
             )
+            .into()
         })
     }
 
-    /// The types that keep the second task from starting.
-    pub fn start_blocking_types(&self) -> Vec<&str> {
-        self.names_where(|d| d.blocks == BlockTarget::Start)
+    /// The kinds that are work, which somebody claims.
+    pub fn work_kinds(&self) -> Vec<String> {
+        self.kinds_that(|kind| !kind.organises())
     }
 
-    pub fn vertical_types(&self) -> Vec<&str> {
-        self.names_where(|d| d.display == DependencyDisplay::Vertical)
+    /// The kinds that hold others.
+    pub fn organising_kinds(&self) -> Vec<String> {
+        self.kinds_that(Kind::organises)
     }
 
-    pub fn dep_type_names(&self) -> Vec<&str> {
-        self.names_where(|_| true)
+    fn kinds_that(&self, wanted: impl Fn(&Kind) -> bool) -> Vec<String> {
+        let kinds = self.kinds.iter().filter(|(_, kind)| wanted(kind));
+        kinds.map(|(name, _)| name.clone()).collect()
     }
 
-    fn names_where(&self, wanted: impl Fn(&DependencyDefinition) -> bool) -> Vec<&str> {
-        self.definitions
+    /// The names of all fields, each once, in the order of the file.
+    pub fn field_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = Vec::new();
+        for field in self.kinds.values().flat_map(|k| k.fields.keys()) {
+            if !names.contains(&field.as_str()) {
+                names.push(field);
+            }
+        }
+        names
+    }
+
+    /// The kinds that have a field, with what it is there.
+    pub fn owners<'a>(&'a self, field: &'a str) -> impl Iterator<Item = (&'a str, &'a Field)> {
+        self.kinds
             .iter()
-            .filter(|(_, d)| wanted(d))
-            .map(|(name, _)| name.as_str())
-            .collect()
+            .filter_map(move |(name, kind)| Some((name.as_str(), kind.fields.get(field)?)))
     }
 
-    pub fn validate(&self) -> Result<()> {
-        if self.start_blocking_types().is_empty() {
-            bail!("no dependency type blocks the start of a task");
-        }
-        for name in ["blocks", "contains"] {
-            self.get_definition(name)?;
-        }
-        Ok(())
-    }
-}
-
-/// Something a task must carry before it may leave a state: an attachment of this type.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GateDefinition {
-    #[serde(rename = "type")]
-    pub gate_type: String,
-    #[serde(default)]
-    pub enforcement: GateEnforcement,
-    #[serde(default)]
-    pub description: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum GateEnforcement {
-    /// Only told, never in the way.
-    Allow,
-    /// In the way unless the change is forced.
-    #[default]
-    Warn,
-    /// Always in the way.
-    Reject,
-}
-
-/// What happens with an attachment type the settings do not list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UnknownKeyBehavior {
-    Allow,
-    Warn,
-    Reject,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AttachmentsConfig {
-    pub unknown_key: UnknownKeyBehavior,
-    pub definitions: BTreeMap<String, AttachmentKeyDefinition>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AttachmentKeyDefinition {
-    pub mime: String,
-    #[serde(default)]
-    pub mode: AttachmentMode,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum AttachmentMode {
-    /// Add one more.
-    #[default]
-    Append,
-    /// Take the earlier ones of the type away first.
-    Replace,
-}
-
-impl AttachmentsConfig {
-    /// The MIME type and mode for an attachment of this type.
-    pub fn defaults_for(&self, key: &str) -> (&str, AttachmentMode) {
-        self.definitions
-            .get(key)
-            .map_or(("text/plain", AttachmentMode::Append), |d| {
-                (d.mime.as_str(), d.mode)
+    /// Refuses fields a kind does not have, all of them at once, and names its own for the same thing.
+    pub fn check_fields<'a>(
+        &self,
+        kind: &str,
+        fields: impl Iterator<Item = &'a str>,
+    ) -> Result<()> {
+        let own = &self.kind(kind)?.fields;
+        let foreign: Vec<&str> = fields.filter(|field| !own.contains_key(*field)).collect();
+        let Some(first) = foreign.first() else {
+            return Ok(());
+        };
+        let told = |(name, field): (&String, &Field)| format!("'{name}' ({})", field.help);
+        let sentences: Vec<String> = foreign
+            .iter()
+            .map(|field| {
+                let same = |own: &Field| {
+                    self.owners(field)
+                        .any(|(_, other)| other.about == own.about)
+                };
+                match own.iter().find(|(_, definition)| same(definition)) {
+                    Some(counterpart) => {
+                        format!(
+                            "A {kind} has no '{field}'; for that it has {}.",
+                            told(counterpart)
+                        )
+                    }
+                    None => {
+                        let all: Vec<String> = own.iter().map(told).collect();
+                        format!(
+                            "A {kind} has no '{field}', nor one like it; it has {}.",
+                            all.join(", ")
+                        )
+                    }
+                }
             })
+            .collect();
+        Err(ToolError::invalid_value(first, sentences.join(" ")).into())
+    }
+}
+
+/// A name that can be an argument of a tool and a column of the search table.
+fn is_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn not_a_name(name: &str) -> String {
+    format!("'{name}' is no name: use small letters, digits and _, and begin with a letter")
+}
+
+/// What is wrong in the settings, and where: the keys that lead there and the word itself.
+#[derive(Debug)]
+struct Wrong {
+    keys: Vec<String>,
+    /// Which entry, when the last key has a list of them.
+    entry: Option<usize>,
+    word: String,
+    why: String,
+}
+
+impl Wrong {
+    fn new(keys: &[&str], word: &str, why: impl Into<String>) -> Self {
+        Self {
+            keys: keys.iter().map(|key| key.to_string()).collect(),
+            entry: None,
+            word: word.to_string(),
+            why: why.into(),
+        }
     }
 
-    /// Refuses a type that is not listed, or returns the warning to give, as the settings say.
-    pub fn check_type(&self, key: &str) -> Result<Option<String>> {
-        if self.definitions.contains_key(key) {
-            return Ok(None);
-        }
-        match self.unknown_key {
-            UnknownKeyBehavior::Allow => Ok(None),
-            UnknownKeyBehavior::Warn => Ok(Some(format!("Unknown attachment type '{key}'"))),
-            UnknownKeyBehavior::Reject => bail!(
-                "Unknown attachment type '{key}'. Known types: {:?}",
-                self.definitions.keys().collect::<Vec<_>>()
-            ),
+    /// The reason with its line in the file. A section the file does not have is the built-in one, which does not go
+    /// with what the file says elsewhere.
+    fn at_its_line(self, text: &str) -> anyhow::Error {
+        let keys = self.keys.join(".");
+        match self.line(text) {
+            Some(line) => anyhow!("line {line}, {keys}: {}", self.why),
+            None => anyhow!("{keys}, built in and not in this file: {}", self.why),
         }
     }
+
+    fn line(&self, text: &str) -> Option<usize> {
+        let lines: Vec<&str> = text
+            .lines()
+            .map(|line| line.split(" #").next().unwrap_or_default())
+            .collect();
+        let find = |from: usize, wanted: &dyn Fn(&str) -> bool| {
+            (from..lines.len()).find(|&number| wanted(lines[number]))
+        };
+        let section = format!("{}:", self.keys[0]);
+        let mut at = find(0, &|line| line.starts_with(&section))?;
+        for key in &self.keys[1..] {
+            at = find(at, &|line| has_word(line, key, ":")).unwrap_or(at);
+        }
+        for _ in 0..self.entry.map_or(0, |number| number + 1) {
+            at = find(at + 1, &|line| line.trim_start().starts_with("- ")).unwrap_or(at);
+        }
+        if !self.word.is_empty() {
+            at = find(at, &|line| has_word(line, &self.word, "")).unwrap_or(at);
+        }
+        Some(at + 1)
+    }
+}
+
+/// Whether a line has a word that stands alone and is followed by `then`.
+fn has_word(line: &str, word: &str, then: &str) -> bool {
+    let inside = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    line.match_indices(word).any(|(at, _)| {
+        let after = &line[at + word.len()..];
+        !line[..at].ends_with(inside) && !after.starts_with(inside) && after.starts_with(then)
+    })
 }

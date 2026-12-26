@@ -1,52 +1,66 @@
-//! Searching the text of tasks and attachments.
+//! Searching the text of items.
 
-use super::{get_bool, get_i32, get_string, make_reader, require_string};
+use super::{
+    get_number, get_strings, make_reader, number_arg, one_or_more_of, project, require_string,
+    text_arg,
+};
+use crate::config::Config;
 use crate::db::Database;
 use anyhow::Result;
 use rmcp::model::Tool;
 use serde_json::{Value, json};
 
-pub fn get_tools() -> Vec<Tool> {
+pub fn get_tools(config: &Config) -> Vec<Tool> {
     vec![make_reader(
         "search",
-        "Find tasks by the words in them, the best match first, with the places marked.",
-        json!({
-            "query": {
-                "type": "string",
-                "description": "Words, \"a phrase\", prefix*, AND / OR / NOT, and title:word or description:word. Put words with other signs in them, such as foo-bar, in quotes."
-            },
-            "limit": { "type": "integer", "description": "How many to return (default: 20, at most 100)" },
-            "offset": { "type": "integer", "description": "How many to pass over (default: 0)" },
-            "include_attachments": {
-                "type": "boolean",
-                "description": "Search the attachments too; title: and description: are then not possible (default: false)"
-            },
-            "status_filter": { "type": "string", "description": "Only tasks in this state" }
-        }),
+        "Find items by the words in their titles, texts and comments, the best match first, with the words marked.",
+        vec![
+            (
+                "query",
+                text_arg(&format!(
+                    "Words, \"a phrase\", prefix*, AND / OR / NOT, and title:word, comments:word or a field before a word ({}). Put words with other signs in them, such as foo-bar, in quotes",
+                    config.field_names().join(", ")
+                )),
+            ),
+            (
+                "project",
+                text_arg("The project (default: the only one there is)"),
+            ),
+            (
+                "state",
+                one_or_more_of(&config.states.names(), "Only in one of these states"),
+            ),
+            ("limit", number_arg("How many to return (default: 20)")),
+            ("offset", number_arg("How many to pass over (default: 0)")),
+        ],
         &["query"],
     )]
 }
 
-pub fn search(db: &Database, args: Value) -> Result<Value> {
-    let query = require_string(&args, "query")?;
-    let limit = get_i32(&args, "limit").unwrap_or(20).clamp(1, 100);
-    let offset = get_i32(&args, "offset").unwrap_or(0).max(0);
+pub fn search(db: &Database, args: &Value) -> Result<Value> {
+    let limit = get_number(args, "limit").unwrap_or(20).max(0);
+    let offset = get_number(args, "offset").unwrap_or(0).max(0);
     // One more than asked for shows whether there are more.
-    let mut results = db.search_tasks(
-        &query,
-        Some(limit + 1),
+    let mut found = db.search(
+        &require_string(args, "query")?,
+        &project(db, args)?,
+        &get_strings(args, "state").unwrap_or_default(),
+        limit + 1,
         offset,
-        get_bool(&args, "include_attachments"),
-        get_string(&args, "status_filter").as_deref(),
     )?;
-    let has_more = results.len() > limit as usize;
-    results.truncate(limit as usize);
-    Ok(json!({
-        "query": query,
-        "result_count": results.len(),
-        "has_more": has_more,
-        "offset": offset,
-        "limit": limit,
-        "results": results
-    }))
+    let more = found.len() as i64 > limit;
+    found.truncate(limit as usize);
+    let items: Vec<Value> = found
+        .iter()
+        .map(|found| {
+            json!({
+                "id": found.item.id,
+                "kind": found.item.kind,
+                "title": found.item.title,
+                "state": found.item.state,
+                "text": found.text
+            })
+        })
+        .collect();
+    Ok(json!({ "items": items, "more": more }))
 }

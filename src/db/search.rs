@@ -1,298 +1,142 @@
-//! Search in the text of tasks and attachments.
+//! Search in the text of items: titles, fields and comments.
+//!
+//! The search table has a column for each field in the settings, so that `design:word` is a question too. An item has
+//! one row for its title and fields and one for each comment, so that a comment costs the same however many there are.
+//! The table holds nothing of its own and is made anew when the fields in the settings have changed.
 
-use super::{Database, rows};
+use super::items::parse_item;
+use super::{Conditions, Database, json_list, rows, run};
+use crate::config::Config;
+use crate::types::Item;
 use anyhow::Result;
-use rusqlite::{OptionalExtension, Row, params};
-use serde::Serialize;
+use rusqlite::{Connection, params};
 
-/// A task that was found, with the places marked where the words stand.
-#[derive(Debug, Clone, Serialize)]
-pub struct SearchResult {
-    pub task_id: String,
-    pub title: String,
-    pub description: Option<String>,
-    pub status: String,
-    /// The lower, the better the match.
-    pub score: f64,
-    pub title_snippet: String,
-    pub description_snippet: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub attachment_matches: Vec<AttachmentMatch>,
+/// An item that was found, with the best place in it; the words are marked.
+#[derive(Debug, Clone)]
+pub struct Found {
+    pub item: Item,
+    pub text: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct AttachmentMatch {
-    #[serde(rename = "type")]
-    pub attachment_type: String,
-    pub sequence: i32,
-    pub name: String,
-    pub content_snippet: String,
+fn columns(config: &Config) -> Vec<&str> {
+    let mut columns = vec!["title"];
+    columns.extend(config.field_names());
+    columns.push("comments");
+    columns
 }
 
-/// The score of a task that was found only by an attachment: after all that were found by their own text.
-const ATTACHMENT_ONLY: f64 = 999.0;
+/// Makes the search table if it is not there, or anew if the settings have other fields than it was made for.
+pub(super) fn prepare(conn: &Connection, config: &Config) -> Result<()> {
+    let there: Vec<String> = rows(
+        conn,
+        "SELECT name FROM pragma_table_info('items_fts') ORDER BY cid",
+        [],
+        |row| row.get(0),
+    )?;
+    if there == columns(config) {
+        return Ok(());
+    }
+    conn.execute_batch(&format!(
+        "DROP TABLE IF EXISTS items_fts; CREATE VIRTUAL TABLE items_fts USING fts5({});",
+        quoted(config)
+    ))?;
+    index_all(conn, config)
+}
 
-fn parse_result_row(row: &Row) -> rusqlite::Result<SearchResult> {
-    Ok(SearchResult {
-        task_id: row.get(0)?,
-        title: row.get(1)?,
-        description: row.get(2)?,
-        status: row.get(3)?,
-        score: row.get(4)?,
-        title_snippet: row.get(5)?,
-        description_snippet: row.get(6)?,
-        attachment_matches: Vec::new(),
-    })
+fn quoted(config: &Config) -> String {
+    let names: Vec<String> = columns(config).iter().map(|c| format!("\"{c}\"")).collect();
+    names.join(", ")
+}
+
+/// The row of an item: its number doubled. A comment has the odd ones.
+const OF_ITEM: &str = "i.number * 2";
+const OF_COMMENT: &str = "c.number * 2 + 1";
+
+/// The statement that brings the titles and fields of items into the table.
+fn filling(config: &Config) -> String {
+    let texts: String = config
+        .field_names()
+        .iter()
+        .map(|field| {
+            format!(
+                "COALESCE((SELECT text FROM fields WHERE item = i.number AND field = '{field}'), ''), "
+            )
+        })
+        .collect();
+    format!(
+        "INSERT INTO items_fts (rowid, {}) SELECT {OF_ITEM}, i.title, {texts} '' FROM items i",
+        quoted(config)
+    )
+}
+
+/// The statement that brings comments into the table.
+fn filling_comments() -> String {
+    format!("INSERT INTO items_fts (rowid, comments) SELECT {OF_COMMENT}, c.text FROM comments c")
+}
+
+/// Brings the title and the fields of an item into the table as they are now.
+pub(super) fn index(conn: &Connection, config: &Config, item: i64) -> Result<()> {
+    run(conn, "DELETE FROM items_fts WHERE rowid = ?1 * 2", [item])?;
+    let sql = format!("{} WHERE i.number = ?1", filling(config));
+    run(conn, &sql, [item])?;
+    Ok(())
+}
+
+/// Brings a new comment into the table.
+pub(super) fn index_comment(conn: &Connection, comment: i64) -> Result<()> {
+    let sql = format!("{} WHERE c.number = ?1", filling_comments());
+    run(conn, &sql, [comment])?;
+    Ok(())
+}
+
+/// Brings everything into the empty table.
+pub(super) fn index_all(conn: &Connection, config: &Config) -> Result<()> {
+    run(conn, &filling(config), [])?;
+    run(conn, &filling_comments(), [])?;
+    Ok(())
 }
 
 impl Database {
-    /// Finds tasks by the words in them, the best match first. The query is one of SQLite's FTS5: words, "phrases",
-    /// prefix*, AND, OR, NOT, and title: or description: before a word.
-    pub fn search_tasks(
+    /// Finds items of a project by the words in them, the best match first. The query is one of SQLite's FTS5:
+    /// words, "phrases", prefix*, AND, OR, NOT, and the name of a column before a word.
+    pub fn search(
         &self,
         query: &str,
-        limit: Option<i32>,
-        offset: i32,
-        include_attachments: bool,
-        status: Option<&str>,
-    ) -> Result<Vec<SearchResult>> {
-        let limit = limit.unwrap_or(20);
-        self.with_conn(|conn| {
-            let mut results = rows(
-                conn,
-                "SELECT t.id, t.title, t.description, t.status, bm25(tasks_fts),
-                     snippet(tasks_fts, 1, '<mark>', '</mark>', '...', 32),
-                     snippet(tasks_fts, 2, '<mark>', '</mark>', '...', 64)
-                 FROM tasks_fts JOIN live_tasks t ON tasks_fts.task_id = t.id
-                 WHERE tasks_fts MATCH ?1 AND (?2 IS NULL OR t.status = ?2)
-                 ORDER BY bm25(tasks_fts) LIMIT ?3 OFFSET ?4",
-                params![query, status, limit, offset],
-                parse_result_row,
-            )?;
-            if !include_attachments {
-                return Ok(results);
-            }
-            let matches: Vec<(String, AttachmentMatch)> = rows(
-                conn,
-                "SELECT task_id, attachment_type, sequence, name,
-                     snippet(attachments_fts, 4, '<mark>', '</mark>', '...', 64)
-                 FROM attachments_fts WHERE attachments_fts MATCH ?1
-                 ORDER BY bm25(attachments_fts) LIMIT ?2",
-                params![query, limit.saturating_mul(3)],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        AttachmentMatch {
-                            attachment_type: row.get(1)?,
-                            sequence: row.get(2)?,
-                            name: row.get(3)?,
-                            content_snippet: row.get(4)?,
-                        },
-                    ))
-                },
-            )?;
-            for (task_id, found) in matches {
-                if let Some(result) = results.iter_mut().find(|r| r.task_id == task_id) {
-                    result.attachment_matches.push(found);
-                    continue;
-                }
-                let task = conn
-                    .query_row(
-                        "SELECT id, title, description, status, ?3, title, description FROM live_tasks
-                         WHERE id = ?1 AND (?2 IS NULL OR status = ?2)",
-                        params![task_id, status, ATTACHMENT_ONLY],
-                        parse_result_row,
-                    )
-                    .optional()?;
-                if let Some(mut result) = task {
-                    result.attachment_matches.push(found);
-                    results.push(result);
-                }
-            }
-            results.truncate(limit as usize);
-            Ok(results)
-        })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::{Config, StatesConfig};
-    use crate::db::tasks::{NewTask, TaskChange};
-
-    fn states() -> StatesConfig {
-        Config::default().states
-    }
-
-    #[test]
-    fn test_search_empty_db() {
-        let db = Database::open_in_memory().unwrap();
-        let results = db.search_tasks("test", None, 0, false, None).unwrap();
-        assert!(results.is_empty());
-    }
-
-    #[test]
-    fn test_fts_insert_trigger_indexes_new_tasks() {
-        let db = Database::open_in_memory().unwrap();
-
-        // Create a task - trigger should automatically add to FTS
-        let task = db
-            .create_task(
-                NewTask {
-                    title: "Test FTS indexing with keywords".to_string(),
-                    ..Default::default()
-                },
-                &states(),
-            )
-            .unwrap();
-
-        // Search should find it immediately
-        let results = db.search_tasks("indexing", None, 0, false, None).unwrap();
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].task_id, task.id);
-    }
-
-    #[test]
-    fn test_fts_update_trigger_reindexes_modified_tasks() {
-        let db = Database::open_in_memory().unwrap();
-
-        // Create a task with initial content
-        let task = db
-            .create_task(
-                NewTask {
-                    title: "Original title original".to_string(),
-                    ..Default::default()
-                },
-                &states(),
-            )
-            .unwrap();
-
-        // Verify initial content is indexed
-        let results = db.search_tasks("Original", None, 0, false, None).unwrap();
-        assert_eq!(results.len(), 1);
-
-        // Update the task - trigger should reindex
-        db.register_worker(Some("w".to_string()), false, None, &states())
-            .unwrap();
-        db.update_task(
-            &task.id,
-            "w",
-            TaskChange {
-                title: Some("Updated title with newkeyword".to_string()),
-                description: Some(Some("Updated description".to_string())),
-                ..Default::default()
-            },
-            &states(),
-            &Config::default().dependencies,
-        )
-        .unwrap();
-
-        // Search should find new content
-        let results = db.search_tasks("newkeyword", None, 0, false, None).unwrap();
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].task_id, task.id);
-
-        // Verify updated title is searchable
-        let results = db.search_tasks("Updated", None, 0, false, None).unwrap();
-        assert_eq!(results.len(), 1);
-    }
-
-    #[test]
-    fn test_fts_delete_trigger_removes_from_index() {
-        let db = Database::open_in_memory().unwrap();
-
-        // Create a task
-        let task = db
-            .create_task(
-                NewTask {
-                    title: "Deletable task content".to_string(),
-                    ..Default::default()
-                },
-                &states(),
-            )
-            .unwrap();
-
-        // Verify it's indexed
-        let results = db.search_tasks("Deletable", None, 0, false, None).unwrap();
-        assert_eq!(results.len(), 1);
-
-        // Delete the task
-        db.delete_task(&task.id, "test-worker", false, None, true, true)
-            .unwrap();
-
-        // Search should find nothing
-        let results = db.search_tasks("Deletable", None, 0, false, None).unwrap();
-        assert!(results.is_empty());
-    }
-
-    #[test]
-    fn test_fts_search_with_bm25_ranking() {
-        let db = Database::open_in_memory().unwrap();
-
-        // Create tasks with varying relevance
-        db.create_task(
-            NewTask {
-                title: "Bug fix for minor bug".to_string(),
-                ..Default::default()
-            },
-            &states(),
-        )
-        .unwrap();
-        db.create_task(
-            NewTask {
-                title: "Bug bug bug multiple bugs".to_string(),
-                ..Default::default()
-            },
-            &states(),
-        )
-        .unwrap();
-        db.create_task(
-            NewTask {
-                title: "Feature implementation".to_string(),
-                ..Default::default()
-            },
-            &states(),
-        )
-        .unwrap();
-
-        // Search for "bug" - higher frequency should rank better
-        let results = db.search_tasks("bug", None, 0, false, None).unwrap();
-        assert_eq!(results.len(), 2);
-        // The task with more "bug" occurrences should have a better (lower) score
-        assert!(results[0].score <= results[1].score);
-    }
-
-    #[test]
-    fn test_fts_attachment_trigger_indexes_text_content() {
-        let db = Database::open_in_memory().unwrap();
-
-        // Create a task
-        let task = db
-            .create_task(
-                NewTask {
-                    title: "Task with attachment".to_string(),
-                    ..Default::default()
-                },
-                &states(),
-            )
-            .unwrap();
-
-        // Add a text attachment
-        db.add_attachment(
-            &task.id,
-            "notes".to_string(),
-            String::new(),
-            "Important searchable content here".to_string(),
-            Some("text/plain".to_string()),
-        )
-        .unwrap();
-
-        // Search with include_attachments should find it
-        let results = db.search_tasks("searchable", None, 0, true, None).unwrap();
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].task_id, task.id);
-        assert_eq!(results[0].attachment_matches.len(), 1);
-        assert_eq!(results[0].attachment_matches[0].attachment_type, "notes");
+        project: &str,
+        states: &[String],
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<Found>> {
+        let mut wanted = Conditions::default();
+        wanted.add("i.project = ?", Some(self.project(project)?.number));
+        let states = (!states.is_empty()).then(|| json_list(states.iter().cloned()));
+        wanted.add("i.state IN (SELECT value FROM json_each(?))", states);
+        wanted.values.insert(0, Box::new(query.to_string()));
+        // Of each item the row that fits best; SQLite takes `line` from the row with the smallest score.
+        let best: Vec<(Item, i64)> = rows(
+            &self.conn,
+            &format!(
+                "WITH hits AS MATERIALIZED (
+                     SELECT rowid AS line, bm25(items_fts) AS score FROM items_fts WHERE items_fts MATCH ?),
+                 best AS (
+                     SELECT COALESCE(c.item, line / 2) AS item, line, MIN(score) AS score
+                     FROM hits LEFT JOIN comments c ON line % 2 = 1 AND c.number = line / 2 GROUP BY 1)
+                 SELECT i.*, best.line AS line FROM best JOIN items_shown i ON i.number = best.item
+                 WHERE TRUE{} ORDER BY best.score, i.number LIMIT {limit} OFFSET {offset}",
+                wanted.sql
+            ),
+            wanted.values(),
+            |row| Ok((parse_item(row)?, row.get("line")?)),
+        )?;
+        let mut marked = self.conn.prepare_cached(
+            "SELECT snippet(items_fts, -1, '<mark>', '</mark>', '...', 32) FROM items_fts
+             WHERE items_fts MATCH ?1 AND rowid = ?2",
+        )?;
+        best.into_iter()
+            .map(|(item, line)| {
+                let text = marked.query_row(params![query, line], |row| row.get(0))?;
+                Ok(Found { item, text })
+            })
+            .collect()
     }
 }

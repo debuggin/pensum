@@ -1,92 +1,127 @@
-//! The history of the tasks: every change of state, with who made it, when and why.
+//! The history: every change of an item or a project, with who made it, when and why.
 
-use super::{Database, json_list, now_ms, rows};
-use crate::config::StatesConfig;
-use crate::types::TaskSequenceEvent;
+use super::authors::{self, AuthorFilter};
+use super::{Change, Conditions, Database, rows, run};
+use crate::types::Event;
 use anyhow::Result;
-use rusqlite::{Connection, Row, params};
+use rusqlite::params;
 
-/// Closes the entry of the state a task leaves and opens one for the state it goes to.
-pub(super) fn record_state_transition(
-    conn: &Connection,
-    task_id: &str,
-    status: &str,
-    worker_id: Option<&str>,
-    reason: Option<&str>,
-) -> Result<()> {
-    let now = now_ms();
-    conn.execute(
-        "UPDATE task_sequence SET end_timestamp = ?1 WHERE task_id = ?2 AND end_timestamp IS NULL",
-        params![now, task_id],
-    )?;
-    conn.execute(
-        "INSERT INTO task_sequence (task_id, worker_id, status, reason, timestamp) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![task_id, worker_id, status, reason, now],
-    )?;
-    Ok(())
+#[derive(Debug, Default)]
+pub struct HistoryQuery {
+    /// The id of an item.
+    pub item: Option<String>,
+    /// The name of a project: its own changes and those of its items.
+    pub project: Option<String>,
+    pub author: AuthorFilter,
+    pub what: Option<String>,
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+    pub limit: i64,
 }
 
-fn parse_event_row(row: &Row) -> rusqlite::Result<TaskSequenceEvent> {
-    Ok(TaskSequenceEvent {
-        id: row.get("id")?,
-        task_id: row.get("task_id")?,
-        worker_id: row.get("worker_id")?,
-        status: row.get("status")?,
-        reason: row.get("reason")?,
-        timestamp: row.get("timestamp")?,
-        end_timestamp: row.get("end_timestamp")?,
-    })
+impl Change<'_> {
+    /// Keeps what was changed in an item.
+    pub(super) fn record(
+        &self,
+        item: i64,
+        what: &str,
+        old: Option<&str>,
+        new: Option<&str>,
+    ) -> Result<()> {
+        self.write(Some(item), None, what, old, new)
+    }
+
+    /// Keeps what was changed in a project.
+    pub(super) fn record_project(
+        &self,
+        project: i64,
+        what: &str,
+        old: Option<&str>,
+        new: Option<&str>,
+    ) -> Result<()> {
+        self.write(None, Some(project), what, old, new)
+    }
+
+    fn write(
+        &self,
+        item: Option<i64>,
+        project: Option<i64>,
+        what: &str,
+        old: Option<&str>,
+        new: Option<&str>,
+    ) -> Result<()> {
+        run(
+            self.conn,
+            "INSERT INTO history (item, project, author, at, what, old, new, reason)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                item,
+                project,
+                self.author,
+                self.at,
+                what,
+                old,
+                new,
+                self.reason
+            ],
+        )?;
+        Ok(())
+    }
 }
 
 impl Database {
-    /// The changes of state of one task, the oldest first.
-    pub fn get_task_state_history(&self, task_id: &str) -> Result<Vec<TaskSequenceEvent>> {
-        self.with_conn(|conn| {
-            rows(
-                conn,
-                "SELECT * FROM task_sequence WHERE task_id = ?1 ORDER BY id",
-                params![task_id],
-                parse_event_row,
-            )
-        })
+    /// The changes asked for, the newest first.
+    pub fn history(&self, query: &HistoryQuery) -> Result<Vec<Event>> {
+        let mut wanted = Conditions::default();
+        if let Some(id) = &query.item {
+            wanted.add("h.item = ?", Some(self.find(id)?.number));
+        }
+        if let Some(name) = &query.project {
+            let project = self.project(name)?.number;
+            wanted.add("COALESCE(h.project, i.project) = ?", Some(project));
+        }
+        wanted.add(
+            "h.author IN (SELECT value FROM json_each(?))",
+            authors::fitting(&self.conn, &query.author)?,
+        );
+        wanted.add("h.what = ?", query.what.clone());
+        wanted.add("h.at >= ?", query.from);
+        wanted.add("h.at <= ?", query.to);
+        rows(
+            &self.conn,
+            &format!(
+                "SELECT h.number, COALESCE(i.id, p.name), h.at, h.what, h.old, h.new, h.reason, {}
+                 FROM history h JOIN authors a ON a.number = h.author
+                 LEFT JOIN items i ON i.number = h.item LEFT JOIN projects p ON p.number = h.project
+                 WHERE TRUE{} ORDER BY h.number DESC LIMIT {}",
+                authors::COLUMNS,
+                wanted.sql,
+                query.limit
+            ),
+            wanted.values(),
+            |row| {
+                Ok(Event {
+                    number: row.get(0)?,
+                    of: row.get(1)?,
+                    at: row.get(2)?,
+                    what: row.get(3)?,
+                    old: row.get(4)?,
+                    new: row.get(5)?,
+                    reason: row.get(6)?,
+                    author: authors::parse(row, 7)?,
+                })
+            },
+        )
     }
 
-    /// For how long a task has been in its state, if that is one in which a worker holds it.
-    pub fn get_current_state_duration(
-        &self,
-        task_id: &str,
-        states: &StatesConfig,
-    ) -> Result<Option<i64>> {
-        Ok(self
-            .get_task_state_history(task_id)?
-            .last()
-            .filter(|event| states.is_timed_state(&event.status))
-            .map(|event| now_ms() - event.timestamp))
-    }
-
-    /// The changes of state of all tasks between two times and into some states, the newest first.
-    pub fn get_project_state_history(
-        &self,
-        from: Option<i64>,
-        to: Option<i64>,
-        states: Option<&[String]>,
-        limit: Option<i64>,
-    ) -> Result<Vec<TaskSequenceEvent>> {
-        self.with_conn(|conn| {
-            rows(
-                conn,
-                "SELECT * FROM task_sequence
-                 WHERE (?1 IS NULL OR timestamp >= ?1) AND (?2 IS NULL OR timestamp <= ?2)
-                 AND (?3 IS NULL OR status IN (SELECT value FROM json_each(?3)))
-                 ORDER BY timestamp DESC, id DESC LIMIT ?4",
-                params![
-                    from,
-                    to,
-                    states.filter(|s| !s.is_empty()).map(json_list),
-                    limit.unwrap_or(-1)
-                ],
-                parse_event_row,
-            )
-        })
+    /// The reason given when an item came into the state it is in.
+    pub fn reason_of_state(&self, item: i64) -> Result<Option<String>> {
+        let found: Vec<Option<String>> = rows(
+            &self.conn,
+            "SELECT reason FROM history WHERE item = ?1 AND what = 'state' ORDER BY number DESC LIMIT 1",
+            [item],
+            |row| row.get(0),
+        )?;
+        Ok(found.into_iter().next().flatten())
     }
 }

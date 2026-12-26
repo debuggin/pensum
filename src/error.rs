@@ -8,10 +8,16 @@ use std::fmt;
 pub enum ErrorCode {
     MissingRequiredField,
     InvalidFieldValue,
-    TaskNotFound,
-    FileNotFound,
-    DependencyNotSatisfied,
-    GatesNotSatisfied,
+    NotFound,
+    /// The part of an id that was given fits several items.
+    SeveralFit,
+    /// It would wait for itself.
+    Circle,
+    /// Another holds it.
+    Held,
+    Waits,
+    GateNotMet,
+    NoAuthor,
     UnknownTool,
     ReadOnly,
 }
@@ -22,10 +28,6 @@ pub struct ToolError {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub blocked_by: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub suggestion: Option<String>,
 }
 
 impl ToolError {
@@ -34,23 +36,6 @@ impl ToolError {
             code,
             message: message.into(),
             field: None,
-            blocked_by: None,
-            suggestion: None,
-        }
-    }
-
-    pub fn with_suggestion(mut self, suggestion: impl Into<String>) -> Self {
-        self.suggestion = Some(suggestion.into());
-        self
-    }
-
-    pub fn missing_field(field: &str) -> Self {
-        Self {
-            field: Some(field.to_string()),
-            ..Self::new(
-                ErrorCode::MissingRequiredField,
-                format!("{field} is required"),
-            )
         }
     }
 
@@ -59,29 +44,6 @@ impl ToolError {
             field: Some(field.to_string()),
             ..Self::new(ErrorCode::InvalidFieldValue, reason)
         }
-    }
-
-    pub fn task_not_found(task_id: &str) -> Self {
-        Self::new(
-            ErrorCode::TaskNotFound,
-            format!("Task not found: {task_id}"),
-        )
-    }
-
-    pub fn deps_not_satisfied(blockers: &[String]) -> Self {
-        Self {
-            blocked_by: Some(blockers.to_vec()),
-            ..Self::new(
-                ErrorCode::DependencyNotSatisfied,
-                format!(
-                    "Task blocked by unsatisfied dependencies: {}",
-                    blockers.join(", ")
-                ),
-            )
-        }
-        .with_suggestion(
-            "Wait until they are done. list_tasks(ready=true) shows what can start now, scan(task=<id>, before=-1) all that this one waits for.",
-        )
     }
 
     pub fn read_only(name: &str) -> Self {

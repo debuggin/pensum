@@ -1,7 +1,7 @@
 # The settings of Pensum. This file is built into the program and is the one place its defaults stand.
 # To change something, name a file of your own in PENSUM_CONFIG_PATH. Each section in that file replaces the whole
-# section of the same name here; a section it leaves out stays as it is here. A name that is unknown, or a state that
-# is not defined, stops the server at its start.
+# section of the same name here; a section it leaves out stays as it is here. The file is checked when the server
+# starts: what is wrong in it stops the server, with the line and the reason.
 
 # The address and port the server answers on.
 listen: 127.0.0.1:8770
@@ -10,52 +10,68 @@ listen: 127.0.0.1:8770
 db_path: data/pensum.db
 export_dir: data/exports
 
-# The states of a task. `exits` are the states it may go to next; a state without exits is final. In a state with
-# `timed: true` a worker holds the task: going there claims it. `blocking_states` are not done yet: what waits for a
-# task in one of them cannot start.
+# The kinds of items. A kind that `holds` others organises them and has no work of its own: nobody claims it, and it is
+# finished when all in it is. It stands in another of its sort, or directly in a project. A kind without `holds` is
+# work, and stands in one that holds it.
+#
+# `fields` are the texts an item of the kind has beside its title. Each kind has its own; an item refuses those of
+# another kind and names its own field for the same thing, which is the one with the same `about`. `help` is what an
+# agent reads about it. With `list: true` a field holds several single words, such as commits. A field added here is
+# there after a restart; one that still has texts in the store cannot be taken out.
+kinds:
+  epic:
+    help: Organises other items and has no work of its own
+    holds: [epic, task, bug]
+    fields:
+      purpose: { about: what, help: "What it is for" }
+  task:
+    help: Something to be made or changed
+    fields:
+      description: { about: what, help: "What is to be done, and why" }
+      design: { about: how, help: "How it is to be done" }
+      acceptance: { about: proof, help: "When it is done, and how that is shown" }
+      implementation: { about: outcome, help: "What was built, where, and how the acceptance was shown" }
+      commits: { about: commits, list: true, help: "The commits with the change" }
+  bug:
+    help: Something that is wrong
+    fields:
+      symptom: { about: what, help: "What was seen" }
+      defect: { about: how, help: "What is wrong and why: the cause as it was shown; empty until it is shown" }
+      failing_before: { about: before, help: "The failure: commit, command and result, or where the recorded failure lies" }
+      passing_after: { about: proof, help: "The same command on the commit with the fix, and its result" }
+      commits: { about: commits, list: true, help: "The commits with the fix; what was changed is in them" }
+
+# The two links there are, each with its name seen from either end. No circle can arise.
+links:
+  # What must be finished before an item can start. It holds for all that stands in the item too.
+  order: { name: depends_on, back: makes_possible }
+  # The one place an item has.
+  place: { name: belongs_to, back: holds }
+
+# The states of an item. A new item is in `new`. In `held` somebody works on it. `done` and `dropped` are finished:
+# nothing waits for the item any more. `ways` names every state and those it may go to next.
 states:
-  initial: pending
-  disconnect_state: pending
-  blocking_states: [pending, assigned, working]
-  definitions:
-    pending: { exits: [assigned, working, cancelled] }
-    assigned: { exits: [working, pending, cancelled] }
-    working: { exits: [completed, failed, pending], timed: true }
-    completed: { exits: [pending] }
-    failed: { exits: [pending] }
-    cancelled: { exits: [] }
+  new: open
+  held: claimed
+  done: completed
+  dropped: closed
+  ways:
+    open: [claimed, completed, closed]
+    claimed: [open, completed, closed]
+    completed: [open]
+    closed: [open]
 
-# The types of links. `blocks` says what the first task holds up in the second: its start, or nothing. `contains` is
-# the link from a parent to its children.
-dependencies:
-  blocks: { display: horizontal, blocks: start }
-  follows: { display: horizontal, blocks: start }
-  contains: { display: vertical, blocks: completion }
-  duplicate: { display: horizontal, blocks: none }
-  see-also: { display: horizontal, blocks: none }
-  relates-to: { display: horizontal, blocks: none }
+# How much the lack of an item hurts; the smallest number is the most urgent. An item that others wait for counts as
+# urgent as the most urgent of them; that is worked out at each question and never stored.
+priorities:
+  0: Something that worked is broken, or somebody is stopped by it
+  1: Its stage cannot be reached without it
+  2: Its lack is met every day
+  3: Better, faster or cleaner with it
+  4: Its lack hardly matters
 
-# What a task must carry before it may leave a state. The key is `status:<state>`, or `tag:<tag>` for tasks with that
-# tag; the type is that of an attachment. Enforcement: allow (only told), warn (needs force), reject.
-#   status:working:
-#     - { type: gate/tests, enforcement: reject, description: The output of the tests }
-gates: {}
-
-# The types of attachments, with the MIME type and the mode they get when none is given. `append` adds one, `replace`
-# takes the earlier ones of the type away. For a type not listed here, unknown_key says: allow, warn or reject.
-attachments:
-  unknown_key: warn
-  definitions:
-    note: { mime: text/plain }
-    commit: { mime: text/git.hash }
-    log: { mime: text/plain }
-    error: { mime: text/plain }
-    output: { mime: text/plain }
-    diff: { mime: text/x-diff }
-    plan: { mime: text/markdown, mode: replace }
-    result: { mime: application/json, mode: replace }
-    context: { mime: text/plain, mode: replace }
-    meta: { mime: application/json, mode: replace }
-    gate/tests: { mime: text/plain }
-    gate/commit: { mime: text/plain }
-    gate/review: { mime: text/plain }
+# What an item must have to go into a state: fields of its kind, or the `reason` given with the change.
+gates:
+  - { state: completed, kinds: [task], needs: [implementation, commits], why: "Without them nobody can tell what was done or whether it works" }
+  - { state: completed, kinds: [bug], needs: [defect, failing_before, passing_after, commits], why: "Without the shown cause and both runs nobody can tell that the fault is gone" }
+  - { state: closed, kinds: [epic, task, bug], needs: [reason], why: "Closed means not needed; the next reader has to know why" }

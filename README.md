@@ -3,10 +3,18 @@
 A server that keeps tasks and the links between them for many agents at once. It speaks
 [MCP](https://modelcontextprotocol.io) over HTTP and has no other way in: no command line and no web pages.
 
-A task has a title, a description, a state, a priority from 0 to 10, tags, and what is attached to it. Links say what
-waits for what and what belongs to what; no circle can arise, and a task has at most one parent. A worker claims a
-task before it works on it, and nobody else changes it until it is let go. Every change of state is kept with its
-time, its worker and its reason.
+Work is kept as items of three kinds. An epic organises others, to any depth, and has no work of its own; a task is
+something to be made or changed; a bug is something that is wrong. Each kind has its own fields, and an item refuses
+those of another kind and names its own for the same thing. Every item has exactly one place: a task or a bug stands in
+an epic, an epic in another or in its project. A link says what an item waits for. No circle can arise, neither in the
+places nor in the order nor in both together.
+
+What others wait for counts as urgent as the most urgent of them; that is worked out at each question and never stored.
+The memories an epic or a project names hold for everything in it, and each item lists all that hold for it, with where
+each comes from. Every change is kept in the history with its author, its time and its reason.
+
+The kinds, their fields, the names of the links and states, the priorities and what an item must have to be finished all
+stand in one [settings file](config/pensum.yaml).
 
 ## Run
 
@@ -24,58 +32,64 @@ only those tools are listed. An MCP client is told:
 
 ```json
 { "mcpServers": { "pensum": { "type": "http", "url": "http://127.0.0.1:8770/mcp",
-                              "headers": { "Authorization": "Bearer ${PENSUM_TOKEN}" } } } }
+                              "headers": { "Authorization": "Bearer ${PENSUM_TOKEN}",
+                                           "Pensum-Runner": "${PENSUM_RUNNER}",
+                                           "Pensum-Model": "${PENSUM_MODEL}",
+                                           "Pensum-Conversation": "${PENSUM_CONVERSATION}" } } } }
 ```
 
-One task makes all changes, in the order they come, and answers when a change is on the disk. A change is made whole or
-not at all. Questions are answered side by side, each from one moment of the store, so a long list holds up nobody. The
-changes of a `bulk_update` or a `link` of several tasks take their turns with those of others. Every request stands for
-itself: after a restart clients go on without connecting anew.
+The last three say who is calling, and a change without all of them is refused. They are given once for each agent, by
+whoever starts it; an agent that another one starts gets its own. The runner is any text: only who starts the agents
+knows what it stands for. A person gives `Pensum-Person` instead of the three.
+
+One task makes all changes, in the order they come, and answers when a change is on the disk. Changes that wait at the
+same time are written together, but each is made whole or not at all by itself. Questions are answered side by side, each
+from one moment of the store, so a long list holds up nobody. The changes of a `bulk_update` take their turns with those
+of others. Every request stands for itself: after a restart clients go on without connecting anew.
 
 ## Tools
 
 | Tool | What it does |
 |---|---|
-| `connect` | Registers a worker and returns its id, the states and the types of links |
-| `disconnect` | Takes a worker out and lets go of its tasks |
-| `list_agents` | Lists the workers and how many tasks each is at work on |
-| `create` | Makes a task |
-| `create_tree` | Makes a task with its children, and theirs, in one change |
-| `get` | Reads one task with what it waits for and a list of its attachments |
-| `list_tasks` | Lists tasks: what can start, what waits, what is claimed, or by state, holder, parent and tags |
-| `claim` | Takes a task and starts on it |
-| `update` | Changes the fields or the state of a task, or gives it to another worker |
-| `bulk_update` | Brings several tasks into one state |
-| `delete` | Marks a task as deleted, or takes it out for good |
-| `scan` | Follows the links from a task: before, after, above, below |
-| `status_summary` | Counts the tasks in each state |
-| `link` | Links tasks |
-| `unlink` | Removes links |
-| `relink` | Removes links and makes others in one change |
-| `attach` | Keeps a note, a commit or a result with a task |
-| `attachments` | Reads attachments with their contents |
-| `detach` | Deletes the attachments of a type |
-| `search` | Finds tasks by the words in them and in their attachments |
-| `task_history` | Shows every state a task was in, and the time spent in each |
-| `project_history` | Shows the changes of state of all tasks in a span of time |
+| `projects` | Lists the projects with their memories |
+| `create_project` | Makes a project: its name, the prefix of its ids, its memories |
+| `update_project` | Changes the name or the memories of a project |
+| `create` | Makes an item with its fields, place, links and memories |
+| `get` | Reads one item whole, with the memories that hold for it and its comments |
+| `list` | Lists items: what can start, what waits, what is claimed, or by kind, state, place, link and memory |
+| `claim` | Takes an item to work on it, and returns it whole |
+| `update` | Changes the fields, the place, the memories, the priority or the state of an item |
+| `bulk_update` | Brings several items into one state |
+| `scan` | Follows the links from an item: before, after, above, below |
+| `summary` | Counts the items of a project in each state |
+| `link` | Says that items wait for others |
+| `unlink` | Takes that back |
+| `comment` | Says something about an item, asks something, or answers |
+| `activity` | Shows what a conversation holds, has said, and has asked without an answer yet |
+| `search` | Finds items by the words in their titles, fields and comments |
+| `history` | Shows what was changed, by whom, when and why |
 | `export` | Writes the whole store into a file |
 | `import` | Fills an empty store from an export |
 
-Every answer is JSON. An error has a `code`, a `message` and, where there is one, a `suggestion`. An argument a tool
-does not have is refused.
+The store gives every item its ids, a short one that everything shows and takes, and a long one. A part of a short id
+does if it fits only one item. What can start comes by the nearest stage, then by the priority that counts. A stage is an
+epic that waits for another epic or is waited for by one, and an item serves it by standing in it or by being needed for
+it.
+
+Every answer is JSON. An error has a `code` and a `message`. An argument a tool does not have, or one of another type,
+is refused.
 
 ## Settings
 
-[config/pensum.yaml](config/pensum.yaml) is built in and holds every default with its explanation: the address,
-where the data goes, the states and the ways between them, the types of links, the gates, and the types of attachments. To change
-something, name a file of your own in `PENSUM_CONFIG_PATH`; each section in it replaces the whole section of that name.
-The server checks the settings when it starts and stops with the reason if something is wrong.
+[config/pensum.yaml](config/pensum.yaml) is built in and holds every default with its explanation. To change something,
+name a file of your own in `PENSUM_CONFIG_PATH`; each section in it replaces the whole section of that name. The server
+checks the settings when it starts, and with them what is in the store, and stops with the line and the reason if
+something is wrong. A field added to a kind there is there after a restart, for that kind only.
 
 ## Data
 
 The store is one SQLite database; its tables are in [src/db/schema.sql](src/db/schema.sql). A store with tables of
-another version is refused. To move to another one, `export` from the old and `import` into the new. Attachments are kept
-in the database too.
+another version is refused. An export holds the whole store as JSON, and an `import` keeps the rules a change keeps.
 
 ## Origin and licence
 

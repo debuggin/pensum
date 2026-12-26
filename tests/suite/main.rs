@@ -1,0 +1,12 @@
+//! Pensum through its tools, as a caller uses them.
+
+mod authors;
+mod common;
+mod fields;
+mod graph;
+mod items;
+mod lists;
+mod places;
+mod settings;
+mod snapshot;
+mod store;

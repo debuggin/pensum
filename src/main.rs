@@ -5,8 +5,9 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, request};
 use axum::response::{IntoResponse, Response};
+use pensum::author;
 use pensum::config::Config;
 use pensum::error::ToolError;
 use pensum::store::Store;
@@ -28,9 +29,9 @@ use tracing_subscriber::filter::Targets;
 use tracing_subscriber::prelude::*;
 
 const INSTRUCTIONS: &str = "\
-Pensum keeps tasks and the links between them. Start with connect() and keep the worker_id it returns. Then \
-list_tasks(ready=true) shows what can start, claim() takes a task, attach() keeps notes and results with it, and \
-update(status=\"completed\") finishes it. disconnect() lets go of what you still hold.";
+Pensum keeps the work of a project and the links in it. list(ready=true) shows what can start, the first one first. \
+claim(id) takes an item and returns all there is to know about it; comment() says what you find or ask; update() \
+changes it and finishes it. create() makes a new one. A call that is refused says what is missing.";
 
 /// The environment variables with the two tokens: who has the first may do everything, who has the second only read.
 const TOKEN_VAR: &str = "PENSUM_TOKEN";
@@ -70,10 +71,16 @@ impl ServerHandler for PensumServer {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let args = Value::Object(request.arguments.unwrap_or_default());
-        let result = match self.tools.call(self.access, &request.name, args).await {
+        let headers = context
+            .extensions
+            .get::<request::Parts>()
+            .map(|parts| &parts.headers);
+        let author = author::from_headers(headers.unwrap_or(&HeaderMap::new()));
+        let called = self.tools.call(self.access, author, &request.name, args);
+        let result = match called.await {
             Ok(answer) => CallToolResult::success(vec![ContentBlock::text(answer)]),
             Err(e) => {
                 warn!(tool = %request.name, error = %e, "Tool call refused");
@@ -142,14 +149,15 @@ async fn main() -> Result<()> {
         .with(wanted)
         .init();
 
-    let config = Config::load()?;
+    let config = Arc::new(Config::load()?);
     let (listen, db_path) = (config.listen, config.db_path.clone());
     if let Some(folder) = db_path.parent() {
         std::fs::create_dir_all(folder)
             .with_context(|| format!("folder for the store: {}", folder.display()))?;
     }
-    let store = Store::open(&db_path).with_context(|| format!("store {}", db_path.display()))?;
-    let tools = Arc::new(ToolHandler::new(store, config));
+    let store =
+        Store::open(&db_path, &config).with_context(|| format!("store {}", db_path.display()))?;
+    let tools = Arc::new(ToolHandler::new(store, &config));
     let doors = [
         Door::new(TOKEN_VAR, &tools, Access::Write)?,
         Door::new(READ_ONLY_TOKEN_VAR, &tools, Access::Read)?,

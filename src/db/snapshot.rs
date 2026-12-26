@@ -1,6 +1,6 @@
 //! The whole store as one JSON document, and back.
 
-use super::{Database, SCHEMA_VERSION, rows};
+use super::{Database, SCHEMA_VERSION, graph, rows, search};
 use crate::types::ms_to_iso;
 use anyhow::{Context, Result, bail};
 use rusqlite::types::{Value as SqlValue, ValueRef};
@@ -9,13 +9,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
-/// Every table with its order, each after those it refers to. The search tables follow by themselves.
-const TABLES: [(&str, &str); 5] = [
-    ("workers", "id"),
-    ("tasks", "id"),
-    ("dependencies", "from_task_id, to_task_id, dep_type"),
-    ("attachments", "task_id, attachment_type, sequence"),
-    ("task_sequence", "id"),
+/// Every table with its order. The search table follows by itself.
+const TABLES: [(&str, &str); 8] = [
+    ("authors", "number"),
+    ("projects", "number"),
+    ("items", "number"),
+    ("fields", "item, field"),
+    ("needs", "item, needs"),
+    ("memories", "number"),
+    ("comments", "number"),
+    ("history", "number"),
 ];
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -38,12 +41,12 @@ impl Snapshot {
 }
 
 impl Database {
-    /// Everything in the store, as it was at one moment.
-    pub fn export_snapshot(&self) -> Result<Snapshot> {
-        self.change(|tx| {
+    /// Everything in the store, as it is at one moment.
+    pub fn export(&self) -> Result<Snapshot> {
+        self.all_or_nothing(|| {
             let mut tables = BTreeMap::new();
             for (table, order) in TABLES {
-                tables.insert(table.to_string(), export_table(tx, table, order)?);
+                tables.insert(table.to_string(), export_table(&self.conn, table, order)?);
             }
             Ok(Snapshot {
                 schema_version: SCHEMA_VERSION,
@@ -53,8 +56,9 @@ impl Database {
         })
     }
 
-    /// Fills an empty store: all of the snapshot comes in, or nothing.
-    pub fn import_snapshot(&self, snapshot: &Snapshot) -> Result<()> {
+    /// Fills an empty store: all of the snapshot comes in, or nothing. It is held to the same rules as a change:
+    /// what the settings do not know, a link to nowhere and a circle are refused.
+    pub fn import(&self, snapshot: &Snapshot) -> Result<()> {
         if snapshot.schema_version != SCHEMA_VERSION {
             bail!(
                 "the export has tables of version {}; this program works with version {SCHEMA_VERSION}",
@@ -66,23 +70,36 @@ impl Database {
                 bail!("the export has a table '{table}' that this store does not have");
             }
         }
-        self.change(|tx| {
+        let conn = &self.conn;
+        self.all_or_nothing(|| {
             for (table, _) in TABLES {
-                let used: bool =
-                    tx.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {table})"), [], |row| {
-                        row.get(0)
-                    })?;
+                let used: bool = conn.query_row(
+                    &format!("SELECT EXISTS(SELECT 1 FROM {table})"),
+                    [],
+                    |row| row.get(0),
+                )?;
                 if used {
                     bail!("the store is not empty: there is something in '{table}'. Import into a new one.");
                 }
             }
+            // An item can stand in one that comes after it, so the links are checked when all rows are there.
+            conn.execute_batch("PRAGMA defer_foreign_keys = ON")?;
             for (table, _) in TABLES {
                 for (number, row) in snapshot.tables.get(table).into_iter().flatten().enumerate() {
-                    import_row(tx, table, row)
+                    import_row(conn, table, row)
                         .with_context(|| format!("row {} of table '{table}'", number + 1))?;
                 }
             }
-            Ok(())
+            let nowhere: Vec<String> =
+                rows(conn, "SELECT \"table\" FROM pragma_foreign_key_check", [], |row| row.get(0))?;
+            if let Some(table) = nowhere.first() {
+                bail!("a row of table '{table}' names one that is not there");
+            }
+            self.check_content()?;
+            if let Some(item) = graph::circle(conn)? {
+                bail!("the links close a circle, at {item} or before it");
+            }
+            search::index_all(conn, &self.config)
         })
     }
 }

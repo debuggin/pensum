@@ -1,45 +1,93 @@
 //! The way into the store for many callers at once.
 //!
-//! One task makes all changes, in the order they come. Questions are answered side by side, each on a connection of
-//! its own that cannot write, so nobody waits for a long list. A caller hands in what it wants done and is woken with
-//! the answer. SQLite itself only works in calls that return when they are done; these run on the threads the runtime
-//! keeps for such calls, never on one that talks to callers, and between them no thread is held.
+//! One task makes all changes, in the order they come. Those that are waiting when it gets to them go to the disk
+//! together, because one write to the disk takes far longer than a change; each is still whole or not made at all by
+//! itself. Questions are answered side by side, each on a connection of its own that cannot write, so nobody waits
+//! for a long list. A caller hands in what it wants done and is woken with the answer. SQLite itself only works in
+//! calls that return when they are done; these run on the threads the runtime keeps for such calls, never on one that
+//! talks to callers, and between them no thread is held.
 
+use crate::config::Config;
 use crate::db::Database;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use async_channel::{Receiver, Sender, unbounded};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::sync::Arc;
 use tokio::sync::oneshot;
 use tokio::task::spawn_blocking;
 
-type Job = Box<dyn FnOnce(&Database) + Send>;
+type Question = Box<dyn FnOnce(&Database) + Send>;
+
+/// Makes a change and returns what gives the caller its answer, once it is known whether the change is on the disk.
+type Job = Box<dyn FnOnce(&Database) -> Reply + Send>;
+type Reply = Box<dyn FnOnce(Result<(), &str>) + Send>;
 
 #[derive(Clone)]
 pub struct Store {
     changes: Sender<Job>,
-    questions: Sender<Job>,
+    questions: Sender<Question>,
+}
+
+/// The answer to a change that was handed in.
+pub struct Answer<T>(oneshot::Receiver<Result<T>>);
+
+impl<T> Answer<T> {
+    pub async fn get(self) -> Result<T> {
+        self.0.await.context("the call broke off")?
+    }
 }
 
 impl Store {
     /// Opens the store at a path and makes it if it is not there. As many questions are worked on at once as the
     /// machine has threads.
-    pub fn open(path: &Path) -> Result<Self> {
+    pub fn open(path: &Path, config: &Arc<Config>) -> Result<Self> {
         let (changes, queue) = unbounded();
-        tokio::spawn(work(Database::open(path)?, queue));
+        tokio::spawn(make_changes(Database::open(path, config.clone())?, queue));
         let (questions, queue) = unbounded();
         for _ in 0..std::thread::available_parallelism()?.get() {
-            tokio::spawn(work(Database::open_to_read(path)?, queue.clone()));
+            let db = Database::open_to_read(path, config.clone())?;
+            tokio::spawn(answer_questions(db, queue.clone()));
         }
         Ok(Self { changes, questions })
     }
 
-    /// Changes the store: all of what `f` does, or nothing when it fails. The answer comes when it is on the disk.
+    /// Hands in a change of the store: all of what `f` does, or nothing when it fails. The answer comes when it is
+    /// on the disk.
+    pub fn hand_in<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Database) -> Result<T> + Send + 'static,
+    ) -> Result<Answer<T>> {
+        let (answer, answered) = oneshot::channel();
+        let job: Job = Box::new(move |db| {
+            // A panic ends its change only: what it did is taken back on the way out.
+            let made = catch_unwind(AssertUnwindSafe(|| db.all_or_nothing(|| f(db))));
+            Box::new(move |on_disk| {
+                let Ok(made) = made else {
+                    return; // the caller hears that the call broke off
+                };
+                let result = match on_disk {
+                    Ok(()) => made,
+                    Err(why) => made.and(Err(anyhow!("the change could not be written: {why}"))),
+                };
+                // Nobody may be waiting for the answer any more; what was done stays done.
+                drop(answer.send(result));
+            })
+        });
+        // The queue has no end, so this never waits.
+        self.changes
+            .try_send(job)
+            .ok()
+            .context("the store is closed")?;
+        Ok(Answer(answered))
+    }
+
+    /// The same, with the answer.
     pub async fn change<T: Send + 'static>(
         &self,
         f: impl FnOnce(&Database) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        hand_in(&self.changes, |db| db.change(|_| f(db))).await
+        self.hand_in(f)?.get().await
     }
 
     /// Asks the store; all that `f` reads is from one moment.
@@ -47,27 +95,69 @@ impl Store {
         &self,
         f: impl FnOnce(&Database) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        hand_in(&self.questions, |db| db.at_one_moment(f)).await
+        let (answer, answered) = oneshot::channel();
+        let question: Question = Box::new(move |db| drop(answer.send(db.at_one_moment(f))));
+        self.questions
+            .try_send(question)
+            .ok()
+            .context("the store is closed")?;
+        Answer(answered).get().await
     }
 }
 
-async fn hand_in<T: Send + 'static>(
-    queue: &Sender<Job>,
-    f: impl FnOnce(&Database) -> Result<T> + Send + 'static,
-) -> Result<T> {
-    let (answer, answered) = oneshot::channel();
-    // Nobody may be waiting for the answer any more; what was done stays done.
-    let job: Job = Box::new(move |db| drop(answer.send(f(db))));
-    queue.send(job).await.ok().context("the store is closed")?;
-    answered.await.context("the call broke off")?
+/// Makes the changes that are waiting, all together, and then the next.
+async fn make_changes(mut db: Database, queue: Receiver<Job>) {
+    while let Ok(first) = queue.recv().await {
+        let mut jobs = vec![first];
+        while let Ok(next) = queue.try_recv() {
+            jobs.push(next);
+        }
+        let done = spawn_blocking(move || {
+            write_together(&db, jobs);
+            db
+        });
+        match done.await {
+            Ok(back) => db = back,
+            Err(_) => return, // the runtime is ending
+        }
+    }
 }
 
-/// Does one job after the other. A panic ends its job only: the transaction is rolled back on the way out, and the
-/// connection is as good as before.
-async fn work(mut db: Database, queue: Receiver<Job>) {
-    while let Ok(job) = queue.recv().await {
+/// Makes changes in one transaction and answers each when it is on the disk.
+fn write_together(db: &Database, jobs: Vec<Job>) {
+    let mut jobs = jobs.into_iter();
+    let mut replies = Vec::new();
+    let written = db.begin().and_then(|()| {
+        for job in jobs.by_ref() {
+            replies.push(job(db));
+            if !db.in_transaction() {
+                // The disk is full or fails, and SQLite has taken back everything.
+                anyhow::bail!("the disk is full or fails");
+            }
+        }
+        db.commit()
+    });
+    if written.is_err() && db.in_transaction() {
+        // A commit that failed leaves the transaction open.
+        if let Err(e) = db.roll_back() {
+            tracing::error!(error = %e, "Changes that could not be written could not be taken back");
+        }
+    }
+    let why = written.err().map(|e| format!("{e:#}"));
+    for reply in replies {
+        reply(match &why {
+            None => Ok(()),
+            Some(why) => Err(why),
+        });
+    }
+    // The changes behind the one at which it broke are dropped unmade; their callers hear that the call broke off.
+}
+
+/// Answers one question after the other. A panic ends its question only.
+async fn answer_questions(mut db: Database, queue: Receiver<Question>) {
+    while let Ok(question) = queue.recv().await {
         let done = spawn_blocking(move || {
-            drop(catch_unwind(AssertUnwindSafe(|| job(&db))));
+            drop(catch_unwind(AssertUnwindSafe(|| question(&db))));
             db
         });
         match done.await {
