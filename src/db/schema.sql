@@ -48,14 +48,14 @@ CREATE TABLE fields (
     field TEXT NOT NULL,
     text TEXT NOT NULL,
     PRIMARY KEY (item, field)
-) WITHOUT ROWID;
+);
 
 -- What an item waits for.
 CREATE TABLE needs (
     item INTEGER NOT NULL REFERENCES items(number),
     needs INTEGER NOT NULL REFERENCES items(number),
     PRIMARY KEY (item, needs)
-) WITHOUT ROWID;
+);
 CREATE INDEX needs_back ON needs(needs, item);
 
 -- The memories an item or a project rests on; they hold for all that stands in it.

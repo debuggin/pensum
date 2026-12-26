@@ -126,7 +126,11 @@ fn an_export_that_breaks_a_rule_is_refused_whole() {
         (broken("items", "priority", json!(9), any), "priority 9"),
         (
             broken("items", "place", json!(999), is_task),
-            "names one that is not there",
+            "the place in row 2 of table 'items': FOREIGN KEY",
+        ),
+        (
+            broken("needs", "needs", json!(999), any),
+            "row 1 of table 'needs': FOREIGN KEY",
         ),
         (
             broken("items", "place", Value::Null, is_task),

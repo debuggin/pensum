@@ -1,10 +1,10 @@
 //! The whole store as one JSON document, and back.
 
-use super::{Database, SCHEMA_VERSION, graph, rows, search};
+use super::{Database, SCHEMA_VERSION, graph, rows, run, search};
 use crate::types::ms_to_iso;
 use anyhow::{Context, Result, bail};
 use rusqlite::types::{Value as SqlValue, ValueRef};
-use rusqlite::{Connection, params_from_iter};
+use rusqlite::{Connection, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -82,18 +82,25 @@ impl Database {
                     bail!("the store is not empty: there is something in '{table}'. Import into a new one.");
                 }
             }
-            // An item can stand in one that comes after it, so the links are checked when all rows are there.
-            conn.execute_batch("PRAGMA defer_foreign_keys = ON")?;
             for (table, _) in TABLES {
-                for (number, row) in snapshot.tables.get(table).into_iter().flatten().enumerate() {
-                    import_row(conn, table, row)
-                        .with_context(|| format!("row {} of table '{table}'", number + 1))?;
+                let rows = snapshot.tables.get(table).into_iter().flatten();
+                let named = |number: usize| format!("row {} of table '{table}'", number + 1);
+                let mut places = Vec::new();
+                for (number, row) in rows.enumerate() {
+                    let mut row = row.clone();
+                    // An item can stand in one that comes after it, so it gets its place when all are there.
+                    let place = (table == "items").then(|| row.shift_remove("place"));
+                    import_row(conn, table, &row).with_context(|| named(number))?;
+                    places.extend(place.flatten().map(|place| (number, conn.last_insert_rowid(), place)));
                 }
-            }
-            let nowhere: Vec<String> =
-                rows(conn, "SELECT \"table\" FROM pragma_foreign_key_check", [], |row| row.get(0))?;
-            if let Some(table) = nowhere.first() {
-                bail!("a row of table '{table}' names one that is not there");
+                for (number, item, place) in places {
+                    sql_value("place", &place)
+                        .and_then(|place| {
+                            let sql = "UPDATE items SET place = ?2 WHERE number = ?1";
+                            run(conn, sql, params![item, place])
+                        })
+                        .with_context(|| format!("the place in {}", named(number)))?;
+                }
             }
             self.check_content()?;
             if let Some(item) = graph::circle(conn)? {
@@ -139,15 +146,7 @@ fn import_row(conn: &Connection, table: &str, row: &Map<String, Value>) -> Resul
         if !known.contains(column) {
             bail!("there is no column '{column}'");
         }
-        values.push(match value {
-            Value::Null => SqlValue::Null,
-            Value::String(s) => SqlValue::Text(s.clone()),
-            Value::Number(n) => match n.as_i64() {
-                Some(n) => SqlValue::Integer(n),
-                None => bail!("'{column}' is {n}, not a whole number"),
-            },
-            other => bail!("'{column}' is {other}, neither text nor number"),
-        });
+        values.push(sql_value(column, value)?);
     }
     let columns: Vec<&str> = row.keys().map(String::as_str).collect();
     let marks = vec!["?"; columns.len()].join(", ");
@@ -157,4 +156,16 @@ fn import_row(conn: &Connection, table: &str, row: &Map<String, Value>) -> Resul
     ))?
     .execute(params_from_iter(values))?;
     Ok(())
+}
+
+fn sql_value(column: &str, value: &Value) -> Result<SqlValue> {
+    Ok(match value {
+        Value::Null => SqlValue::Null,
+        Value::String(s) => SqlValue::Text(s.clone()),
+        Value::Number(n) => match n.as_i64() {
+            Some(n) => SqlValue::Integer(n),
+            None => bail!("'{column}' is {n}, not a whole number"),
+        },
+        other => bail!("'{column}' is {other}, neither text nor number"),
+    })
 }
