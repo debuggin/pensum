@@ -1,14 +1,16 @@
-"""Puts an MCP server into every agent of this machine, brings its entries up to date, or takes them out again.
+"""Puts an MCP server, its hooks and its skill into every agent of this machine, or takes them out again.
 
-  python agents.py show|put|out|ask NAME URL TOKEN READING_TOKEN TOOL ARGUMENTS [REPLACED]
+  python agents.py show|put|out|ask FOLDER NAME URL TOKEN READING_TOKEN TOOL ARGUMENTS [REPLACED]
 
-show says what put would change; put changes it and then asks; out takes the entries of NAME out; ask makes each agent
-call TOOL, one that only reads, with ARGUMENTS (JSON). TOKEN and READING_TOKEN name environment variables: Claude Code
-gets the first, Codex and Antigravity the second. REPLACED is a server whose entries go.
+show says what put would change; put changes it and then asks; out takes all that is of NAME out; ask makes each agent
+call TOOL, one that only reads, with ARGUMENTS (JSON). FOLDER has SKILL.md, the skill, and hooks.json, with the hooks
+that go into the settings of each agent. TOKEN and READING_TOKEN are files: Claude Code gets the token in the first,
+Codex and Antigravity that in the second. It goes into the agent's own settings, so that nothing has to be set in the
+environment, which is done in another way on every system. REPLACED is a server whose entries go.
 
 It knows no server by itself, so any server that is reached over HTTP is put in with the same file. Each entry is cut
 into the text of its file or out of it, and before anything is written both texts are read and compared: all but the
-entry has to be the same. The file as it was before the first change is kept beside it.
+entry has to be the same. The file as it was before the first change is kept beside it until out has brought it back.
 """
 
 import difflib
@@ -127,37 +129,75 @@ class Servers:
         return put_in(text, text.index("{"), ["mcpServers", name], self.entry)
 
 
-class Hook:
-    """The hook by which Claude Code tells a server which agent is about to call."""
+class Named:
+    """The hooks of Antigravity: an object with the hooks of each name."""
 
     read = staticmethod(json.loads)
     empty = "{}"
 
-    def __init__(self, url, token):
-        self.hook = {
-            "type": "http",
-            "url": url,
-            "headers": {"Authorization": f"Bearer ${token}"},
-            "allowedEnvVars": [token],
-        }
-
-    def at(self, text, name):
-        """Where the entry is. One with the same matcher that does something else is somebody else's."""
-        for number, one in enumerate(self.read(text).get("hooks", {}).get("PreToolUse", [])):
-            hooks = one.get("hooks", [])
-            ours = len(hooks) == 1 and hooks[0].get("type") == "http" and hooks[0].get("url", "").endswith("/caller")
-            if ours and one.get("matcher") == f"mcp__{name}__.*":
-                return number, one
-        return None, None
+    def __init__(self, hooks):
+        self.hooks = hooks
 
     def take(self, text, name):
-        number, _ = self.at(text, name)
-        return text if number is None else take_out(text, text.index("{"), ["hooks", "PreToolUse", number])
+        return take_out(text, text.index("{"), [name]) if name in self.read(text) else text
 
     def put(self, text, name):
-        number, there = self.at(text, name)
-        entry = {"matcher": f"mcp__{name}__.*", "hooks": [self.hook]}
-        return text if there == entry else put_in(text, text.index("{"), ["hooks", "PreToolUse", number], entry)
+        entry = self.hooks(name)
+        return text if self.read(text).get(name) == entry else put_in(text, text.index("{"), [name], entry)
+
+
+class Hooks:
+    """The hooks of Claude Code and Codex: for each event a list, in which everybody's stand side by side."""
+
+    read = staticmethod(json.loads)
+    empty = "{}"
+
+    def __init__(self, hooks):
+        self.hooks = hooks
+
+    @staticmethod
+    def sign(entry):
+        """By what an entry is known again when its address or its token has changed."""
+        does = [(hook.get("type"), hook.get("url") or hook.get("command") or "") for hook in entry["hooks"]]
+        does = [(kind, re.split(r"[/\\]", what)[-1]) for kind, what in does]
+        return entry.get("matcher"), does
+
+    def at(self, text, event, entry):
+        there = self.read(text).get("hooks", {}).get(event, [])
+        return next(((n, one) for n, one in enumerate(there) if self.sign(one) == self.sign(entry)), (None, None))
+
+    def each(self, name):
+        return [(event, entry) for event, entries in self.hooks(name).items() for entry in entries]
+
+    def take(self, text, name):
+        for event, entry in self.each(name):
+            number, _ = self.at(text, event, entry)
+            if number is not None:
+                text = take_out(text, text.index("{"), ["hooks", event, number])
+        return text
+
+    def put(self, text, name):
+        for event, entry in self.each(name):
+            number, there = self.at(text, event, entry)
+            if there != entry:
+                text = put_in(text, text.index("{"), ["hooks", event, number], entry)
+        return text
+
+
+class Skill:
+    """A file of its own, whole; every session is told its description, and the rest is read when it is used."""
+
+    read = staticmethod(str)
+    empty = ""
+
+    def __init__(self, text=None):
+        self.text = text
+
+    def take(self, text, name):
+        return ""
+
+    def put(self, text, name):
+        return self.text
 
 
 class Codex:
@@ -167,8 +207,8 @@ class Codex:
     empty = ""
     SHOWN = ("features", "code_mode", "direct_only_tool_namespaces")
 
-    def __init__(self, url, token):
-        self.entry = {"url": url, "bearer_token_env_var": token}
+    def __init__(self, url, headers):
+        self.entry = {"url": url, "http_headers": headers}
 
     def shown(self, text):
         table = self.read(text)
@@ -225,7 +265,9 @@ class Codex:
 
     def put(self, text, name):
         if self.read(text).get("mcp_servers", {}).get(name) != self.entry:
-            new = [f"[mcp_servers.{name}]", *(f"{key} = {json.dumps(value)}" for key, value in self.entry.items())]
+            headers = ", ".join(f"{key} = {json.dumps(value)}" for key, value in self.entry["http_headers"].items())
+            url = json.dumps(self.entry["url"])
+            new = [f"[mcp_servers.{name}]", f"url = {url}", f"http_headers = {{ {headers} }}"]
             lines = text.splitlines(keepends=True)
             if found := self.table(lines, ("mcp_servers", name)):
                 lines[slice(*found)] = [line + line_end(text) for line in new]
@@ -254,11 +296,15 @@ def without(kind, text, names):
         if not inner:
             table.pop(path[0], None)
 
-    if isinstance(kind, Hook):
-        ours = [kind.at(text, name)[1] for name in names]
-        hooks = said.get("hooks", {})
-        hooks["PreToolUse"] = [one for one in hooks.get("PreToolUse", []) if one not in ours]
-        clean(said, "hooks", "PreToolUse")
+    if isinstance(kind, Skill):
+        return None
+    if isinstance(kind, Named):
+        return {name: hooks for name, hooks in said.items() if name not in names}
+    if isinstance(kind, Hooks):
+        for event, entry in [one for name in names for one in kind.each(name)]:
+            there = said.setdefault("hooks", {}).setdefault(event, [])
+            there[:] = [one for one in there if kind.sign(one) != kind.sign(entry)]
+            clean(said, "hooks", event)
         return said
     servers = "mcp_servers" if isinstance(kind, Codex) else "mcpServers"
     for name in names:
@@ -291,16 +337,27 @@ def accounts():
                 print(f"{folder}: not set up by anybody, left as it is")
 
 
-def agents(server):
-    """Those on this machine, and with Claude Code the projects that name a server themselves."""
-    caller = server.url.removesuffix("/mcp") + "/caller"
+def agents(server, replaced):
+    """Those on this machine, and with Claude Code the projects that name the replaced server themselves."""
+
+    def skills(folder):
+        old = [(folder / replaced / "SKILL.md", Skill())] if replaced else []
+        return [*old, (folder / server.name / "SKILL.md", Skill(server.skill))]
+
+    def hooks(agent, kind, file):
+        return [(file, kind(lambda name: server.hooks(agent, name)))] if server.hooks(agent, server.name) else []
+
+    def headers(token):
+        return {"Authorization": f"Bearer {token}"}
+
     if program := shutil.which("claude"):
-        entry = {"type": "http", "url": server.url, "headers": {"Authorization": f"Bearer ${{{server.token}}}"}}
+        entry = {"type": "http", "url": server.url, "headers": headers(server.token)}
         projects = {}
         for folder, state in accounts():
-            files = [(state, Servers(entry)), (folder / "settings.json", Hook(caller, server.token))]
+            files = [(state, Servers(entry)), *hooks("Claude Code", Hooks, folder / "settings.json")]
+            files += skills(folder / "skills")
             yield Agent(f"Claude Code ({folder.name})", program, files, lambda ask, f=folder: claude(program, f, ask))
-            for project in json.loads(state.read_text("utf-8")).get("projects", {}):
+            for project in json.loads(state.read_text("utf-8")).get("projects", {}) if replaced else []:
                 file = Path(project) / ".mcp.json"
                 if file.is_file():
                     projects[os.path.normcase(file.resolve())] = file.resolve()
@@ -310,17 +367,23 @@ def agents(server):
         print("Claude Code: not on this machine")
     if program := shutil.which("codex"):
         folder = HOME / ".codex"
-        files = [(folder / "config.toml", Codex(server.url, server.reading))]
+        files = [(folder / "config.toml", Codex(server.url, headers(server.reading)))]
+        files += hooks("Codex", Hooks, folder / "hooks.json")
+        if server.hooks("Codex", server.name):
+            print("Codex: runs a new or changed hook only after you have looked at it there with /hooks")
         yield Agent("Codex", program, files, lambda ask: codex(program, folder, ask))
     else:
         print("Codex: not on this machine")
     if program := shutil.which("agy"):
-        # It takes no variable in a header, so its own settings hold the token.
-        entry = {"serverUrl": server.url, "headers": {"Authorization": f"Bearer {os.environ.get(server.reading, '')}"}}
-        files = [(HOME / ".gemini" / "config" / "mcp_config.json", Servers(entry))]
+        config = HOME / ".gemini" / "config"
+        files = [(config / "mcp_config.json", Servers({"serverUrl": server.url, "headers": headers(server.reading)}))]
+        files += hooks("Antigravity", Named, config / "hooks.json")
         yield Agent("Antigravity", program, files, lambda ask: antigravity(program, ask))
     else:
         print("Antigravity: not on this machine")
+    if shutil.which("codex") or shutil.which("agy"):
+        # Both look for skills here.
+        yield Agent("Codex and Antigravity", None, skills(HOME / ".agents" / "skills"), None)
 
 
 # Asking each for a real call: what its own record says of it, never what the model says
@@ -385,7 +448,7 @@ def codex(program, folder, ask):
 
 def antigravity(program, ask):
     lines, end = run([program, "-p", ask.prompt, "--print-timeout", "4m", "--output-format", "json"])
-    if not lines:
+    if not lines or not lines[0].get("conversation_id"):
         raise Wrong(end)
     record = HOME / ".gemini/antigravity-cli/brain" / lines[0]["conversation_id"]
     record = (record / ".system_generated/logs/transcript_full.jsonl").read_text("utf-8")
@@ -406,33 +469,47 @@ def antigravity(program, ask):
 
 
 class Server:
-    def __init__(self, name, url, token, reading, tool, arguments):
-        self.name, self.url, self.token, self.reading, self.tool = name, url, token, reading, tool
+    def __init__(self, folder, name, url, token, reading, tool, arguments):
+        self.name, self.url, self.tool = name, url, tool
+        self.token, self.reading = (Path(file).read_text("utf-8").strip() for file in (token, reading))
+        self.skill = (Path(folder) / "SKILL.md").read_text("utf-8")
+        self.wanted = json.loads((Path(folder) / "hooks.json").read_text("utf-8"))
         self.prompt = (
             f"Call the tool {tool} of the MCP server {name} once, with exactly these arguments: {arguments} "
             "Call nothing else, and end with the first line of its answer."
         )
 
+    def hooks(self, agent, name):
+        """The hooks there are for this agent, with what differs filled in."""
+        text = json.dumps(self.wanted.get(agent, {}))
+        for word, value in (("name", name), ("server", self.url.removesuffix("/mcp")), ("token", self.token)):
+            text = text.replace("{" + word + "}", value)
+        return json.loads(text)
 
-def show(path, old, new):
+
+def show(path, old, new, server):
     print(f"{path}:")
     for line in list(difflib.unified_diff(old.splitlines(), new.splitlines(), n=0, lineterm=""))[2:]:
+        for token in (server.token, server.reading):
+            line = line.replace(token, "<token>")
         print("  " + re.sub(r"Bearer (?!\$)[^\"']+", "Bearer <token>", line))
 
 
 def change(act, path, kind, server, replaced):
     """Says what changes in the file, and changes it unless it is only to be shown. False when nothing does."""
+    path = Path(os.path.realpath(path))
     there = path.is_file()
     old = path.read_bytes().decode("utf-8") if there else kind.empty
     names = [name for name in (server.name, replaced) if name]
+    # In a project's own file, and in the place of a replaced skill, nothing is put.
+    in_project = isinstance(kind, Servers) and not kind.entry
+    only_out = in_project or (isinstance(kind, Skill) and not kind.text)
     try:
-        # In a project's own file nothing is put; there only what is replaced goes.
-        in_project = isinstance(kind, Servers) and not kind.entry
         new = old
         for name in names:
             if name == replaced or (act == "out" and not in_project):
                 new = kind.take(new, name)
-        if act != "out" and not in_project:
+        if act != "out" and not only_out:
             new = kind.put(new, server.name)
         if without(kind, old, names) != without(kind, new, names):
             raise Wrong("more than the entry would change")
@@ -440,21 +517,34 @@ def change(act, path, kind, server, replaced):
         raise Wrong(f"{path}: left as it is, its form is not one that is known here: {e!r}") from e
     if new == old:
         return False
-    show(path, old, new)
+    show(path, old, new, server)
     if act == "show":
         return True
     # A project's file may hold a token, so the copy of it does not stay in the project.
     kept = path.with_name(f"{path.name}.before-{server.name}")
     if in_project:
         kept = HOME / ".claude" / (re.sub(r"\W", "-", str(path.parent)) + kept.name)
-    if there and not kept.exists():
+    if new == kind.empty and not kept.exists():
+        # It was made here.
+        path.unlink()
+        if isinstance(kind, Skill):
+            for folder in path.parents:
+                if folder.name.startswith(".claude") or any(folder.iterdir()):
+                    break
+                folder.rmdir()
+        return True
+    if there and not kept.exists() and not isinstance(kind, Skill):
         shutil.copy2(path, kept)
     path.parent.mkdir(parents=True, exist_ok=True)
     fresh = path.with_name(f"{path.name}.new-{server.name}")
     fresh.write_bytes(new.encode("utf-8"))
     if there:
         shutil.copymode(path, fresh)
+    if server.token in new or server.reading in new:
+        fresh.chmod(0o600)
     os.replace(fresh, path)
+    if act == "out" and kept.exists() and kept.read_bytes() == path.read_bytes():
+        kept.unlink()
     return True
 
 
@@ -462,11 +552,8 @@ def main():
     act, *given = sys.argv[1:]
     if act not in ("show", "put", "out", "ask"):
         raise Wrong(f"show, put, out or ask, not {act}")
-    server, replaced = Server(*given[:6]), "".join(given[6:])
-    missing = [name for name in sorted({server.token, server.reading}) if not os.environ.get(name)]
-    if missing and act != "out":
-        raise Wrong(f"not set in the environment: {', '.join(missing)}. The agents take the tokens from there")
-    found = list(agents(server))
+    server, replaced = Server(*given[:7]), "".join(given[7:])
+    found = list(agents(server, replaced))
     if act != "ask":
         changed = [change(act, *file, server, replaced) for agent in found for file in agent.files]
         if not any(changed):

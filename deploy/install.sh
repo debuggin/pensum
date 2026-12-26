@@ -1,12 +1,19 @@
 #!/bin/sh
-# Puts Pensum into every agent on this machine: each account of Claude Code, Codex and Antigravity.
-#   sh install.sh [show]      says what would change, and changes nothing
-#   sh install.sh put         changes it, then makes each agent call the server and says which was answered
-#   sh install.sh out         takes it out again
-#   sh install.sh ask         only makes each agent call
-# A server whose entries go when this one comes is named after the first word: sh install.sh put <its name>
-# Run it where the agents run, with PENSUM_TOKEN set in the environment as they have it.
+# Puts Pensum into every agent on this machine, with its hooks and its skill: each account of Claude Code, Codex and
+# Antigravity, on Windows, Linux and macOS.
+#   PENSUM_CREDENTIALS=<folder> sh install.sh [show]      says what would change, and changes nothing
+#   PENSUM_CREDENTIALS=<folder> sh install.sh put         changes it, then makes each agent call the server
+#   PENSUM_CREDENTIALS=<folder> sh install.sh out         takes it out again
+#   PENSUM_CREDENTIALS=<folder> sh install.sh ask         only makes each agent call
+# The folder is the one that run.sh takes, with token.txt. A server whose entries go when this one comes is named after
+# the first word: sh install.sh put <its name>. Run it where the agents run.
 set -eu
-PYTHON=$(command -v python || command -v python3)
-exec "$PYTHON" "$(dirname "$0")/agents.py" "${1:-show}" pensum http://127.0.0.1:8770/mcp PENSUM_TOKEN PENSUM_TOKEN \
-  next '{}' "${2:-}"
+: "${PENSUM_CREDENTIALS:?name the folder with token.txt}"
+HERE=$(dirname "$0")
+TOKEN=$PENSUM_CREDENTIALS/token.txt
+for PYTHON in python3 python; do
+  "$PYTHON" -c 'import tomllib' 2>/dev/null && exec "$PYTHON" "$HERE/agents.py" "${1:-show}" "$HERE" pensum \
+    http://127.0.0.1:8770/mcp "$TOKEN" "$TOKEN" next '{}' "${2:-}"
+done
+echo "install: this needs Python 3.11 or newer" >&2
+exit 1

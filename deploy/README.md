@@ -7,7 +7,8 @@ folder of the host.
 |---|---|
 | `build.sh COMMIT` | Fetches that commit from the remote, runs its tests, and builds the image `pensum:<first 12 characters of the commit>` |
 | `run.sh IMAGE [VOLUME]` | Starts the container `pensum`, reached at `http://127.0.0.1:8770/mcp` from this machine only |
-| `install.sh` | Puts the server into every agent on this machine, or takes it out, and makes each agent call it |
+| `install.sh` | Puts the server, its hook and its skill into every agent on this machine, or takes them out |
+| `SKILL.md`, `hooks.json` | The skill, and the hooks for each agent |
 | `agents.py` | What `install.sh` runs; it knows no server by itself, so other servers are put in with it too |
 | `backup.sh` | Backs up the store while the server works, checks the backup, and keeps the ten newest |
 | `verify.sh BACKUP` | Starts a server of its own on a backup and asks it; `backup.sh` calls it |
@@ -41,30 +42,42 @@ back, restore a backup. The copy stays until you remove it.
 ## Put it into the agents
 
 ```
+export PENSUM_CREDENTIALS=<the folder with token.txt>
 sh install.sh            says what would change in which file, and changes nothing
 sh install.sh put        changes it, then makes each agent call the server and says which was answered
 sh install.sh out        takes it out again
 sh install.sh ask        only makes each agent call
 ```
 
-It needs Python 3.11 or newer and `PENSUM_TOKEN` in the environment, set for good and for all programs of the user
-(on Windows `setx PENSUM_TOKEN <secret>`; what is running already does not see it). It finds each account of Claude Code
-(`~/.claude`, `~/.claude-<name>`), Codex and Antigravity, and names those that are not there. Everything else in their
-files stays as it is, and a file whose form it doesn't know is left alone with the reason. Said twice it changes nothing.
-The file as it was before the first change stays beside it as `<file>.before-pensum`.
+It is the same on Windows (in the shell of Git), Linux and macOS, and needs Python 3.11 or newer. It finds each account of
+Claude Code (`~/.claude`, `~/.claude-<name>`), Codex and Antigravity, and names those that are not there. Everything else
+in their files stays as it is, and a file whose form it doesn't know is left alone with the reason. Said twice it changes
+nothing. A file as it was before the first change stays beside it as `<file>.before-pensum`, until `out` has brought it
+back.
 
-Other servers are put in by the same `agents.py`: their own `install.sh` takes it from the clone of Pensum that lies
-beside theirs (`../pensum`).
+| Agent | What | Where |
+|---|---|---|
+| Claude Code, each account | the server | `.claude.json`: `mcpServers.pensum` |
+| | its hook | `settings.json`: `hooks.PreToolUse`, matcher `mcp__pensum__.*` |
+| | the skill | `skills/pensum/SKILL.md` |
+| Codex | the server | `~/.codex/config.toml`: `[mcp_servers.pensum]`, and `mcp__pensum` in the list `direct_only_tool_namespaces` |
+| Antigravity | the server | `~/.gemini/config/mcp_config.json`: `mcpServers.pensum` |
+| both | the skill | `~/.agents/skills/pensum/SKILL.md` |
 
-| Agent | File | Entry | Token |
-|---|---|---|---|
-| Claude Code, each account | `.claude.json` | `mcpServers.pensum` | from the environment |
-| | `settings.json` | the hook with the matcher `mcp__pensum__.*` | from the environment |
-| Codex | `config.toml` | `[mcp_servers.pensum]`, and `mcp__pensum` in the list `direct_only_tool_namespaces` | from the environment |
-| Antigravity | `~/.gemini/config/mcp_config.json` | `mcpServers.pensum` | in the file; it takes no variable there |
+The token is written into these files, which are the user's own, so nothing has to be set in the environment. When it
+changes, say `put` again. Only the user can read a file that holds it (on Windows by the rights of the user's folder).
+
+`SKILL.md` is the skill: every session is told its description, and Codex only its name. `hooks.json` has the hooks for
+each agent, by its name: `Claude Code`, `Codex` (goes to `~/.codex/hooks.json`; Codex runs a hook only after the user has
+looked at it with `/hooks`, and without that says nothing in `codex exec`) and `Antigravity` (`~/.gemini/config/hooks.json`).
+Without the hook, or when it fails, Claude Code works on; the server then refuses a change, and the session's record has the
+cause.
 
 When it takes the place of another server, `sh install.sh put <name of that one>` takes the entries of that one out, also
 those in the `.mcp.json` of projects that Claude Code knows. A session that is running sees the change when it starts anew.
+
+Other servers are put in by the same `agents.py`: their own `install.sh` takes it from the clone of Pensum that lies
+beside theirs (`../pensum`), and their `deploy` has a `SKILL.md` and a `hooks.json` of its own.
 
 ## Back up
 
