@@ -8,7 +8,8 @@ CREATE TABLE workers (
 
 -- All times are milliseconds since 1970, all tags one JSON array.
 CREATE TABLE tasks (
-    id TEXT PRIMARY KEY,
+    number INTEGER PRIMARY KEY, -- the row of the task in tasks_fts
+    id TEXT NOT NULL UNIQUE,
     title TEXT NOT NULL,
     description TEXT,
     status TEXT NOT NULL,
@@ -41,15 +42,15 @@ CREATE INDEX idx_dependencies_to ON dependencies(to_task_id, dep_type);
 CREATE INDEX idx_dependencies_type ON dependencies(dep_type);
 
 CREATE TABLE attachments (
+    number INTEGER PRIMARY KEY, -- the row of the attachment in attachments_fts
     task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
     attachment_type TEXT NOT NULL,
     sequence INTEGER NOT NULL,
     name TEXT NOT NULL,
     mime_type TEXT NOT NULL,
     content TEXT NOT NULL,
-    file_path TEXT,
     created_at INTEGER NOT NULL,
-    PRIMARY KEY (task_id, attachment_type, sequence)
+    UNIQUE (task_id, attachment_type, sequence)
 );
 
 -- Every state each task was in. The open entry, without an end, is the state it is in now.
@@ -65,18 +66,21 @@ CREATE TABLE task_sequence (
 CREATE INDEX idx_task_sequence_task ON task_sequence(task_id, id);
 CREATE INDEX idx_task_sequence_time ON task_sequence(timestamp);
 
--- The text that search looks through, kept in step by the triggers.
+-- The text that search looks through, kept in step by the triggers. A row is found by its number: SQLite looks through
+-- the whole table for one with a certain task_id.
 CREATE VIRTUAL TABLE tasks_fts USING fts5(task_id UNINDEXED, title, description);
 
 CREATE TRIGGER tasks_fts_insert AFTER INSERT ON tasks BEGIN
-    INSERT INTO tasks_fts(task_id, title, description) VALUES (NEW.id, NEW.title, COALESCE(NEW.description, ''));
+    INSERT INTO tasks_fts(rowid, task_id, title, description)
+    VALUES (NEW.number, NEW.id, NEW.title, COALESCE(NEW.description, ''));
 END;
 CREATE TRIGGER tasks_fts_update AFTER UPDATE OF title, description ON tasks BEGIN
-    DELETE FROM tasks_fts WHERE task_id = OLD.id;
-    INSERT INTO tasks_fts(task_id, title, description) VALUES (NEW.id, NEW.title, COALESCE(NEW.description, ''));
+    DELETE FROM tasks_fts WHERE rowid = OLD.number;
+    INSERT INTO tasks_fts(rowid, task_id, title, description)
+    VALUES (NEW.number, NEW.id, NEW.title, COALESCE(NEW.description, ''));
 END;
 CREATE TRIGGER tasks_fts_delete AFTER DELETE ON tasks BEGIN
-    DELETE FROM tasks_fts WHERE task_id = OLD.id;
+    DELETE FROM tasks_fts WHERE rowid = OLD.number;
 END;
 
 CREATE VIRTUAL TABLE attachments_fts USING fts5(
@@ -84,10 +88,9 @@ CREATE VIRTUAL TABLE attachments_fts USING fts5(
 );
 
 CREATE TRIGGER attachments_fts_insert AFTER INSERT ON attachments WHEN NEW.mime_type LIKE 'text/%' BEGIN
-    INSERT INTO attachments_fts(task_id, attachment_type, sequence, name, content)
-    VALUES (NEW.task_id, NEW.attachment_type, NEW.sequence, NEW.name, NEW.content);
+    INSERT INTO attachments_fts(rowid, task_id, attachment_type, sequence, name, content)
+    VALUES (NEW.number, NEW.task_id, NEW.attachment_type, NEW.sequence, NEW.name, NEW.content);
 END;
 CREATE TRIGGER attachments_fts_delete AFTER DELETE ON attachments BEGIN
-    DELETE FROM attachments_fts
-    WHERE task_id = OLD.task_id AND attachment_type = OLD.attachment_type AND sequence = OLD.sequence;
+    DELETE FROM attachments_fts WHERE rowid = OLD.number;
 END;

@@ -9,14 +9,17 @@ categories = ["development-tools"]
 
 [dependencies]
 anyhow = "1"
+async-channel = "2"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 chrono = "0.4"
 petname = "2"
-rmcp = { version = "0.14", features = ["server", "transport-io"] }
+rmcp = { version = "3.17", default-features = false, features = ["server", "transport-streamable-http-server"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+subtle = "2"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
 

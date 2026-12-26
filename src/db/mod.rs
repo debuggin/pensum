@@ -10,25 +10,30 @@ pub mod tasks;
 
 use anyhow::Result;
 use anyhow::bail;
-use rusqlite::{Connection, Params, Row};
+use rusqlite::{Connection, OpenFlags, Params, Row};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 
 /// The version of the tables in `schema.sql`. A store of another version is refused.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
-/// A handle to the store; clones share one connection.
-#[derive(Clone)]
+/// One connection to the store.
 pub struct Database {
-    conn: Arc<Mutex<Connection>>,
+    conn: Connection,
 }
 
 impl Database {
     /// Opens the store at a path and makes it if it is not there.
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
         let conn = Connection::open(path)?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")?;
+        // Readers and the writer then do not wait for each other. A change is on the disk when it is committed.
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
         Self::with_connection(conn)
+    }
+
+    /// Opens a store that is there already, only to read from it.
+    pub fn open_to_read<P: AsRef<Path>>(path: P) -> Result<Self> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Ok(Self { conn })
     }
 
     /// Opens an empty store that lives in memory only.
@@ -54,26 +59,28 @@ impl Database {
                 "this store has tables of version {version}; this program works with version {SCHEMA_VERSION}"
             );
         }
-        Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
-        })
+        Ok(Self { conn })
     }
 
-    /// Runs `f` with the connection to itself. A panic in another call does not take the store away: its transaction
-    /// was rolled back, and the connection is as good as before.
-    pub fn with_conn<F, T>(&self, f: F) -> Result<T>
-    where
-        F: FnOnce(&Connection) -> Result<T>,
-    {
-        f(&self.conn.lock().unwrap_or_else(|e| e.into_inner()))
+    fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        f(&self.conn)
     }
 
-    /// The same with a connection that can open a transaction.
-    pub fn with_conn_mut<F, T>(&self, f: F) -> Result<T>
-    where
-        F: FnOnce(&mut Connection) -> Result<T>,
-    {
-        f(&mut self.conn.lock().unwrap_or_else(|e| e.into_inner()))
+    /// Makes a change: all of what `f` does, or nothing when it fails. A change inside another is part of that one.
+    pub(crate) fn change<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        if !self.conn.is_autocommit() {
+            return f(&self.conn);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let result = f(&tx)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    /// Lets `f` read the store as it is at one moment, whatever others change meanwhile.
+    pub fn at_one_moment<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        let _moment = self.conn.unchecked_transaction()?;
+        f(self)
     }
 }
 

@@ -285,7 +285,6 @@ mod tests {
             String::new(),
             "Important searchable content here".to_string(),
             Some("text/plain".to_string()),
-            None,
         )
         .unwrap();
 

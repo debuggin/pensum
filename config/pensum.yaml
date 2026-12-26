@@ -3,9 +3,11 @@
 # section of the same name here; a section it leaves out stays as it is here. A name that is unknown, or a state that
 # is not defined, stops the server at its start.
 
-# Where the database, the contents kept as files, and the exports go. Relative to the folder the server starts in.
+# The address and port the server answers on.
+listen: 127.0.0.1:8770
+
+# Where the database and the exports go. Relative to the folder the server starts in.
 db_path: data/pensum.db
-media_dir: data/media
 export_dir: data/exports
 
 # The states of a task. `exits` are the states it may go to next; a state without exits is final. In a state with

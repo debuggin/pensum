@@ -3761,7 +3761,6 @@ mod attachment_tests {
             String::new(),
             r#"{"key": "value"}"#.to_string(),
             Some("application/json".to_string()),
-            None,
         )
         .unwrap();
         db.add_attachment(
@@ -3770,7 +3769,6 @@ mod attachment_tests {
             String::new(),
             "This is a text file".to_string(),
             Some("text/plain".to_string()),
-            None,
         )
         .unwrap();
         db.add_attachment(
@@ -3779,7 +3777,6 @@ mod attachment_tests {
             String::new(),
             "# Notes\nSome markdown".to_string(),
             Some("text/markdown".to_string()),
-            None,
         )
         .unwrap();
 
@@ -3814,7 +3811,6 @@ mod attachment_tests {
             String::new(),
             r#"{"key": "value"}"#.to_string(),
             Some("application/json".to_string()),
-            None,
         )
         .unwrap();
         db.add_attachment(
@@ -3823,7 +3819,6 @@ mod attachment_tests {
             String::new(),
             r#"{"setting": true}"#.to_string(),
             Some("application/json".to_string()),
-            None,
         )
         .unwrap();
         db.add_attachment(
@@ -3832,7 +3827,6 @@ mod attachment_tests {
             String::new(),
             "Text content".to_string(),
             Some("text/plain".to_string()),
-            None,
         )
         .unwrap();
 
@@ -3861,7 +3855,6 @@ mod attachment_tests {
             String::new(),
             r#"{"key": "value"}"#.to_string(),
             Some("application/json".to_string()),
-            None,
         )
         .unwrap();
         db.add_attachment(
@@ -3870,7 +3863,6 @@ mod attachment_tests {
             String::new(),
             r#"{"type": "object"}"#.to_string(),
             Some("application/json".to_string()),
-            None,
         )
         .unwrap();
         db.add_attachment(
@@ -3879,7 +3871,6 @@ mod attachment_tests {
             String::new(),
             "Plain text".to_string(),
             Some("text/plain".to_string()),
-            None,
         )
         .unwrap();
 
@@ -3902,7 +3893,6 @@ mod attachment_tests {
             String::new(),
             "Content 1".to_string(),
             Some("text/plain".to_string()),
-            None,
         )
         .unwrap();
         db.add_attachment(
@@ -3911,7 +3901,6 @@ mod attachment_tests {
             String::new(),
             "{}".to_string(),
             Some("application/json".to_string()),
-            None,
         )
         .unwrap();
 

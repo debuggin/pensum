@@ -149,10 +149,8 @@ fn insert_task(conn: &Connection, new: NewTask, states: &StatesConfig) -> Result
 
 impl Database {
     pub fn create_task(&self, new: NewTask, states: &StatesConfig) -> Result<Task> {
-        self.with_conn_mut(|conn| {
-            let tx = conn.transaction()?;
-            let task = insert_task(&tx, new, states)?;
-            tx.commit()?;
+        self.change(|tx| {
+            let task = insert_task(tx, new, states)?;
             Ok(task)
         })
     }
@@ -172,19 +170,9 @@ impl Database {
         for dep_type in std::iter::once(child_type).chain(sibling_type) {
             deps.get_definition(dep_type)?;
         }
-        self.with_conn_mut(|conn| {
-            let tx = conn.transaction()?;
+        self.change(|tx| {
             let mut ids = Vec::new();
-            insert_tree(
-                &tx,
-                tree,
-                parent,
-                child_type,
-                sibling_type,
-                states,
-                &mut ids,
-            )?;
-            tx.commit()?;
+            insert_tree(tx, tree, parent, child_type, sibling_type, states, &mut ids)?;
             Ok(ids)
         })
     }
@@ -204,10 +192,8 @@ impl Database {
         states: &StatesConfig,
         deps: &DependenciesConfig,
     ) -> Result<UpdateResult> {
-        self.with_conn_mut(|conn| {
-            let tx = conn.transaction()?;
-            let result = change_task(&tx, task_id, worker_id, change, states, deps)?;
-            tx.commit()?;
+        self.change(|tx| {
+            let result = change_task(tx, task_id, worker_id, change, states, deps)?;
             Ok(result)
         })
     }
@@ -222,9 +208,8 @@ impl Database {
         obliterate: bool,
         force: bool,
     ) -> Result<()> {
-        self.with_conn_mut(|conn| {
-            let tx = conn.transaction()?;
-            let task = require_task(&tx, task_id)?;
+        self.change(|tx| {
+            let task = require_task(tx, task_id)?;
             if let Some(owner) = &task.worker_id
                 && owner != worker_id
                 && !force
@@ -262,7 +247,6 @@ impl Database {
                     params![task_id, now_ms(), worker_id, reason],
                 )?;
             }
-            tx.commit()?;
             Ok(())
         })
     }

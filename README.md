@@ -1,25 +1,36 @@
 # Pensum
 
 A server that keeps tasks and the links between them for many agents at once. It speaks
-[MCP](https://modelcontextprotocol.io) and has no other way in: no command line and no web pages.
+[MCP](https://modelcontextprotocol.io) over HTTP and has no other way in: no command line and no web pages.
 
 A task has a title, a description, a state, a priority from 0 to 10, tags, and what is attached to it. Links say what
 waits for what and what belongs to what; no circle can arise, and a task has at most one parent. A worker claims a
 task before it works on it, and nobody else changes it until it is let go. Every change of state is kept with its
 time, its worker and its reason.
 
-## Build and run
+## Run
+
+One server serves everybody, in a container of its own; [deploy](deploy/README.md) builds, starts, backs up and restores
+it. Without a container:
 
 ```
 cargo build --release
+PENSUM_TOKEN=<secret> PENSUM_READ_ONLY_TOKEN=<another> target/release/pensum
 ```
 
-The program is `target/release/pensum`. It takes no arguments, speaks MCP on standard input and output, and logs to
-standard error. An MCP client starts it like this:
+It takes no arguments and answers MCP over HTTP at `http://127.0.0.1:8770/mcp`. Every request needs one of the two
+tokens; without one nothing is answered. With the first everything can be done, with the second only what reads, and
+only those tools are listed. An MCP client is told:
 
 ```json
-{ "mcpServers": { "pensum": { "command": "/path/to/pensum" } } }
+{ "mcpServers": { "pensum": { "type": "http", "url": "http://127.0.0.1:8770/mcp",
+                              "headers": { "Authorization": "Bearer ${PENSUM_TOKEN}" } } } }
 ```
+
+One task makes all changes, in the order they come, and answers when a change is on the disk. A change is made whole or
+not at all. Questions are answered side by side, each from one moment of the store, so a long list holds up nobody. The
+changes of a `bulk_update` or a `link` of several tasks take their turns with those of others. Every request stands for
+itself: after a restart clients go on without connecting anew.
 
 ## Tools
 
@@ -55,16 +66,16 @@ does not have is refused.
 
 ## Settings
 
-[config/pensum.yaml](config/pensum.yaml) is built in and holds every default with its explanation: where the data
-goes, the states and the ways between them, the types of links, the gates, and the types of attachments. To change
+[config/pensum.yaml](config/pensum.yaml) is built in and holds every default with its explanation: the address,
+where the data goes, the states and the ways between them, the types of links, the gates, and the types of attachments. To change
 something, name a file of your own in `PENSUM_CONFIG_PATH`; each section in it replaces the whole section of that name.
 The server checks the settings when it starts and stops with the reason if something is wrong.
 
 ## Data
 
 The store is one SQLite database; its tables are in [src/db/schema.sql](src/db/schema.sql). A store with tables of
-another version is refused. To move to another one, `export` from the old and `import` into the new; what was kept as
-files with `store_as_file` lies in `media_dir` and is copied along by hand.
+another version is refused. To move to another one, `export` from the old and `import` into the new. Attachments are kept
+in the database too.
 
 ## Origin and licence
 

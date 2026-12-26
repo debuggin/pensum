@@ -95,23 +95,21 @@ impl Database {
             },
             registered_at: now_ms(),
         };
-        self.with_conn_mut(|conn| {
-            let tx = conn.transaction()?;
-            if find_worker(&tx, &worker.id)?.is_some() {
+        self.change(|tx| {
+            if find_worker(tx, &worker.id)?.is_some() {
                 if !force {
                     bail!(
                         "Worker ID '{}' already registered. Use force=true to reconnect.",
                         worker.id
                     );
                 }
-                release_tasks(&tx, &worker.id, &states.disconnect_state)?;
+                release_tasks(tx, &worker.id, &states.disconnect_state)?;
                 tx.execute("DELETE FROM workers WHERE id = ?1", params![worker.id])?;
             }
             tx.execute(
                 "INSERT INTO workers (id, max_claims, registered_at) VALUES (?1, ?2, ?3)",
                 params![worker.id, worker.max_claims, worker.registered_at],
             )?;
-            tx.commit()?;
             Ok(worker)
         })
     }
@@ -122,12 +120,10 @@ impl Database {
 
     /// Takes a worker out and lets go of its tasks. Returns their ids.
     pub fn unregister_worker(&self, worker_id: &str, final_status: &str) -> Result<Vec<String>> {
-        self.with_conn_mut(|conn| {
-            let tx = conn.transaction()?;
-            require_worker(&tx, worker_id)?;
-            let released = release_tasks(&tx, worker_id, final_status)?;
+        self.change(|tx| {
+            require_worker(tx, worker_id)?;
+            let released = release_tasks(tx, worker_id, final_status)?;
             tx.execute("DELETE FROM workers WHERE id = ?1", params![worker_id])?;
-            tx.commit()?;
             Ok(released)
         })
     }

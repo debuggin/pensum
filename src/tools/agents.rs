@@ -1,6 +1,6 @@
 //! Connecting, disconnecting and seeing who is there.
 
-use super::{get_bool, get_i32, get_string, make_tool, require_string};
+use super::{get_bool, get_i32, get_string, make_reader, make_tool, require_string};
 use crate::config::{Config, StatesConfig};
 use crate::db::Database;
 use crate::error::ToolError;
@@ -43,7 +43,7 @@ pub fn get_tools(states: &StatesConfig) -> Vec<Tool> {
             }),
             &["worker_id"],
         ),
-        make_tool(
+        make_reader(
             "list_agents",
             "List the connected workers and how many tasks each is at work on.",
             json!({}),

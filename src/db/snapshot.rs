@@ -40,11 +40,10 @@ impl Snapshot {
 impl Database {
     /// Everything in the store, as it was at one moment.
     pub fn export_snapshot(&self) -> Result<Snapshot> {
-        self.with_conn_mut(|conn| {
-            let tx = conn.transaction()?;
+        self.change(|tx| {
             let mut tables = BTreeMap::new();
             for (table, order) in TABLES {
-                tables.insert(table.to_string(), export_table(&tx, table, order)?);
+                tables.insert(table.to_string(), export_table(tx, table, order)?);
             }
             Ok(Snapshot {
                 schema_version: SCHEMA_VERSION,
@@ -67,8 +66,7 @@ impl Database {
                 bail!("the export has a table '{table}' that this store does not have");
             }
         }
-        self.with_conn_mut(|conn| {
-            let tx = conn.transaction()?;
+        self.change(|tx| {
             for (table, _) in TABLES {
                 let used: bool =
                     tx.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {table})"), [], |row| {
@@ -80,11 +78,10 @@ impl Database {
             }
             for (table, _) in TABLES {
                 for (number, row) in snapshot.tables.get(table).into_iter().flatten().enumerate() {
-                    import_row(&tx, table, row)
+                    import_row(tx, table, row)
                         .with_context(|| format!("row {} of table '{table}'", number + 1))?;
                 }
             }
-            tx.commit()?;
             Ok(())
         })
     }

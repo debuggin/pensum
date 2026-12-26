@@ -17,7 +17,7 @@ pub fn get_tools() -> Vec<Tool> {
     vec![
         make_tool(
             "export",
-            "Write the whole store into a new file: workers, tasks with the deleted ones, links, attachments and history. Contents kept as files beside the store are named in it, not contained.",
+            "Write the whole store into a new file: workers, tasks with the deleted ones, links, attachments and history.",
             json!({ "name": name }),
             &["name"],
         ),

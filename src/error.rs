@@ -13,6 +13,7 @@ pub enum ErrorCode {
     DependencyNotSatisfied,
     GatesNotSatisfied,
     UnknownTool,
+    ReadOnly,
 }
 
 #[derive(Debug, Serialize)]
@@ -80,6 +81,13 @@ impl ToolError {
         }
         .with_suggestion(
             "Wait until they are done. list_tasks(ready=true) shows what can start now, scan(task=<id>, before=-1) all that this one waits for.",
+        )
+    }
+
+    pub fn read_only(name: &str) -> Self {
+        Self::new(
+            ErrorCode::ReadOnly,
+            format!("{name} changes the store, and your token may only read"),
         )
     }
 

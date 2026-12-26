@@ -1,12 +1,14 @@
 //! Linking tasks.
 
 use super::{get_string, make_tool, one_or_more, require_strings};
-use crate::config::DependenciesConfig;
+use crate::config::{Config, DependenciesConfig};
 use crate::db::Database;
 use crate::error::ToolError;
+use crate::store::Store;
 use anyhow::Result;
 use rmcp::model::Tool;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 pub fn get_tools(deps: &DependenciesConfig) -> Vec<Tool> {
     let link_type = |default: &str| {
@@ -52,18 +54,26 @@ pub fn get_tools(deps: &DependenciesConfig) -> Vec<Tool> {
     ]
 }
 
-pub fn link(db: &Database, deps: &DependenciesConfig, args: Value) -> Result<Value> {
+/// Each link is a change of its own, so that the changes of others go in between.
+pub async fn link(store: &Store, config: &Arc<Config>, args: Value) -> Result<Value> {
     let dep_type = get_string(&args, "type").unwrap_or_else(|| "blocks".to_string());
     let to_ids = require_strings(&args, "to")?;
     let (mut created, mut existing, mut errors) = (vec![], vec![], vec![]);
     for from in &require_strings(&args, "from")? {
         for to in &to_ids {
             let pair = json!({ "from": from, "to": to });
-            match db.add_dependency(from, to, &dep_type, deps) {
+            let (from, to) = (from.clone(), to.clone());
+            let (dep_type, config) = (dep_type.clone(), config.clone());
+            let made = store
+                .change(move |db| db.add_dependency(&from, &to, &dep_type, &config.dependencies))
+                .await;
+            match made {
                 Ok(true) => created.push(pair),
                 Ok(false) => existing.push(pair),
                 Err(e) => {
-                    errors.push(json!({ "from": from, "to": to, "error": e.to_string() }));
+                    let mut failed = pair;
+                    failed["error"] = json!(e.to_string());
+                    errors.push(failed);
                 }
             }
         }

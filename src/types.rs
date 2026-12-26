@@ -120,9 +120,6 @@ pub struct Attachment {
     pub name: String,
     pub mime_type: String,
     pub content: String,
-    /// The file that holds the content, when it is not in the store.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub file_path: Option<String>,
     #[serde(serialize_with = "iso")]
     pub created_at: i64,
 }

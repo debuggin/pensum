@@ -6,6 +6,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 const BUILT_IN: &str = include_str!("../config/pensum.yaml");
@@ -16,8 +17,8 @@ pub const CONFIG_PATH_VAR: &str = "PENSUM_CONFIG_PATH";
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    pub listen: SocketAddr,
     pub db_path: PathBuf,
-    pub media_dir: PathBuf,
     pub export_dir: PathBuf,
     pub states: StatesConfig,
     pub dependencies: DependenciesConfig,

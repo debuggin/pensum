@@ -1,6 +1,6 @@
 //! What happened to the tasks, and how long they were in each state.
 
-use super::{get_i32, get_string, get_strings, make_tool, require_string};
+use super::{get_i32, get_string, get_strings, make_reader, require_string};
 use crate::config::StatesConfig;
 use crate::db::{Database, now_ms};
 use crate::error::ToolError;
@@ -17,7 +17,7 @@ pub fn get_tools(states: &StatesConfig) -> Vec<Tool> {
         "description": "Only the times in these states"
     });
     vec![
-        make_tool(
+        make_reader(
             "task_history",
             "Show every state a task was in: from when, until when, who brought it there and why, and the time spent in each state and by each worker.",
             json!({
@@ -26,7 +26,7 @@ pub fn get_tools(states: &StatesConfig) -> Vec<Tool> {
             }),
             &["task"],
         ),
-        make_tool(
+        make_reader(
             "project_history",
             "Show the changes of state of all tasks in a span of time, the newest first, with counts and times for each state and each worker.",
             json!({

@@ -1,0 +1,5 @@
+# The settings of the server in its container; everything else is as in config/pensum.yaml. Only the port that run.sh
+# opens leads in from outside.
+listen: 0.0.0.0:8770
+db_path: /data/pensum.db
+export_dir: /data/exports

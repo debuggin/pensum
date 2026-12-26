@@ -4,5 +4,6 @@ pub mod config;
 pub mod db;
 pub mod error;
 pub mod gates;
+pub mod store;
 pub mod tools;
 pub mod types;

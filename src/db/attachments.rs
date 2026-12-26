@@ -1,4 +1,4 @@
-//! Attachments: what is kept with a task, in the store or as a file beside it.
+//! Attachments: what is kept with a task.
 
 use super::{Database, now_ms, rows};
 use crate::error::ToolError;
@@ -14,14 +14,12 @@ fn parse_attachment_row(row: &Row) -> rusqlite::Result<Attachment> {
         name: row.get("name")?,
         mime_type: row.get("mime_type")?,
         content: row.get("content")?,
-        file_path: row.get("file_path")?,
         created_at: row.get("created_at")?,
     })
 }
 
 impl Database {
-    /// Adds an attachment and returns its number among those of its type. With `file_path` the content is in that
-    /// file and `content` is empty.
+    /// Adds an attachment and returns its number among those of its type.
     pub fn add_attachment(
         &self,
         task_id: &str,
@@ -29,18 +27,16 @@ impl Database {
         name: String,
         content: String,
         mime_type: Option<String>,
-        file_path: Option<String>,
     ) -> Result<i32> {
-        self.with_conn_mut(|conn| {
-            let tx = conn.transaction()?;
-            if super::tasks::find_task(&tx, task_id)?.is_none() {
+        self.change(|tx| {
+            if super::tasks::find_task(tx, task_id)?.is_none() {
                 return Err(ToolError::task_not_found(task_id).into());
             }
             let sequence = tx.query_row(
-                "INSERT INTO attachments (task_id, attachment_type, sequence, name, mime_type, content, file_path, created_at)
+                "INSERT INTO attachments (task_id, attachment_type, sequence, name, mime_type, content, created_at)
                  VALUES (?1, ?2,
                      (SELECT COALESCE(MAX(sequence) + 1, 0) FROM attachments WHERE task_id = ?1 AND attachment_type = ?2),
-                     ?3, ?4, ?5, ?6, ?7)
+                     ?3, ?4, ?5, ?6)
                  RETURNING sequence",
                 params![
                     task_id,
@@ -48,12 +44,10 @@ impl Database {
                     name,
                     mime_type.as_deref().unwrap_or("text/plain"),
                     content,
-                    file_path,
                     now_ms(),
                 ],
                 |row| row.get(0),
             )?;
-            tx.commit()?;
             Ok(sequence)
         })
     }

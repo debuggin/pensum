@@ -163,10 +163,8 @@ impl Database {
         dep_type: &str,
         deps: &DependenciesConfig,
     ) -> Result<bool> {
-        self.with_conn_mut(|conn| {
-            let tx = conn.transaction()?;
-            let made = link_checked(&tx, from, to, dep_type, deps)?;
-            tx.commit()?;
+        self.change(|tx| {
+            let made = link_checked(tx, from, to, dep_type, deps)?;
             Ok(made)
         })
     }
@@ -201,8 +199,7 @@ impl Database {
         dep_type: &str,
         deps: &DependenciesConfig,
     ) -> Result<Relinked> {
-        self.with_conn_mut(|conn| {
-            let tx = conn.transaction()?;
+        self.change(|tx| {
             let mut result = Relinked::default();
             for (a, b) in pairs(prev_from, prev_to) {
                 let removed = tx.execute(
@@ -214,10 +211,9 @@ impl Database {
                 }
             }
             for (a, b) in pairs(from, to) {
-                link_checked(&tx, a, b, dep_type, deps)?;
+                link_checked(tx, a, b, dep_type, deps)?;
                 result.linked.push((a.clone(), b.clone()));
             }
-            tx.commit()?;
             Ok(result)
         })
     }

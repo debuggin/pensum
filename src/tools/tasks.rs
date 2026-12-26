@@ -2,17 +2,20 @@
 
 use super::attachments::{NewAttachment, add as add_attachment, mode_schema};
 use super::{
-    get_bool, get_i32, get_string, get_strings, make_tool, require_string, require_strings,
+    get_bool, get_i32, get_string, get_strings, make_reader, make_tool, require_string,
+    require_strings,
 };
 use crate::config::{Config, DependenciesConfig, StatesConfig};
 use crate::db::Database;
 use crate::db::deps::Direction;
 use crate::db::tasks::{ListTasksQuery, NewTask, TaskChange};
 use crate::error::ToolError;
+use crate::store::Store;
 use crate::types::{MAX_TITLE_LEN, Task, TaskTreeInput, title_from};
 use anyhow::Result;
 use rmcp::model::Tool;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 pub fn get_tools(states: &StatesConfig) -> Vec<Tool> {
     let status = |description: &str| json!({ "type": "string", "enum": states.state_names(), "description": description });
@@ -59,13 +62,13 @@ pub fn get_tools(states: &StatesConfig) -> Vec<Tool> {
             }),
             &["tree"],
         ),
-        make_tool(
+        make_reader(
             "get",
             "Read one task: its fields, what it waits for, and a list of its attachments without their contents.",
             json!({ "task": text("The task") }),
             &["task"],
         ),
-        make_tool(
+        make_reader(
             "list_tasks",
             "List tasks. Use one of ready, blocked, claimed, or parent with recursive, or the other filters together.",
             json!({
@@ -149,7 +152,7 @@ pub fn get_tools(states: &StatesConfig) -> Vec<Tool> {
             }),
             &["worker_id", "task"],
         ),
-        make_tool(
+        make_reader(
             "scan",
             "Follow the links from a task. Each direction takes a number of steps: 0 for none, -1 for all.",
             json!({
@@ -161,7 +164,7 @@ pub fn get_tools(states: &StatesConfig) -> Vec<Tool> {
             }),
             &["task"],
         ),
-        make_tool(
+        make_reader(
             "status_summary",
             "Count the tasks in each state.",
             json!({ "parent": text("Count only this task and everything below it") }),
@@ -336,8 +339,6 @@ pub fn update(db: &Database, config: &Config, args: Value) -> Result<Value> {
             content,
             mime: field("mime"),
             mode: field("mode"),
-            file: None,
-            store_as_file: false,
         };
         match add_attachment(db, config, &task_id, &new) {
             Ok(added) => attached.push(added),
@@ -417,7 +418,8 @@ pub fn update(db: &Database, config: &Config, args: Value) -> Result<Value> {
     Ok(answer)
 }
 
-pub fn bulk_update(db: &Database, config: &Config, args: Value) -> Result<Value> {
+/// Each task is a change of its own, so that the changes of others go in between.
+pub async fn bulk_update(store: &Store, config: &Arc<Config>, args: Value) -> Result<Value> {
     let task_ids = require_strings(&args, "tasks")?;
     require_string(&args, "worker_id")?;
     require_string(&args, "status")?;
@@ -428,7 +430,8 @@ pub fn bulk_update(db: &Database, config: &Config, args: Value) -> Result<Value>
             fields.remove("tasks");
         }
         one["task"] = json!(task_id);
-        match update(db, config, one) {
+        let config = config.clone();
+        match store.change(move |db| update(db, &config, one)).await {
             Ok(task) => succeeded.push(json!({
                 "id": task_id,
                 "title": task["title"],

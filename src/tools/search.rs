@@ -1,13 +1,13 @@
 //! Searching the text of tasks and attachments.
 
-use super::{get_bool, get_i32, get_string, make_tool, require_string};
+use super::{get_bool, get_i32, get_string, make_reader, require_string};
 use crate::db::Database;
 use anyhow::Result;
 use rmcp::model::Tool;
 use serde_json::{Value, json};
 
 pub fn get_tools() -> Vec<Tool> {
-    vec![make_tool(
+    vec![make_reader(
         "search",
         "Find tasks by the words in them, the best match first, with the places marked.",
         json!({
