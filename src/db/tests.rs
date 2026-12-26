@@ -213,6 +213,59 @@ fn every_question_finds_its_rows_by_an_index() {
     assert_eq!(used, wanted);
 }
 
+/// How many steps SQLite took for all statements the connection keeps prepared, since this was last asked.
+fn steps(db: &Database) -> i64 {
+    let mut steps = 0;
+    // SAFETY: as in `kept`.
+    unsafe {
+        let connection = db.conn.handle();
+        let mut statement = ffi::sqlite3_next_stmt(connection, std::ptr::null_mut());
+        while !statement.is_null() {
+            let taken = ffi::sqlite3_stmt_status(statement, ffi::SQLITE_STMTSTATUS_VM_STEP, 1);
+            steps += i64::from(taken);
+            statement = ffi::sqlite3_next_stmt(connection, statement);
+        }
+    }
+    steps
+}
+
+/// What is done with one item costs the same however many others there are.
+#[test]
+fn one_item_does_not_cost_more_among_many() {
+    let taken = |others: i64| -> Vec<(&str, i64)> {
+        let db = asked();
+        let sql = "WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < ?1)
+            INSERT INTO items (id, long_id, project, kind, title, state, priority)
+            SELECT 'other-' || n, 'long-' || n, 1, 'epic', 'other', 'open', 2 FROM numbers";
+        run(&db.conn, sql, [others]).unwrap();
+        let id = db.item(4).unwrap().id;
+        ask(&db, "change", json!({ "id": id, "state": "open" }));
+        let calls = [
+            ("read", json!({ "id": id })),
+            ("change", json!({ "id": id, "title": "newer" })),
+            ("comment", json!({ "id": id, "text": "so" })),
+            ("claim", json!({ "id": id })),
+            (
+                "complete",
+                json!({ "id": id, "implementation": "i", "commits": ["0123456789abcdef0123456789abcdef01234567"] }),
+            ),
+        ];
+        steps(&db);
+        let calls = calls.into_iter().map(|(tool, args)| {
+            ask(&db, tool, args);
+            (tool, steps(&db))
+        });
+        calls.collect()
+    };
+    let more: Vec<String> = taken(10)
+        .into_iter()
+        .zip(taken(5000))
+        .filter(|((_, few), (_, many))| *many >= few + 500)
+        .map(|((tool, few), (_, many))| format!("{tool}: {few} steps among 10, {many} among 5000"))
+        .collect();
+    assert_eq!(more, Vec::<String>::new());
+}
+
 #[test]
 fn the_tables_refuse_what_cannot_be() {
     let db = asked();

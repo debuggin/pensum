@@ -198,7 +198,8 @@ pub fn brief(db: &Database, item: &Item, me: Option<&Author>, old_texts: bool) -
 pub fn project(db: &Database, project: &ProjectView) -> Result<String> {
     let mut lines = vec![format!(
         "{}, a project; not finished in it: {}",
-        project.name, project.unfinished
+        project.name,
+        db.unfinished_in(&project.name)?
     )];
     if !project.memories.is_empty() {
         lines.push(format!(

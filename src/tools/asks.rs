@@ -79,11 +79,7 @@ pub fn next(db: &Database, caller: &Caller, args: &Value) -> Result<String> {
 
 pub fn read(db: &Database, caller: &Caller, args: &Value) -> Result<String> {
     let id = require_string(args, "id")?;
-    if let Some(project) = db
-        .projects()?
-        .into_iter()
-        .find(|project| project.name == id)
-    {
+    if let Some(project) = db.project_named(&id)? {
         return show::project(db, &project);
     }
     let old_texts = args["old_texts"] == true;

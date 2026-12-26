@@ -151,7 +151,7 @@ pub fn change(db: &Database, author: &Author, args: &Value) -> Result<String> {
     let config = db.config();
     let id = require_string(args, "id")?;
     adds_something(args)?;
-    if db.projects()?.iter().any(|project| project.name == id) {
+    if db.project_named(&id)?.is_some() {
         return change_project(db, author, &id, args);
     }
     let passage = match (get_string(args, "old"), get_string(args, "new")) {

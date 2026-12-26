@@ -13,8 +13,6 @@ pub struct ProjectView {
     pub name: String,
     /// They hold for everything in it.
     pub memories: Vec<String>,
-    /// How many of its items are not finished.
-    pub unfinished: i64,
 }
 
 fn parse(row: &Row) -> rusqlite::Result<Project> {
@@ -110,6 +108,22 @@ impl Database {
         })
     }
 
+    /// The project with this name, if there is one.
+    pub fn project_named(&self, name: &str) -> Result<Option<ProjectView>> {
+        let project = find(&self.conn, name)?;
+        project.map(|p| self.project_view(p)).transpose()
+    }
+
+    /// How many items of a project are not finished. This reads them all.
+    pub fn unfinished_in(&self, project: &str) -> Result<i64> {
+        let mut count = self.conn.prepare_cached(
+            "SELECT COUNT(*) FROM items
+             WHERE project = ?1 AND state IN (SELECT value FROM json_each(?2))",
+        )?;
+        let of = params![self.project(project)?.number, self.unfinished_states()];
+        Ok(count.query_row(of, |row| row.get(0))?)
+    }
+
     pub fn project(&self, name: &str) -> Result<Project> {
         find(&self.conn, name)?.ok_or_else(|| {
             let message = match self.project_names() {
@@ -169,15 +183,6 @@ impl Database {
     fn project_view(&self, project: Project) -> Result<ProjectView> {
         Ok(ProjectView {
             memories: named_by(&self.conn, Of::Project(project.number))?,
-            unfinished: self
-                .conn
-                .prepare_cached(
-                    "SELECT COUNT(*) FROM items
-                     WHERE project = ?1 AND state IN (SELECT value FROM json_each(?2))",
-                )?
-                .query_row(params![project.number, self.unfinished_states()], |row| {
-                    row.get(0)
-                })?,
             name: project.name,
         })
     }
