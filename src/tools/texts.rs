@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 pub const INSTRUCTIONS: &str = "\
 The task store: what is to be done, in which order, who does it, and what became of it. next shows what to do now. \
 Keep an item true while you work on it: claim it when you start, comment what you find, change what is no longer so, \
-complete it when it is shown to be done.";
+complete it when it is shown to be done. Before you change something, find what uses it: that has to hold \
+afterwards as well.";
 
 fn text(help: &str) -> Value {
     if help.is_empty() {
