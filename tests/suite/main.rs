@@ -7,6 +7,7 @@ mod gates;
 mod graph;
 mod items;
 mod lists;
+mod moments;
 mod places;
 mod settings;
 mod snapshot;

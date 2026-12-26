@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 /// What is asked for; all of it holds together.
 #[derive(Debug, Default)]
 pub struct ListQuery {
-    pub project: String,
+    /// None: all projects.
+    pub project: Option<String>,
     /// Any of these; empty for all.
     pub kinds: Vec<String>,
     pub states: Vec<String>,
@@ -20,8 +21,8 @@ pub struct ListQuery {
     pub recursive: bool,
     /// Only what waits for this item.
     pub needs: Option<String>,
-    /// Only what names this memory itself.
-    pub memory: Option<String>,
+    /// Only what names one of these memories itself; empty for all.
+    pub memories: Vec<String>,
     pub claimed: bool,
     /// Only new work that waits for nothing: the nearest stage first, then the most urgent.
     pub ready: bool,
@@ -47,7 +48,9 @@ impl Database {
         let states = &self.config.states;
         let any = |names: &[String]| (!names.is_empty()).then(|| json_list(names.iter().cloned()));
         let mut wanted = Conditions::default();
-        wanted.add("i.project = ?", Some(self.project(&query.project)?.number));
+        let project = query.project.as_ref();
+        let project = project.map(|name| self.project(name)).transpose()?;
+        wanted.add("i.project = ?", project.map(|project| project.number));
         wanted.add(
             "i.kind IN (SELECT value FROM json_each(?))",
             any(&query.kinds),
@@ -82,8 +85,8 @@ impl Database {
             );
         }
         wanted.add(
-            "i.number IN (SELECT item FROM memories WHERE memory = ?)",
-            query.memory.clone(),
+            "i.number IN (SELECT item FROM memories WHERE memory IN (SELECT value FROM json_each(?)))",
+            any(&query.memories),
         );
         if query.claimed {
             wanted.always("i.holder IS NOT NULL");

@@ -143,7 +143,7 @@ pub fn get_tools(config: &Config) -> Vec<Tool> {
             vec![
                 (
                     "project",
-                    text_arg("The project (default: the only one there is)"),
+                    text_arg("The project (default: the only one there is; with memory, all)"),
                 ),
                 (
                     "ready",
@@ -182,8 +182,8 @@ pub fn get_tools(config: &Config) -> Vec<Tool> {
                 ),
                 (
                     "memory",
-                    text_arg(
-                        "Only what names this memory itself; what stands in such an item inherits it",
+                    one_or_more(
+                        "Only what names one of these memories itself, as when it was replaced; what stands in such an item inherits it. The projects that name it are told too",
                     ),
                 ),
                 ("limit", number_arg("How many to return (default: 50)")),
@@ -371,14 +371,18 @@ pub fn get(db: &Database, args: &Value) -> Result<Value> {
 
 pub fn list(db: &Database, args: &Value) -> Result<Value> {
     let config = db.config();
+    let memories = get_strings(args, "memory").unwrap_or_default();
+    // What rests on a memory is asked for when that one was replaced, wherever it is.
+    let everywhere = !memories.is_empty() && get_string(args, "project").is_none();
+    let project = (!everywhere).then(|| project(db, args)).transpose()?;
     let found = db.list(&ListQuery {
-        project: project(db, args)?,
+        project: project.clone(),
         kinds: get_strings(args, "kind").unwrap_or_default(),
         states: get_strings(args, "state").unwrap_or_default(),
         place: get_string(args, &config.links.place.name),
         recursive: get_bool(args, "recursive"),
         needs: get_string(args, &config.links.order.name),
-        memory: get_string(args, "memory"),
+        memories: memories.clone(),
         claimed: get_bool(args, "claimed"),
         ready: get_bool(args, "ready"),
         blocked: get_bool(args, "blocked"),
@@ -401,7 +405,15 @@ pub fn list(db: &Database, args: &Value) -> Result<Value> {
             Ok(Value::Object(line))
         })
         .collect::<Result<Vec<Value>>>()?;
-    Ok(json!({ "total": found.len(), "offset": offset, "items": items }))
+    let mut answer = json!({ "total": found.len(), "offset": offset, "items": items });
+    if !memories.is_empty() {
+        let projects = db.projects()?.into_iter().filter(|one| {
+            project.as_ref().is_none_or(|name| *name == one.name)
+                && one.memories.iter().any(|memory| memories.contains(memory))
+        });
+        answer["projects"] = projects.map(|one| json!(one.name)).collect();
+    }
+    Ok(answer)
 }
 
 pub fn claim(db: &Database, author: &Author, args: &Value) -> Result<Value> {
