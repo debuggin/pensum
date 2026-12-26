@@ -58,7 +58,8 @@ back.
 | Agent | What | Where |
 |---|---|---|
 | Claude Code, each account | the server | `.claude.json`: `mcpServers.pensum` |
-| | its hook | `settings.json`: `hooks.PreToolUse`, matcher `mcp__pensum__.*` |
+| | its hooks | `settings.json`: `hooks.PreToolUse`, matcher `mcp__pensum__.*`, which tells who calls; and those that start `stores_hook.py` |
+| | the program of the hooks | `hooks/stores_hook.py` |
 | | the skill | `skills/pensum/SKILL.md` |
 | Codex | the server | `~/.codex/config.toml`: `[mcp_servers.pensum]`, and `mcp__pensum` in the list `direct_only_tool_namespaces` |
 | Antigravity | the server | `~/.gemini/config/mcp_config.json`: `mcpServers.pensum` |
@@ -72,8 +73,23 @@ each agent, by its name: `Claude Code`, `Codex` (goes to `~/.codex/hooks.json`; 
 looked at it with `/hooks`, and without that says nothing in `codex exec`) and `Antigravity` (`~/.gemini/config/hooks.json`).
 A program that a hook starts lies in `deploy/hooks`, is named `{hooks}/<file>` in `hooks.json`, and is put into the folder
 `hooks` beside the agent's settings, before the entry that starts it.
-Without the hook of Pensum, or when it fails, Claude Code works on; the server then refuses a change, and the session's record has the
-cause.
+Without the hook that tells who calls, or when it fails, Claude Code works on; the server then refuses a change, and the
+session's record has the cause.
+
+`hooks/stores_hook.py` shows an agent of Claude Code what it has to know now and does not have in view, and is silent
+otherwise. It serves Pensum and the memory store tabula; where tabula is not set up, it shows the tasks and says nothing of it.
+
+| When | What it shows |
+|---|---|
+| after a compaction, also of a subagent | the agent's items and what waits for its answer; what was ruled since the compaction before; the memories its items rest on, those the project names, and those it had looked up most often: a line each, at most 9,000 characters |
+| at a message | its items in which somebody else had the last word, each once, and at most three memories that are surely near; five lines in all |
+| at an order to an agent, a question to the user, and a command of git, rm, docker or taskkill that changes something | at most three memories that are surely near, together with the result of the act; and once, that an order names no item |
+| when a memory was replaced or forgotten | the unfinished items that rest on it |
+
+It keeps nothing: what the agent has in view it reads in the transcript, and the addresses, the tokens and the header
+`Project` in the settings of Claude Code, `.mcp.json` of the project first. When a store does not answer in time or answers
+wrongly, the agent reads one line with the cause and works on; the cause also goes into `stores_hook.log` in the settings
+folder. `python hooks/test_stores_hook.py` tests it.
 
 When it takes the place of another server, `sh install.sh put <name of that one>` takes the entries of that one out, also
 those in the `.mcp.json` of projects that Claude Code knows. A session that is running sees the change when it starts anew.
