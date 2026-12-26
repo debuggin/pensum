@@ -27,14 +27,14 @@ COPY --from=model /libonnxruntime.so /usr/local/lib/
 RUN --mount=type=cache,id=pensum-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=pensum-target,target=/src/pensum/target,sharing=locked \
     cargo clean -p pensum \
- && PENSUM_CONFIG_PATH=/src/pensum/deploy/pensum.yaml nice -n 10 \
-    cargo test --all-features --locked -j 4 -- --include-ignored
+ && PENSUM_CONFIG_PATH=/src/pensum/deploy/pensum.yaml \
+    cargo test --all-features --locked -- --include-ignored
 
 FROM source AS build
 RUN --mount=type=cache,id=pensum-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=pensum-target,target=/src/pensum/target,sharing=locked \
     cargo clean --release -p pensum \
- && nice -n 10 cargo build --release --locked -j 4 \
+ && cargo build --release --locked \
  && cp target/release/pensum /pensum
 
 FROM debian@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
