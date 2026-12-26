@@ -2,7 +2,7 @@
 # Puts a backup into a new volume.
 #   PENSUM_BACKUPS=<folder> sh restore.sh folder|volume pensum-<UTC> NEW_VOLUME
 # folder reads the copy in PENSUM_BACKUPS, volume the one in pensum-backups. The checksum is compared first, and a
-# volume that exists is refused.
+# volume that exists is refused. When something fails, the new volume is removed again.
 set -eu
 SOURCE=$1
 NAME=$2
@@ -24,7 +24,9 @@ files() {
   esac
 }
 docker volume create "$VOLUME" >/dev/null
+trap 'docker volume rm "$VOLUME" >/dev/null' EXIT
 files | docker run -i --rm --network none -v "$VOLUME":/data "$PYTHON" sh -euc "
   mkdir /tmp/in && cd /tmp/in && tar -xf - && sha256sum -c '$NAME.db.sha256'
   cp '$NAME.db' /data/pensum.db && chown -R 1000:1000 /data"
+trap - EXIT
 echo "restore: $NAME is in the volume $VOLUME"

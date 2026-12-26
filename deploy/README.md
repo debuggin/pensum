@@ -5,7 +5,7 @@ The scripts run on the Docker host, in Linux. No container mounts a folder of th
 | File | What it does |
 |---|---|
 | `build.sh COMMIT` | Builds the image `pensum:<first 12 characters of the commit>` from the files of that commit |
-| `run.sh IMAGE` | Starts the container `pensum`, reached at `http://127.0.0.1:8770/mcp` from this machine only |
+| `run.sh IMAGE [VOLUME]` | Starts the container `pensum`, reached at `http://127.0.0.1:8770/mcp` from this machine only |
 | `backup.sh` | Backs up the store while the server works, checks the backup, and keeps the ten newest |
 | `verify.sh BACKUP` | Starts a server of its own on a backup and asks it; `backup.sh` calls it |
 | `retention.sh` | Deletes the backups beyond the ten newest that passed; `backup.sh` calls it |
@@ -14,7 +14,7 @@ The scripts run on the Docker host, in Linux. No container mounts a folder of th
 
 | Volume | What it holds |
 |---|---|
-| `pensum-data` | The store, `pensum.db`, and the `exports` |
+| `pensum-data`, or the one given to `run.sh` | The store, `pensum.db`, and the `exports` |
 | `pensum-backups` | One copy of each backup; the other is in the folder `PENSUM_BACKUPS` |
 
 ## Start
@@ -45,5 +45,5 @@ It ends with `backup: <name> OK`, or fails and deletes nothing. A backup is the 
 PENSUM_BACKUPS=<folder> sh restore.sh folder pensum-<UTC> pensum-restored
 ```
 
-To go on with it, stop and remove the container, restore into a volume named `pensum-data` after the old one has been put
-aside, and start it with `run.sh`.
+Then `docker stop pensum && docker rm pensum`, and `run.sh IMAGE pensum-restored`. The old volume stays as it was until
+you remove it.
