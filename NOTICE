@@ -1,3 +1,22 @@
+Pensum
+
+Origin
 Pensum began as task-graph-mcp 0.5.0 by Ace Stapp and its contributors
 (https://github.com/Oortonaut/task-graph-mcp, commit 75f71d6), licensed under
-Apache-2.0 (see LICENSE). It has been changed since and goes its own way.
+the Apache License 2.0. That code is the first commit of this repository. It
+has been changed throughout since and goes its own way. LICENSE holds the
+licence, which holds for the changes too.
+
+Built into the program
+- SQLite, in the public domain (https://sqlite.org)
+- Oniguruma, under a BSD licence (https://github.com/kkos/oniguruma)
+- The Rust libraries that Cargo.lock names, each under its own licence
+
+Added by deploy/Dockerfile to the image
+- ONNX Runtime 1.24.4 by Microsoft, under the MIT licence
+  (https://github.com/microsoft/onnxruntime)
+- EmbeddingGemma 300M by Google, in the form for ONNX Runtime from
+  https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX.
+  Gemma is provided under and subject to the Gemma Terms of Use found at
+  ai.google.dev/gemma/terms
+- Debian, whose packages hold their licences in /usr/share/doc

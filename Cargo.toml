@@ -1,17 +1,16 @@
 [package]
 name = "pensum"
-version = "0.5.0"
+version = "1.0.0"
 edition = "2024"
 description = "MCP server that keeps tasks and the links between them for several agents at once"
 license = "Apache-2.0"
-keywords = ["mcp", "tasks", "agents"]
-categories = ["development-tools"]
+publish = false
 
 [dependencies]
 anyhow = "1"
 async-channel = "2"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
-chrono = "0.4"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 indexmap = { version = "2", features = ["serde"] }
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-18"] }
 rmcp = { version = "3.17", default-features = false, features = ["server", "transport-streamable-http-server"] }
