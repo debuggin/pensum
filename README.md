@@ -35,13 +35,14 @@ sh deploy/install.sh put
 ```
 
 Start an agent anew and tell it in plain words what to keep: *"Make a project harbour in pensum, and in it an epic for
-selling ferry tickets on our site. The rules for payments are in docs/payments.md."* Once there is some work in a project,
-any agent that asks `next` gets an answer like this one:
+selling ferry tickets on our site. The rules for payments are in docs/payments.md. First we have to find out where
+visitors give up on the payment page; then it is rebuilt so that they pay in one step."* It makes the epic, and in it a
+research item and a task that waits for that one. Any agent that then asks `next` gets this:
 
 ```
 What can start in harbour, the most urgent first:
 P1. Its stage cannot be reached without it:
-p-r399s research: Where do visitors give up on the payment page? | p-tn5tg waits for it: Visitors pay in one step
+p-ff4zc research: Where do visitors give up on the payment page?
 claim takes one and shows all there is to know about it.
 ```
 
@@ -156,7 +157,7 @@ An item is `open`, `claimed`, `completed` or, when it is not needed, `closed`. N
 run out; when an agent is gone for good, anybody can give its item back. Every change stays in the history with its author
 and its time.
 
-The store gives each item a short id such as `p-r399s`, which everything shows and takes. A part of it does if it fits
+The store gives each item a short id such as `p-ff4zc`, which everything shows and takes. A part of it does if it fits
 only one item.
 
 ### Memories
