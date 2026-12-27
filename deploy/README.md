@@ -106,6 +106,7 @@ already have in its context.
 |---|---|
 | After its context has been compacted | Its items and what is waiting for its answer |
 | When the user sends a message | Those of its items where somebody else had the last word |
+| When the user sends a message and the folder has no project set | Where to set it, once, unless another agent started it |
 | Before it starts another agent | A notice, once, if the instructions don't name an item |
 
 When there is nothing to show, the hook stays silent. It stores nothing of its own either: the address, the token and

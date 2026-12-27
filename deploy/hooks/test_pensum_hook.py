@@ -165,6 +165,18 @@ class Ordinary(HookTest):
         self.run_hook({"hook_event_name": "UserPromptSubmit", "prompt": "go on with it", "cwd": str(deeper)})
         self.assertEqual(self.pensum.asked[-1][2]["Project"], "of the project")
 
+    def test_a_folder_without_a_project_is_told_once_to_the_main_agent(self):
+        settings = self.folder / ".claude.json"
+        settings.write_text(settings.read_text().replace(', "Project": "alpha"', ""))
+        event = {"hook_event_name": "UserPromptSubmit", "prompt": "go on"}
+        self.assertEqual(self.run_hook(event, CLAUDE_CODE_ENTRYPOINT="sdk-cli"), "")
+        self.assertEqual(self.message(agent="a7"), "")
+        self.assertIn("header Project", self.run_hook(event, CLAUDE_CODE_ENTRYPOINT="cli"))
+        self.assertEqual(self.message(), "", "said once")
+        self.transcript.write_text(BOUNDARY)
+        self.assertIn("header Project", self.message(), "again after a compaction")
+        self.assertEqual(self.pensum.asked, [])
+
     def test_it_asks_nothing_for_an_order(self):
         self.act("Agent", {"description": "look", "prompt": "find the callers of x"})
         self.assertEqual(self.pensum.asked, [])

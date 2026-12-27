@@ -163,7 +163,11 @@ impl Database {
             0 => Err(ToolError::new(ErrorCode::NotFound, NONE_YET).into()),
             _ => Err(ToolError::invalid_value(
                 "project",
-                format!("say which: {}. The settings of your client can name it once, in the header Project", names.join(" or ")),
+                format!(
+                    "say which: {}. Or set it once, for Claude Code as the header Project of the pensum entry in the \
+                     .mcp.json of the project's folder",
+                    names.join(" or ")
+                ),
             )
             .into()),
         }

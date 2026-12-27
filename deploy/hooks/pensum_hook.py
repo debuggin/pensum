@@ -2,7 +2,7 @@
 
 It shows what the agent has to know now and does not have in view, and says nothing when there is nothing:
 - after a compaction: the agent's tasks and what waits for its answer;
-- at a message: the tasks of its own in which somebody else had the last word;
+- at a message: the tasks of its own in which somebody else had the last word, or that its folder has no project set;
 - before an order to an agent that names no task: that it names none.
 
 What the agent has in view it takes from the transcript, so it keeps nothing itself. Where pensum is, it takes from the
@@ -29,6 +29,10 @@ MOST = 9000
 
 TASK = re.compile(r"\bp-[2-9b-df-hjkmnp-tv-z]{5}\b")
 BOUNDARY = b'"subtype":"compact_boundary"'
+NO_PROJECT = (
+    "This folder has no project of pensum set. Set it as the header Project of the pensum entry in the .mcp.json of the "
+    "project's folder; ask the user if it isn't clear which. Keep that file out of git, since it holds the token."
+)
 
 
 class Failed(Exception):
@@ -190,9 +194,17 @@ def news(pensum, view):
     return [f"{excerpt(item)} | {why}" for item, why in told if not in_view(why, view)]
 
 
+def started_by_an_agent(event):
+    """A subagent, or a session that a program runs, as claude -p; Claude Code sets the variable anew for each session."""
+    return bool(event.get("agent_id")) or os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk-")
+
+
 def at_message(event):
     view = since_compaction(transcript_of(event))
-    return say(view, [("Your tasks, news in pensum:", ask(event, lambda pensum: news(pensum, view)))])
+    told = ask(event, lambda pensum: news(pensum, view) if pensum.headers.get("Project") else NO_PROJECT)
+    if told == NO_PROJECT:
+        return "" if started_by_an_agent(event) or in_view(told, view) else told
+    return say(view, [("Your tasks, news in pensum:", told)])
 
 
 def before_order(event):

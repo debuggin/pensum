@@ -183,7 +183,10 @@ fn two_projects_show_nothing_of_each_other() {
     // It is never guessed.
     for tool in ["find", "next"] {
         let told = caller.refused(tool, json!({}));
-        assert!(told.contains("Alpha or Beta"), "{told}");
+        assert!(
+            told.contains("Alpha or Beta") && told.contains(".mcp.json"),
+            "{told}"
+        );
         let told = caller.call_from(Some("Gamma"), &caller.author, tool, json!({}));
         let told = told.unwrap_err();
         assert!(
