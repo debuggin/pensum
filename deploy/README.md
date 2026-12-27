@@ -110,7 +110,7 @@ already have in its context.
 
 When there is nothing to show, the hook stays silent. It stores nothing of its own either: the address, the token and
 the project come from Claude Code's settings, where the project's `.mcp.json` takes precedence over your user settings.
-It gives Pensum 0.2 seconds to answer, or three seconds after a compaction. If the answer doesn't arrive in time, the
+The hook waits up to eight seconds for Pensum. If the answer doesn't arrive in time, the
 agent sees one line with the cause and carries on; the cause is also written to `pensum_hook.log` in the settings
 folder. To test the hook, run `python hooks/test_pensum_hook.py`.
 

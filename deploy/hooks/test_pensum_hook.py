@@ -16,7 +16,7 @@ from pathlib import Path
 
 HOOK = Path(__file__).with_name("pensum_hook.py")
 # The hook with another time limit: a loaded machine makes also a healthy server late, and only two tests are about that.
-START = "import runpy, sys; hook = runpy.run_path(sys.argv[1]); hook['main'].__globals__.update(QUICK=float(sys.argv[2]), AFTER_COMPACTION=float(sys.argv[2])); hook['main']()"
+START = "import runpy, sys; hook = runpy.run_path(sys.argv[1]); hook['main'].__globals__.update(TIME=float(sys.argv[2])); hook['main']()"
 BOUNDARY = '{"type":"system","subtype":"compact_boundary"}\n'
 
 

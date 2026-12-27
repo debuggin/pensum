@@ -18,8 +18,8 @@ import sys
 import time
 
 STARTED = time.monotonic()
-# Seconds for all that is asked of pensum: at a message, and after a compaction, which comes once in hours.
-QUICK, AFTER_COMPACTION = 0.2, 3.0
+# Seconds for all that is asked of pensum; Claude Code ends a hook after the ten that hooks.json gives it.
+TIME = 8.0
 # So much of a task from its start.
 EXCERPT = 100
 # At most this many lines in all on an ordinary turn.
@@ -192,7 +192,7 @@ def news(pensum, view):
 
 def at_message(event):
     view = since_compaction(transcript_of(event))
-    return say(view, [("Your tasks, news in pensum:", ask(event, QUICK, lambda pensum: news(pensum, view)))])
+    return say(view, [("Your tasks, news in pensum:", ask(event, lambda pensum: news(pensum, view)))])
 
 
 def before_order(event):
@@ -203,7 +203,7 @@ def before_order(event):
 
 
 def after_compaction(event):
-    mine = ask(event, AFTER_COMPACTION, own)
+    mine = ask(event, own)
     if isinstance(mine, Failed):
         return say(b"", [("", mine)])
     lines, room = [], MOST
@@ -221,11 +221,10 @@ def after_compaction(event):
 # Putting it together
 
 
-def ask(event, seconds, question):
+def ask(event, question):
     """What the question finds in pensum, or what went wrong."""
-    until = (STARTED if seconds == QUICK else time.monotonic()) + seconds
     try:
-        return question(Pensum(event, until))
+        return question(Pensum(event, STARTED + TIME))
     except Failed as e:
         return Failed(f"pensum: {e}")
     except Exception as e:
