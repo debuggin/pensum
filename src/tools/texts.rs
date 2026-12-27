@@ -97,12 +97,17 @@ fn kinds(config: &Config, state: &str) -> Vec<String> {
 pub fn all(config: &Config) -> Vec<Tool> {
     let (order, place, states) = (&config.links.order, &config.links.place, &config.states);
     let id = || text("The item's id");
+    // Its description begins with the kinds that have it, like that of a field.
+    let work = config.work_kinds().join(", ");
     let organising: Vec<String> = config
         .organising_kinds()
         .iter()
         .map(|kind| a(kind))
         .collect();
-    let priority = || json!({ "type": "integer", "description": format!("How much its lack hurts, on its own. {}. {} takes none: it counts as urgent as the most urgent item in it", config.levels(), sentence(&organising)) });
+    let organising = organising.join(" or ");
+    let none =
+        format!("Not for {organising}, which counts as urgent as the most urgent item in it");
+    let priority = || json!({ "type": "integer", "description": format!("{work}: How much its lack hurts, on its own. {none}. {}", config.levels()) });
     let before = || list("The items that must be finished before this one can start");
     let after = || list("The items that wait for this one; none, when nothing does");
     let project = || text("Another project than your own");
@@ -138,7 +143,10 @@ pub fn all(config: &Config) -> Vec<Tool> {
     let mut change = vec![
         ("id", id()),
         ("title", text("")),
-        ("priority", json!({ "type": "integer" })),
+        (
+            "priority",
+            json!({ "type": "integer", "description": format!("{work}: How much its lack hurts, on its own. {none}") }),
+        ),
         (
             place.name.as_str(),
             text("The item it stands in from now on"),
@@ -227,7 +235,7 @@ pub fn all(config: &Config) -> Vec<Tool> {
             "add",
             false,
             &format!(
-                "Makes a new item of a kind ({}), with its place and links, in one call. It needs a title, {} and, unless it organises others, a priority from {} to {}; {}. Somebody else will do it with nothing but this item.",
+                "Makes a new item of a kind ({}), with its place and links, in one call. It needs a title, {} and, but for {organising}, a priority from {} to {}; {}. Somebody else will do it with nothing but this item.",
                 kind_names.join(", "),
                 place.name,
                 config.priorities.keys().next().copied().unwrap_or_default(),

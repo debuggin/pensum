@@ -152,6 +152,26 @@ async fn an_item_is_found_in_quite_other_words() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_second_epic_for_one_purpose_is_told_nothing_of_work_or_priority() {
+    let server = server(&path("second-epic"), &Model::new(MANY)).await;
+    let first = server.alpha().await;
+    let again = json!({ "kind": "epic", "title": "port", "belongs_to": "Alpha" });
+    let told = server.call("one", "add", again).await.unwrap();
+    let new = id(&told);
+    assert!(
+        told.contains(&format!("made a duplicate of {first}"))
+            && told.contains("both are for the same purpose")
+            && !told.contains("priority"),
+        "{told}"
+    );
+    // The calls it names are taken.
+    let inside = json!({ "id": new, "belongs_to": first });
+    server.call("one", "change", inside).await.unwrap();
+    let close = json!({ "id": new, "reason": format!("the same as {first}") });
+    server.call("one", "close", close).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn add_shows_a_probable_duplicate_and_how_one_is_left() {
     let server = server(&path("second"), &Model::new(MANY)).await;
     let epic = server.alpha().await;
@@ -183,9 +203,21 @@ async fn add_shows_a_probable_duplicate_and_how_one_is_left() {
             assert!(second.contains(part), "{part} is not in {second}");
         }
         assert!(second.len() < 3000, "{second}");
+        assert!(!second.contains("yours P"), "it is as urgent: {second}");
         let close = json!({ "id": new, "reason": format!("the same as {first}") });
         server.call(who, "close", close).await.unwrap();
     }
+
+    // Only of a more urgent one is the priority taken over.
+    let urgent =
+        json!({ "kind": "task", "title": "an overdue ship", "priority": 0, "belongs_to": epic });
+    let urgent = server.call("one", "add", urgent).await.unwrap();
+    assert!(
+        urgent.contains("it is P1 and yours P0, so also priority=0 if that is right for both"),
+        "{urgent}"
+    );
+    let close = json!({ "id": id(&urgent), "reason": "the same" });
+    server.call("one", "close", close).await.unwrap();
 
     // With two that are as near, neither stands out. The closed ones are only named.
     server.task("one", "a delayed vessel", &epic).await;

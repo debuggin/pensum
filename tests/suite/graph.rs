@@ -109,20 +109,54 @@ fn an_epic_has_the_priority_of_the_most_urgent_in_it() {
 }
 
 #[test]
-fn nobody_gives_an_epic_a_priority() {
-    let caller = Caller::new();
-    let e = epic(&caller);
-    let new = json!({ "kind": "epic", "title": "x", "priority": 1, "belongs_to": "Alpha" });
-    for told in [
-        caller.refused("add", new),
-        caller.refused("change", json!({ "id": e, "priority": 1 })),
-    ] {
-        assert!(
-            told.contains("an epic takes none") && told.contains("give it to the items it holds"),
-            "{told}"
-        );
-    }
-    assert_eq!(of_epic(&caller, &e), (None, None));
+fn nobody_gives_an_epic_a_priority_and_who_tries_is_told_the_right_call() {
+    let caller = Caller::with_gates();
+    let why = "priority: an epic takes none, because it always counts as urgent as the most urgent item in it. ";
+    let mut new = json!({ "kind": "epic", "title": "x", "priority": 1, "belongs_to": "Alpha", "purpose": "p",
+        "memories": ["m"] });
+    let told = caller.refused("add", new.clone());
+    let again = "Nothing was added. To put it right: add again with all you gave but priority, and give one to each \
+        item you put in it";
+    assert_eq!(told, format!("{why}{again}"));
+    // What is missing besides is told with it.
+    new.as_object_mut().unwrap().shift_remove("purpose");
+    let told = caller.refused("add", new);
+    assert!(
+        told.starts_with(why) && told.contains("missing:\n- purpose ("),
+        "{told}"
+    );
+
+    let e = caller.make_whole("epic", "e", "Alpha");
+    let change = |priority: i64| {
+        caller.refused(
+            "change",
+            json!({ "id": e, "priority": priority, "title": "new" }),
+        )
+    };
+    let unchanged = "Nothing was changed. To put it right: change again without priority. ";
+    assert_eq!(
+        change(1),
+        format!(
+            "{why}{unchanged}Nothing unfinished is in it now; it is as urgent as what you \
+             add(belongs_to=\"{e}\", priority=1, ...)"
+        )
+    );
+    let task = caller.make_whole("task", "t", &e);
+    let told = |level: &str| {
+        format!(
+            "{why}{unchanged}It is P3 now, from {task}. To make it more urgent: change(id=\"<an item in it>\", \
+             priority={level}); read(id=\"{e}\") shows them"
+        )
+    };
+    assert_eq!(change(1), told("1"));
+    // A priority there is not is not put into the call.
+    assert_eq!(change(7), told("<number>"));
+    assert_eq!(caller.get(&e)["title"], "e");
+    // Each call it names is taken, and does what it says.
+    assert!(caller.ok("read", json!({ "id": e })).contains(&task));
+    caller.ok("change", json!({ "id": task, "priority": 1 }));
+    assert_eq!(of_epic(&caller, &e), (Some(1), Some(task)));
+    caller.ok("change", json!({ "id": e, "title": "new" }));
 }
 
 #[test]

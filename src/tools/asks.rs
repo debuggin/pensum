@@ -194,17 +194,40 @@ pub fn nearest(db: &Database, item: i64, near: &[(f32, i64)]) -> Result<String> 
             "\nYou {sure} made a duplicate of {old_id}, which says:"
         ));
         lines.push(show::shortly(db, old)?);
-        lines.push(format!(
+        // Only then would closing the new one lose something about the priority.
+        let urgent = match (new.item.priority, old.item.priority) {
+            (Some(new), Some(old)) if new < old => {
+                format!(
+                    "; it is P{old} and yours P{new}, so also priority={new} if that is right for both"
+                )
+            }
+            _ => String::new(),
+        };
+        // What organises others has a purpose and no work or priority of its own, so other words are true of it.
+        let config = db.config();
+        lines.push(if config.kind(&new.item.kind)?.organises() {
+            let place = &config.links.place.name;
+            format!(
+                "\nIt is one when both are for the same purpose; also when yours is wider or tells it from another side. \
+                 One that is for a part of the other's purpose is another: change(id=\"{new_id}\", {place}=\"{old_id}\") \
+                 puts it there. If it is one, leave one of the two, now:\n\
+                 1. change(id=\"{old_id}\", ...) puts into it what only yours says, and widens its title where it is too \
+                 narrow.\n\
+                 2. close(id=\"{new_id}\", reason=\"the same as {old_id}\")\n\
+                 Two for one purpose split what belongs together, and nobody finds all of it in either."
+            )
+        } else {
+            format!(
             "\nIt is one when one cure, or one piece of work, would settle both; also when yours is wider, more urgent, or \
              tells it from another side. Two different things that go wrong in the same place are two. If it is one, leave \
              one of the two, now:\n\
-             1. change(id=\"{old_id}\", ...) puts into it what only yours says, and widens its title and raises its priority \
-             where they are too narrow.\n\
+             1. change(id=\"{old_id}\", ...) puts into it what only yours says, and widens its title where it is too narrow{urgent}.\n\
              2. close(id=\"{new_id}\", reason=\"the same as {old_id}\")\n\
              A comment on each leaves two, and two agents do the work. A cause that nobody knows yet is looked for in the \
              one item. What may remain when it is done becomes an item when somebody finds it.\n\
              Yours stays only if it is known already that it needs a cure of its own; that it might is no reason for two."
-        ));
+        )
+        });
     }
     let others = found.all.into_iter();
     let others: Vec<i64> = others.filter(|o| Some(*o) != found.unfinished).collect();

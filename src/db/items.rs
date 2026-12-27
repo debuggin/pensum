@@ -6,7 +6,7 @@ use super::{Change, Database, ids, json_list, rows, run, search, vectors};
 use crate::config::{TITLE, a};
 use crate::error::{ErrorCode, ToolError};
 use crate::ids::new_ids;
-use crate::types::{Author, Item, ms_to_text};
+use crate::types::{Author, Item, Urgency, ms_to_text};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, Row, params};
 use std::collections::HashSet;
@@ -286,18 +286,18 @@ impl Change<'_> {
         }
     }
 
-    fn check_priority(&self, kind: &str, priority: i64) -> Result<()> {
-        if self.config.kind(kind)?.organises() {
-            return Err(ToolError::invalid_value(
-                "priority",
-                format!(
-                    "{} takes none. It counts as urgent as the most urgent item in it, or waiting for it, which is \
-                     worked out each time. Leave priority out here and give it to the items it holds",
-                    a(kind)
-                ),
-            )
-            .into());
-        }
+    /// The refusal of a priority for what organises others, with the call that puts it right.
+    fn takes_none(kind: &str, put_right: &str) -> ToolError {
+        ToolError::invalid_value(
+            "priority",
+            format!(
+                "{} takes none, because it always counts as urgent as the most urgent item in it. {put_right}",
+                a(kind)
+            ),
+        )
+    }
+
+    fn check_priority(&self, priority: i64) -> Result<()> {
         if self.config.priorities.contains_key(&priority) {
             return Ok(());
         }
@@ -528,10 +528,23 @@ impl Database {
         self.change(author, None, |change| {
             let names = new.fields.iter().map(|(field, _)| field.as_str());
             change.config.check_fields(&new.kind, names)?;
+            let given = self.check_given(&new);
             if let Some(priority) = new.priority {
-                change.check_priority(&new.kind, priority)?;
+                if change.config.kind(&new.kind)?.organises() {
+                    let mut told = Change::takes_none(
+                        &new.kind,
+                        "Nothing was added. To put it right: add again with all you gave but priority, and give one \
+                         to each item you put in it",
+                    );
+                    // What else is wrong is told with it, so that the next call can be right.
+                    if let Err(lacks) = &given {
+                        told.message.push_str(&format!("\n{lacks:#}"));
+                    }
+                    return Err(told.into());
+                }
+                change.check_priority(priority)?;
             }
-            let place = self.check_given(&new)?;
+            let place = given?;
             change.check_title(&new.title)?;
             let (project, holder) = change.place(self, &new.kind, place)?;
             let (id, long_id) = new_ids(change.conn, ids::LETTER, "items")?;
@@ -583,7 +596,33 @@ impl Database {
                 change.set_title(&item, title)?;
             }
             if let Some(priority) = wanted.priority.filter(|p| Some(*p) != item.priority) {
-                change.check_priority(&item.kind, priority)?;
+                if self.config.kind(&item.kind)?.organises() {
+                    let level = match self.config.priorities.contains_key(&priority) {
+                        true => priority.to_string(),
+                        false => "<number>".to_string(),
+                    };
+                    let place = &self.config.links.place.name;
+                    let id = &item.id;
+                    // Only a call that would be taken is named.
+                    let more = match self.urgency(&item)? {
+                        Urgency {
+                            priority: Some(now),
+                            from: Some(from),
+                        } => format!(
+                            "It is P{now} now, from {from}. To make it more urgent: change(id=\"<an item in it>\", \
+                             priority={level}); read(id=\"{id}\") shows them"
+                        ),
+                        _ => format!(
+                            "Nothing unfinished is in it now; it is as urgent as what you add({place}=\"{id}\", \
+                             priority={level}, ...)"
+                        ),
+                    };
+                    let put_right = format!(
+                        "Nothing was changed. To put it right: change again without priority. {more}"
+                    );
+                    return Err(Change::takes_none(&item.kind, &put_right).into());
+                }
+                change.check_priority(priority)?;
                 run(
                     change.conn,
                     "UPDATE items SET priority = ?2 WHERE number = ?1",

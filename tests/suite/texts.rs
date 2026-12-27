@@ -78,7 +78,7 @@ fn add_and_complete_say_what_each_kind_needs_and_what_each_priority_means() {
     let add = help("add");
     for part in [
         "a kind (epic, task, bug, research)",
-        "a title, belongs_to and, unless it organises others, a priority from 0 to 4",
+        "a title, belongs_to and, but for an epic, a priority from 0 to 4",
         "a task needs description, acceptance",
         "a bug needs symptom",
         "a research needs question",
@@ -99,6 +99,14 @@ fn add_and_complete_say_what_each_kind_needs_and_what_each_priority_means() {
     let config = caller.db.config();
     for (level, why) in &config.priorities {
         assert!(text(&args["priority"]).contains(&format!("{level}: {why}")));
+    }
+    // Whoever makes or changes an item reads that an epic takes none.
+    for name in ["add", "change"] {
+        let told = text(&of(name).input_schema["properties"]["priority"]);
+        assert!(
+            told.starts_with("task, bug, research: ") && told.contains("Not for an epic"),
+            "{name}: {told}"
+        );
     }
     // Each field says of which kind it is.
     for (kind, definition) in &config.kinds {
