@@ -20,6 +20,9 @@ The rest is what these call.
 | `PENSUM_BACKUPS` | `backup.sh`, `restore.sh folder` | An existing folder for the copies of the backups |
 | `PENSUM_REMOTE` | `build.sh` | Another place that has the commit, such as the whole path of a clone; without it `https://github.com/debuggin/pensum.git` |
 
+`run.sh` and `install.sh` need the same folder of tokens. `~` in WSL is another folder than `~` in the shell of Git on
+Windows; what is `/mnt/c/Users/<you>` in the one is `/c/Users/<you>` in the other.
+
 | Volume | What it holds |
 |---|---|
 | `pensum-data`, or the one given to `run.sh` | The store, `pensum.db` |

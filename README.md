@@ -27,11 +27,15 @@ PENSUM_REMOTE=$PWD sh deploy/build.sh "$COMMIT"          # from this clone
 sh deploy/run.sh "pensum:$(echo "$COMMIT" | cut -c1-12)"
 ```
 
+With Docker in WSL and the agents on Windows, clone and make the folder where both can reach them, for example under
+`/mnt/c/Users/<you>`. The shell of Git calls that `/c/Users/<you>`, and `~` is another folder there than in WSL.
+
 It listens on `http://127.0.0.1:8770/mcp`. Now put it into the agents on this machine, Claude Code, Codex and
-Antigravity. Run this where the agents run, on Windows in the shell of Git. It needs Python 3.11 or newer, and `show` in
-place of `put` only says what it would change:
+Antigravity. Run this in the clone, where the agents run, on Windows in the shell of Git. It needs Python 3.11 or newer,
+and `show` in place of `put` only says what it would change:
 
 ```sh
+export PENSUM_CREDENTIALS=<the same folder>
 sh deploy/install.sh put
 ```
 
