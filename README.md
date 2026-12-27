@@ -132,11 +132,10 @@ if it matches only one item.
 ### Memories
 
 In its `memories` field, an item names the rules it is based on. Rules named by an epic or a project apply to everything
-inside it, and each item shows all the rules that apply to it. Pensum stores only the ids of these memories. The field
-is designed for ids from [Tabula](https://github.com/debuggin/tabula), a memory store for agents: when a memory is
-replaced there, `find` with `memory` shows every item that rests on it. If you don't use such a store, name the place
-where the rule is written down, without spaces, such as `docs/payments.md`. An epic can't be created without at least
-one memory, either its own or one inherited from what it belongs to.
+inside it, and each item shows all the rules that apply to it. Pensum stores only a reference to each rule and never its
+text: the place where the rule is written down, without spaces, such as `docs/payments.md`, or, if your agents have a
+memory store, the id of the memory. When a rule changes, `find` with `memory` shows every item that rests on it. An epic
+can't be created without at least one memory, either its own or one inherited from what it belongs to.
 
 ## Tools
 

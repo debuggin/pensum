@@ -97,8 +97,8 @@ One hook tells the server, before each call, which agent is making it, as explai
 [Who is calling](../README.md#who-is-calling).
 
 The others run `stores_hook.py`, which shows an agent the things it needs to know at that moment and doesn't already
-have in its context. It works with Pensum and, if you have it set up, with the memory store
-[Tabula](https://github.com/debuggin/tabula).
+have in its context. It needs nothing but Pensum. If Claude Code also knows an MCP server named `tabula`, a memory
+store, the hook shows memories from it as well; without one, it shows only items.
 
 | When | What the agent is shown |
 |---|---|
@@ -119,7 +119,7 @@ same files. Tokens are printed as `<token>`, and all other header and environmen
 ### Adding another server or hook
 
 `agents.py`, the program behind `install.sh`, contains nothing specific to Pensum, so you can use it to install other
-servers as well. Each server brings its own `hooks.json` and `install.sh`, as Tabula does. `hooks.json` lists the hooks
+servers as well. Each server brings its own `hooks.json` and `install.sh`. `hooks.json` lists the hooks
 for each agent under that agent's name: `Claude Code`, `Codex` or `Antigravity`. The installer fills in the placeholders
 `{name}`, `{server}`, `{token}`, `{python}` and `{hooks}`; the last is the folder into which it copies the programs from
 `deploy/hooks`. `${NAME}` stands for an environment variable that must be set when you run the installer. Codex doesn't
