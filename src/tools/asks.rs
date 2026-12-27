@@ -36,6 +36,9 @@ fn meant(db: &Database, caller: &Caller, named: Option<String>) -> Result<String
         "antigravity" => {
             "Antigravity has no file to set it in for one folder, so each call names it"
         }
+        "claude-code" => {
+            "Or set it once, as the header Project of the pensum entry in the .mcp.json of the project's folder"
+        }
         _ => {
             "Or set it once, for Claude Code as the header Project of the pensum entry in the .mcp.json of the project's \
              folder"
