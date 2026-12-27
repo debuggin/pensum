@@ -7,7 +7,7 @@
 //! the search table, is not taken along; it is made anew when the store is there without it.
 
 use super::snapshot::TABLES;
-use super::{Database, rows, run};
+use super::{Database, json_list, rows, run};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
@@ -27,6 +27,7 @@ pub(super) struct Tables<'a> {
 /// How the rows of one version become those of the next.
 pub(super) struct Step {
     /// Works on `moved`, where each table has its columns and rows and nothing else: no key, no index, no condition.
+    /// `temp.organising` has the kinds that organise others, by the settings.
     pub sql: &'static str,
     /// What is not the same afterwards, or gone: "table.column", or "table" for all of it. What is not named here is
     /// compared, and the way ends when it differs.
@@ -42,6 +43,11 @@ pub(super) const NOW: Tables = Tables {
         Step {
             sql: "",
             changes: &[],
+        },
+        // What organises others has no priority of its own any more.
+        Step {
+            sql: "UPDATE moved.items SET priority = NULL WHERE kind IN (SELECT kind FROM temp.organising)",
+            changes: &["items.priority"],
         },
     ],
 };
@@ -71,7 +77,7 @@ pub(super) fn bring_up(db: &Database, tables: &Tables, from: i64) -> Result<()> 
     // The rows come in table by table, and an item before its place; all links are checked at the end.
     conn.execute_batch("ATTACH '' AS moved; PRAGMA foreign_keys=OFF;")?;
     db.all_or_nothing(|| {
-        go(conn, tables, steps)?;
+        go(conn, tables, steps, &db.config.organising_kinds())?;
         db.check_content()
     })
     .with_context(|| {
@@ -112,7 +118,7 @@ fn text(path: &Path) -> Result<&str> {
         .with_context(|| format!("{} is not Unicode", path.display()))
 }
 
-fn go(conn: &Connection, tables: &Tables, steps: &[Step]) -> Result<()> {
+fn go(conn: &Connection, tables: &Tables, steps: &[Step], organising: &[String]) -> Result<()> {
     let old = tables_of(conn, "main")?;
     for table in &old {
         same(conn, table, &columns_of(conn, "copy", table)?)?;
@@ -122,9 +128,15 @@ fn go(conn: &Connection, tables: &Tables, steps: &[Step]) -> Result<()> {
             [],
         )?;
     }
+    run(
+        conn,
+        "CREATE TEMP TABLE organising AS SELECT value AS kind FROM json_each(?1)",
+        [json_list(organising.iter().cloned())],
+    )?;
     for step in steps {
         conn.execute_batch(step.sql)?;
     }
+    conn.execute_batch("DROP TABLE temp.organising")?;
 
     let all: Vec<(String, String)> = rows(
         conn,

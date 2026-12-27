@@ -110,8 +110,7 @@ impl Server {
     async fn alpha(&self) -> String {
         let project = json!({ "kind": "project", "title": "Alpha" });
         self.call("one", "add", project).await.unwrap();
-        let epic =
-            json!({ "kind": "epic", "title": "harbour", "priority": 1, "belongs_to": "Alpha" });
+        let epic = json!({ "kind": "epic", "title": "harbour", "belongs_to": "Alpha" });
         id(&self.call("one", "add", epic).await.unwrap())
     }
 

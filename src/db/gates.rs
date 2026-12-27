@@ -449,9 +449,9 @@ impl Database {
         })
     }
 
-    /// The priority and the place given for a new item. Refused with all that is missing for it, so that the next call
-    /// can give everything.
-    pub(super) fn check_given<'a>(&self, new: &'a NewItem) -> Result<(i64, &'a str)> {
+    /// The place given for a new item. Refused with all that is missing for it, so that the next call can give
+    /// everything.
+    pub(super) fn check_given<'a>(&self, new: &'a NewItem) -> Result<&'a str> {
         let config = &self.config;
         let (order, place) = (&config.links.order, &config.links.place);
         let inherits = match &new.place {
@@ -479,19 +479,21 @@ impl Database {
             });
             lacks.push((names.filter(|name| !has(name)).collect(), gate.why.as_str()));
         }
-        // These an item always has, whatever the gates say.
+        // These an item always has, whatever the gates say; what organises others has no priority of its own.
         let told: Vec<&str> = lacks
             .iter()
             .flat_map(|(names, _): &(Vec<_>, _)| names.clone())
             .collect();
-        let always = [TITLE, PRIORITY, place.name.as_str()];
+        let work = !config.kind(&new.kind)?.organises();
+        let always = [Some(TITLE), work.then_some(PRIORITY), Some(&place.name)];
         let untold = always
             .into_iter()
+            .flatten()
             .filter(|name| !has(name) && !told.contains(name));
         lacks.push((untold.collect(), "Every item has that"));
         lacks.retain(|(names, _)| !names.is_empty());
-        if let (Some(priority), Some(place), []) = (new.priority, &new.place, lacks.as_slice()) {
-            return Ok((priority, place));
+        if let (Some(place), []) = (&new.place, lacks.as_slice()) {
+            return Ok(place);
         }
         let names = lacks.iter().flat_map(|(names, _)| names);
         let args: Vec<String> = names.map(|name| self.argument(name)).collect();

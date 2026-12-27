@@ -87,7 +87,10 @@ fn work_holds_nothing_and_stands_in_an_epic() {
     for holder in work {
         let holder = caller.make(holder, "leaf", &epic);
         for kind in ["epic", "task", "bug", "research"] {
-            let args = json!({ "kind": kind, "title": "x", "priority": 1, "belongs_to": holder });
+            let mut args = json!({ "kind": kind, "title": "x", "belongs_to": holder });
+            if kind != "epic" {
+                args["priority"] = json!(1);
+            }
             assert!(caller.refused("add", args).contains("cannot hold"));
             let item = caller.make(kind, "x", &epic);
             let told = caller.refused("change", json!({ "id": item, "belongs_to": holder }));
@@ -104,7 +107,10 @@ fn work_holds_nothing_and_stands_in_an_epic() {
 #[test]
 fn who_names_no_place_or_a_wrong_one_is_told_which_there_are() {
     let caller = Caller::with_gates();
-    let args = |kind: &str| json!({ "kind": kind, "title": "x", "priority": 1 });
+    let args = |kind: &str| match kind {
+        "epic" => json!({ "kind": kind, "title": "x" }),
+        _ => json!({ "kind": kind, "title": "x", "priority": 1 }),
+    };
     let told = caller.refused("add", args("task"));
     assert!(told.contains("there is none yet: add one first"), "{told}");
     let epic = caller.make_whole("epic", "the harbour", "Alpha");

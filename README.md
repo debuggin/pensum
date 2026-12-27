@@ -141,8 +141,15 @@ An item is one of four kinds, each with its own fields.
 For a bug, `defect` is the proven cause, `failing_before` is the evidence that it failed before the fix, and
 `passing_after` is the result of the same check with the fix in place.
 
-Every item also has a title, a priority from 0 (most urgent) to 4, and exactly one parent, given in `belongs_to`. Tasks,
-bugs and research items belong to an epic, while an epic belongs to another epic or directly to its project.
+Every item also has a title and exactly one parent, given in `belongs_to`. Tasks, bugs and research items belong to an
+epic, while an epic belongs to another epic or directly to its project.
+
+Tasks, bugs and research items get a priority from 0 (most urgent) to 4, which says how much they matter on their own.
+From there the server works out the priority that counts. An item becomes as urgent as the most urgent item waiting for
+it. An epic can't be given a priority: it always has that of the most urgent unfinished item in it, and passes that on to
+whatever the epic is waiting for. The other items in the epic stay where they are, unless something urgent is waiting
+for the whole epic, because then all of them have to be finished first.
+
 `depends_on` lists what must be finished before an item can start, and `makes_possible` is the same link seen from the
 other end. The server refuses cycles, including indirect ones, such as a task that depends on the epic it belongs to.
 

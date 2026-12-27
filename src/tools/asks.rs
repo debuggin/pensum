@@ -62,7 +62,7 @@ pub fn next(db: &Database, caller: &Caller, args: &Value) -> Result<String> {
     let mut level = None;
     for start in &starts.items {
         let priority = start.listed.urgency.priority;
-        if level != Some(priority) {
+        if let Some(priority) = priority.filter(|priority| level != Some(*priority)) {
             let why = db.config().priorities.get(&priority);
             let why = why.map(String::as_str).unwrap_or_default();
             answer.push(format!("P{priority}. {why}:"));

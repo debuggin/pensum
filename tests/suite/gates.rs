@@ -15,10 +15,12 @@ fn args(kind: &str, place: &str) -> Value {
     for (key, value) in [
         ("kind", json!(kind)),
         ("title", json!("t")),
-        ("priority", json!(2)),
         ("belongs_to", json!(place)),
     ] {
         args[key] = value;
+    }
+    if kind != "epic" {
+        args["priority"] = json!(2);
     }
     args
 }
@@ -91,6 +93,11 @@ fn without_any_gate_an_item_still_has_title_priority_and_place() {
     let told = Caller::new().refused("add", json!({ "kind": "task" }));
     assert!(
         told.contains("missing:\n- title, priority (0: ") && told.contains("Every item has that"),
+        "{told}"
+    );
+    let told = Caller::new().refused("add", json!({ "kind": "epic" }));
+    assert!(
+        told.contains("missing:\n- title, belongs_to (") && !told.contains("priority"),
         "{told}"
     );
 }
@@ -464,7 +471,8 @@ fn a_gate_of_ones_own_holds_for_a_new_item_and_for_an_epic_that_finishes_by_itse
 fn an_epic_needs_memories_and_those_it_inherits_count() {
     let caller = Caller::with_gates();
     let bare = json!({ "purpose": "p" });
-    let new = |place: &str| json!({ "kind": "epic", "title": "x", "priority": 2, "belongs_to": place, "purpose": "p" });
+    let new =
+        |place: &str| json!({ "kind": "epic", "title": "x", "belongs_to": place, "purpose": "p" });
     // At the top with none anywhere it is refused.
     let told = caller.refused("add", new("Alpha"));
     assert!(told.contains("- memories ("), "{told}");

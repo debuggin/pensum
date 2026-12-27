@@ -81,8 +81,8 @@ pub struct Item {
     pub kind: String,
     pub title: String,
     pub state: String,
-    /// How much its own lack hurts.
-    pub priority: i64,
+    /// How much its own lack hurts. What organises others has none.
+    pub priority: Option<i64>,
     /// Who works on it.
     pub holder: Option<i64>,
 }
@@ -96,11 +96,12 @@ pub struct Neighbour {
     pub state: String,
 }
 
-/// The priority that counts: that of the most urgent item among this one and all that wait for it.
+/// The priority that counts: that of the most urgent item among this one, all it holds and all that wait for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Urgency {
-    pub priority: i64,
-    /// The waiting item it comes from, unless it is the item's own.
+    /// None for what organises others while nothing unfinished is in it and nothing waits for it.
+    pub priority: Option<i64>,
+    /// The item it comes from, unless it is the item's own.
     pub from: Option<String>,
 }
 

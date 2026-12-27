@@ -78,7 +78,7 @@ fn add_and_complete_say_what_each_kind_needs_and_what_each_priority_means() {
     let add = help("add");
     for part in [
         "a kind (epic, task, bug, research)",
-        "a priority from 0 to 4 and belongs_to",
+        "a title, belongs_to and, unless it organises others, a priority from 0 to 4",
         "a task needs description, acceptance",
         "a bug needs symptom",
         "a research needs question",

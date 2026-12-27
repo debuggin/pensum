@@ -71,7 +71,7 @@ impl Server {
 }
 
 fn epic(title: &str) -> Value {
-    json!({ "kind": "epic", "title": title, "priority": 2, "belongs_to": "Alpha", "purpose": "p", "memories": ["m"] })
+    json!({ "kind": "epic", "title": title, "belongs_to": "Alpha", "purpose": "p", "memories": ["m"] })
 }
 
 #[tokio::test(flavor = "multi_thread")]

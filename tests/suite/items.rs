@@ -119,7 +119,7 @@ fn an_item_is_found_by_either_id_and_by_a_part_that_fits_one() {
 #[test]
 fn nobody_gives_an_item_its_id() {
     let caller = Caller::new();
-    let args = json!({ "id": "p-mine", "kind": "epic", "title": "x", "priority": 1, "belongs_to": "Alpha" });
+    let args = json!({ "id": "p-mine", "kind": "epic", "title": "x", "belongs_to": "Alpha" });
     assert!(caller.refused("add", args).contains("no argument 'id'"));
 }
 

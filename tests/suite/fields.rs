@@ -229,7 +229,7 @@ fn an_argument_of_the_wrong_type_or_name_is_refused_with_what_is_right() {
             "state cannot be \"done\"; it is \"open\"",
         ),
         (
-            json!({ "id": epic, "priority": 7 }),
+            json!({ "id": caller.make("task", "t", &epic), "priority": 7 }),
             "priority: there is no 7. 0: ",
         ),
         (json!({ "id": epic, "title": "two\nlines" }), "one line"),

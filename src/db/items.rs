@@ -286,7 +286,18 @@ impl Change<'_> {
         }
     }
 
-    fn check_priority(&self, priority: i64) -> Result<()> {
+    fn check_priority(&self, kind: &str, priority: i64) -> Result<()> {
+        if self.config.kind(kind)?.organises() {
+            return Err(ToolError::invalid_value(
+                "priority",
+                format!(
+                    "{} takes none. It counts as urgent as the most urgent item in it, or waiting for it, which is \
+                     worked out each time. Leave priority out here and give it to the items it holds",
+                    a(kind)
+                ),
+            )
+            .into());
+        }
         if self.config.priorities.contains_key(&priority) {
             return Ok(());
         }
@@ -517,9 +528,11 @@ impl Database {
         self.change(author, None, |change| {
             let names = new.fields.iter().map(|(field, _)| field.as_str());
             change.config.check_fields(&new.kind, names)?;
-            let (priority, place) = self.check_given(&new)?;
+            if let Some(priority) = new.priority {
+                change.check_priority(&new.kind, priority)?;
+            }
+            let place = self.check_given(&new)?;
             change.check_title(&new.title)?;
-            change.check_priority(priority)?;
             let (project, holder) = change.place(self, &new.kind, place)?;
             let (id, long_id) = new_ids(change.conn, ids::LETTER, "items")?;
             run(
@@ -534,7 +547,7 @@ impl Database {
                     new.kind,
                     new.title,
                     change.config.states.new,
-                    priority
+                    new.priority
                 ],
             )?;
             let item = self.item(change.conn.last_insert_rowid())?;
@@ -569,15 +582,20 @@ impl Database {
             if let Some(title) = &wanted.title {
                 change.set_title(&item, title)?;
             }
-            if let Some(priority) = wanted.priority.filter(|p| *p != item.priority) {
-                change.check_priority(priority)?;
+            if let Some(priority) = wanted.priority.filter(|p| Some(*p) != item.priority) {
+                change.check_priority(&item.kind, priority)?;
                 run(
                     change.conn,
                     "UPDATE items SET priority = ?2 WHERE number = ?1",
                     [item.number, priority],
                 )?;
-                let (old, new) = (item.priority.to_string(), priority.to_string());
-                change.record(item.number, "priority", Some(&old), Some(&new))?;
+                let old = item.priority.map(|old| old.to_string());
+                change.record(
+                    item.number,
+                    "priority",
+                    old.as_deref(),
+                    Some(&priority.to_string()),
+                )?;
             }
             if let Some(place) = &wanted.place {
                 change.move_to(self, &item, place)?;

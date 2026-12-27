@@ -12,9 +12,15 @@ pub fn count(items: usize) -> String {
     format!("{items} item{}", if items == 1 { "" } else { "s" })
 }
 
+/// A priority behind what stands before it: " P1", or nothing when there is none.
+fn level(before: &str, priority: Option<i64>) -> String {
+    priority.map_or_else(String::new, |priority| format!("{before} P{priority}"))
+}
+
 /// An item in one line: "p-2z25b task P1: Title".
-pub fn head(item: &Item, priority: i64) -> String {
-    format!("{} {} P{priority}: {}", item.id, item.kind, item.title)
+pub fn head(item: &Item, priority: Option<i64>) -> String {
+    let priority = level("", priority);
+    format!("{} {}{priority}: {}", item.id, item.kind, item.title)
 }
 
 fn neighbour(item: &Neighbour) -> String {
@@ -25,8 +31,12 @@ fn neighbour(item: &Neighbour) -> String {
 pub fn listed(db: &Database, listed: &Listed) -> Result<String> {
     let item = &listed.item;
     let mut line = format!(
-        "{} {}, {}, P{}: {}",
-        item.id, item.kind, item.state, listed.urgency.priority, item.title
+        "{} {}, {}{}: {}",
+        item.id,
+        item.kind,
+        item.state,
+        level(",", listed.urgency.priority),
+        item.title
     );
     if let Some(holder) = item.holder {
         line.push_str(&format!(
@@ -95,11 +105,16 @@ pub fn brief(db: &Database, item: &Item, me: Option<&Author>, old_texts: bool) -
     };
     let urgency = db.urgency(item)?;
     let mut lines = vec![format!("{}, {}", head(item, urgency.priority), item.state)];
-    if let Some(from) = &urgency.from {
-        lines.push(format!(
-            "priority: {} by itself, {} because {from} waits for it",
-            item.priority, urgency.priority
-        ));
+    if let (Some(from), Some(priority)) = (&urgency.from, urgency.priority) {
+        lines.push(match item.priority {
+            Some(own) => {
+                format!("priority: {own} by itself, {priority} because {from} waits for it")
+            }
+            None if db.stands_in(from, item.number)? => {
+                format!("priority: {priority}, that of the most urgent in it, {from}")
+            }
+            None => format!("priority: {priority}, because {from} waits for it"),
+        });
     }
     if let Some(holder) = item.holder {
         let since = db
@@ -229,17 +244,17 @@ pub fn project(db: &Database, project: &ProjectView) -> Result<String> {
         ..Default::default()
     };
     let holders = db.list(&query, ALL)?.items;
-    let mut left: Vec<(usize, &Item)> = Vec::new();
+    let mut left: Vec<(usize, &Listed)> = Vec::new();
     let known: Vec<i64> = holders.iter().map(|holder| holder.item.number).collect();
     let below = |place: Option<i64>| {
-        let items = holders.iter().map(|holder| &holder.item);
-        items.filter(move |item| item.place == place)
+        let holders = holders.iter();
+        holders.filter(move |holder| holder.item.place == place)
     };
     // One whose place is finished stands at the top here.
-    let top = holders.iter().map(|holder| &holder.item);
+    let top = holders.iter();
     left.extend(
-        top.filter(|i| i.place.is_none_or(|p| !known.contains(&p)))
-            .map(|item| (0, item)),
+        top.filter(|holder| holder.item.place.is_none_or(|p| !known.contains(&p)))
+            .map(|holder| (0, holder)),
     );
     if left.is_empty() {
         let all = ListQuery {
@@ -254,13 +269,13 @@ pub fn project(db: &Database, project: &ProjectView) -> Result<String> {
             ),
         });
     }
-    while let Some((depth, item)) = left.pop() {
+    while let Some((depth, Listed { item, urgency, .. })) = left.pop() {
         lines.push(format!(
             "{}- {}",
             "  ".repeat(depth),
-            head(item, item.priority)
+            head(item, urgency.priority)
         ));
-        left.extend(below(Some(item.number)).map(|item| (depth + 1, item)));
+        left.extend(below(Some(item.number)).map(|holder| (depth + 1, holder)));
     }
     Ok(lines.join("\n"))
 }

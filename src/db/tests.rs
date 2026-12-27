@@ -77,7 +77,7 @@ pub(super) fn asked() -> Database {
     };
     let epic = |title: &str| {
         add(
-            json!({ "kind": "epic", "title": title, "priority": 1, "belongs_to": "Alpha", "purpose": "p",
+            json!({ "kind": "epic", "title": title, "belongs_to": "Alpha", "purpose": "p",
             "memories": ["m"] }),
         )
     };
@@ -235,8 +235,8 @@ fn one_item_does_not_cost_more_among_many() {
     let taken = |others: i64| -> Vec<(&str, i64)> {
         let db = asked();
         let sql = "WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < ?1)
-            INSERT INTO items (id, long_id, project, kind, title, state, priority)
-            SELECT 'other-' || n, 'long-' || n, 1, 'epic', 'other', 'open', 2 FROM numbers";
+            INSERT INTO items (id, long_id, project, kind, title, state)
+            SELECT 'other-' || n, 'long-' || n, 1, 'epic', 'other', 'open' FROM numbers";
         run(&db.conn, sql, [others]).unwrap();
         let id = db.item(4).unwrap().id;
         ask(&db, "change", json!({ "id": id, "state": "open" }));

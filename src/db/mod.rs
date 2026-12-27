@@ -158,14 +158,25 @@ impl Database {
                 );
             }
         }
-        let levels: Vec<i64> = rows(
+        let levels: Vec<(String, Option<i64>)> = rows(
             &self.conn,
-            "SELECT DISTINCT priority FROM items",
+            "SELECT DISTINCT kind, priority FROM items",
             [],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        if let Some(level) = levels.iter().find(|l| !config.priorities.contains_key(l)) {
-            bail!("{context}: it has items of priority {level}, which is not defined");
+        for (kind, level) in levels {
+            match (config.kind(&kind)?.organises(), level) {
+                (true, None) => {}
+                (true, Some(level)) => bail!(
+                    "{context}: it has {} of priority {level}, which has none of its own",
+                    a(&kind)
+                ),
+                (false, None) => bail!("{context}: it has {} without a priority", a(&kind)),
+                (false, Some(level)) if !config.priorities.contains_key(&level) => {
+                    bail!("{context}: it has items of priority {level}, which is not defined")
+                }
+                (false, Some(_)) => {}
+            }
         }
         Ok(())
     }

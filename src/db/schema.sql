@@ -33,7 +33,7 @@ CREATE TABLE items (
     kind TEXT NOT NULL,
     title TEXT NOT NULL CHECK (title <> ''),
     state TEXT NOT NULL,
-    priority INTEGER NOT NULL,
+    priority INTEGER, -- what organises others has none: it is worked out from what it holds
     holder INTEGER REFERENCES authors(number),
     UNIQUE (project, number), -- the newest of a project
     -- The place is in the same project; an item that goes to another takes along all that stands in it.

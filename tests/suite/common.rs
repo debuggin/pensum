@@ -102,7 +102,10 @@ impl Caller {
     }
 
     pub fn make_with(&self, kind: &str, title: &str, place: &str, more: Value) -> String {
-        let mut args = json!({ "kind": kind, "title": title, "priority": 3, "belongs_to": place });
+        let mut args = json!({ "kind": kind, "title": title, "belongs_to": place });
+        if kind != "epic" {
+            args["priority"] = json!(3);
+        }
         for (key, value) in more.as_object().unwrap() {
             args[key] = value.clone();
         }
@@ -215,7 +218,7 @@ pub fn titles(answer: &str) -> Vec<String> {
     titles.map(|(_, title)| title.to_string()).collect()
 }
 
-/// What the built-in gates ask of a new item beside its title, priority and place.
+/// What the built-in gates ask of a new item beside its title and place and the priority of work.
 pub fn whole(kind: &str) -> Value {
     match kind {
         "epic" => json!({ "purpose": "p", "memories": ["m"] }),

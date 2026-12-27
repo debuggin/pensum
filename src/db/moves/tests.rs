@@ -32,7 +32,7 @@ const STEPS: [Step; 2] = [
 ];
 
 fn schema() -> String {
-    let old = "    priority INTEGER NOT NULL,\n";
+    let old = "    state TEXT NOT NULL,\n";
     assert!(NOW.schema.contains(old));
     let new = format!("{old}    size INTEGER NOT NULL CHECK (size > 0),\n");
     NOW.schema.replace(old, &new)
@@ -123,6 +123,32 @@ fn a_store_in_use_comes_to_newer_tables_with_all_that_is_in_it() {
     assert!(told.contains("made by a newer program"), "{told}");
     let left = open(&path, &tables).unwrap();
     assert_eq!(json!(content(&left).tables), moved(&before));
+}
+
+#[test]
+fn what_organises_others_loses_the_priority_it_was_given() {
+    let path = path("own-priority");
+    let now = "    priority INTEGER, --";
+    assert!(NOW.schema.contains(now));
+    let schema = NOW.schema.replace(now, "    priority INTEGER NOT NULL, --");
+    let before = Tables {
+        schema: &schema,
+        first: NOW.first,
+        steps: &NOW.steps[..1],
+    };
+    let old = open(&path, &before).unwrap();
+    old.conn
+        .execute_batch(
+            "INSERT INTO projects VALUES (1, 'Alpha');
+             INSERT INTO items VALUES (1, 'p-a', 'a', 1, NULL, 'epic', 'e', 'open', 0, NULL);
+             INSERT INTO items VALUES (2, 'p-b', 'b', 1, 1, 'task', 't', 'open', 2, NULL);",
+        )
+        .unwrap();
+    drop(old);
+    let new = open(&path, &NOW).unwrap();
+    let sql = "SELECT priority FROM items ORDER BY number";
+    let left: Vec<Option<i64>> = rows(&new.conn, sql, [], |row| row.get(0)).unwrap();
+    assert_eq!(left, [None, Some(2)]);
 }
 
 #[test]

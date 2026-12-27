@@ -97,7 +97,12 @@ fn kinds(config: &Config, state: &str) -> Vec<String> {
 pub fn all(config: &Config) -> Vec<Tool> {
     let (order, place, states) = (&config.links.order, &config.links.place, &config.states);
     let id = || text("The item's id");
-    let priority = || json!({ "type": "integer", "description": format!("How much its lack hurts. {}", config.levels()) });
+    let organising: Vec<String> = config
+        .organising_kinds()
+        .iter()
+        .map(|kind| a(kind))
+        .collect();
+    let priority = || json!({ "type": "integer", "description": format!("How much its lack hurts, on its own. {}. {} takes none: it counts as urgent as the most urgent item in it", config.levels(), sentence(&organising)) });
     let before = || list("The items that must be finished before this one can start");
     let after = || list("The items that wait for this one; none, when nothing does");
     let project = || text("Another project than your own");
@@ -222,11 +227,11 @@ pub fn all(config: &Config) -> Vec<Tool> {
             "add",
             false,
             &format!(
-                "Makes a new item of a kind ({}), with its place and links, in one call. It needs a title, a priority from {} to {} and {}; {}. Somebody else will do it with nothing but this item.",
+                "Makes a new item of a kind ({}), with its place and links, in one call. It needs a title, {} and, unless it organises others, a priority from {} to {}; {}. Somebody else will do it with nothing but this item.",
                 kind_names.join(", "),
+                place.name,
                 config.priorities.keys().next().copied().unwrap_or_default(),
                 config.priorities.keys().last().copied().unwrap_or_default(),
-                place.name,
                 kinds(config, &states.new).join("; ")
             ),
             add,

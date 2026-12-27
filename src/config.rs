@@ -261,8 +261,8 @@ impl Need {
     }
 }
 
-/// What a gate can ask of every kind: the title, the priority, the memories that hold for the item, and the reason
-/// given with the change into the state it is in.
+/// What a gate can ask of every kind: the title, the memories that hold for the item, and the reason given with the
+/// change into the state it is in; and of every kind that is work, the priority.
 pub const TITLE: &str = "title";
 pub const PRIORITY: &str = "priority";
 pub const MEMORIES: &str = "memories";
@@ -499,7 +499,8 @@ impl Config {
                 };
                 let known = |need: &&Need| match need {
                     Need::Name(name) => {
-                        [TITLE, PRIORITY, MEMORIES, REASON].contains(&name.as_str())
+                        [TITLE, MEMORIES, REASON].contains(&name.as_str())
+                            || (name == PRIORITY && !definition.organises())
                             || definition.fields.contains_key(name)
                             || is_link(name)
                     }

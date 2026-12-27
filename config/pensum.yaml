@@ -72,7 +72,8 @@ states:
     closed: [open]
 
 # How much the lack of an item hurts; the smallest number is the most urgent. An item that others wait for counts as
-# urgent as the most urgent of them; that is worked out at each question and never stored.
+# urgent as the most urgent of them. A kind that `holds` others is given no priority: it counts as urgent as the most
+# urgent item in it. Both are worked out at each question and never stored.
 priorities:
   0: Something that worked is broken, or somebody is stopped by it
   1: Its stage cannot be reached without it
@@ -82,13 +83,15 @@ priorities:
 
 # What an item must have to be in a `state`; without one, in every state, from the moment it is made. It is asked after
 # every change, and a change that would leave something missing is refused whole, with `why` and the calls that put it
-# right. Nothing goes round a gate. Whatever stands here, an item always has a title, a priority and its place.
+# right. Nothing goes round a gate. Whatever stands here, an item always has a title and its place, and
+# one that is work a priority.
 #
 # `needs` names what must be there: a field of the kind, a link of which there must be at least one, `memories`, be they
 # its own or those of what it stands in, or the `reason` given with the change into the state. Or it asks for the state of what a link leads to:
 # { every: <link>, in: [<states>] } for all of them, { some: <link>, in: [<states>] } for at least one.
 gates:
-  - { kinds: [epic, task, bug, research], needs: [priority, belongs_to], why: "Without them nobody can tell how much it matters or what it is part of" }
+  - { kinds: [task, bug, research], needs: [priority, belongs_to], why: "Without them nobody can tell how much it matters or what it is part of" }
+  - { kinds: [epic], needs: [belongs_to], why: "Without it nobody can tell what it is part of" }
   - { kinds: [epic], needs: [purpose, memories], why: "All that stands in it is done for this purpose and by the principles in these memories" }
   - { kinds: [task], needs: [description, acceptance], why: "Who takes it has to know what to do and when it is done, without asking" }
   - { kinds: [bug], needs: [symptom], why: "Without it nobody can find the fault or tell whether it is gone" }

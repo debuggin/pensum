@@ -92,10 +92,41 @@ impl Edges {
     }
 }
 
+/// The priority that counts for each of these items, with the item it comes from. `own` has the priority of each by
+/// itself; what organises others has none. `needs` leads from an item to what it waits for, and `places` to what stands
+/// in it.
+///
+/// Work counts as urgent as the most urgent that waits for it, or for something it stands in, since that cannot go on
+/// before all in it is finished. What organises others counts as urgent as the most urgent in it as well, and hands that
+/// on to what it waits for, but not to the rest of what it holds.
+fn counting(
+    own: &[Option<i64>],
+    needs: impl Iterator<Item = (usize, usize)>,
+    places: impl Iterator<Item = (usize, usize)>,
+) -> Vec<Option<(i64, usize)>> {
+    // Each item twice: the most urgent that waits for it, and that together with itself and all it holds.
+    let (waiting, whole) = (|at: usize| 2 * at, |at: usize| 2 * at + 1);
+    let mut pairs: Vec<(usize, usize)> =
+        (0..own.len()).map(|at| (waiting(at), whole(at))).collect();
+    pairs.extend(needs.map(|(item, needs)| (whole(item), waiting(needs))));
+    for (place, item) in places {
+        pairs.push((waiting(place), waiting(item)));
+        pairs.push((whole(item), whole(place)));
+    }
+    let edges = Edges::new(2 * own.len(), &pairs);
+    let own = own.iter().enumerate();
+    let own = own.filter_map(|(at, priority)| Some(((*priority)?, whole(at))));
+    let counts = edges.spread(own.collect());
+    let counts = counts.into_iter().skip(1).step_by(2);
+    counts
+        .map(|counts| counts.map(|(priority, from)| (priority, from / 2)))
+        .collect()
+}
+
 /// An unfinished item, as far as what can start depends on it.
 struct Unfinished {
     number: i64,
-    priority: i64,
+    priority: Option<i64>,
     place: Option<i64>,
     organises: bool,
 }
@@ -131,9 +162,8 @@ impl Graph {
     /// counts, then by the nearest stage, then by age. Each with the stage it serves.
     pub(super) fn in_order_of_start(&self, numbers: &[i64]) -> Vec<(i64, Option<i64>)> {
         let waiting = self.waiting();
-        let own = self.items.iter().enumerate();
-        let own = own.map(|(at, item)| (item.priority, at)).collect();
-        let urgency = Edges::new(self.items.len(), &self.needs).spread(own);
+        let own: Vec<Option<i64>> = self.items.iter().map(|item| item.priority).collect();
+        let urgency = counting(&own, self.needs.iter().copied(), self.places());
         let stages = self.stages();
         let mut free: Vec<(i64, i64, i64, Option<i64>)> = numbers
             .iter()
@@ -213,36 +243,60 @@ impl Database {
     /// The priority that counts for each of these items, which are not finished.
     pub(super) fn urgencies(&self, items: &[i64]) -> Result<HashMap<i64, Urgency>> {
         let states = &self.config.states;
-        // The items asked for and all that wait for them, through the whole chain, each with those that need it.
-        let found: Vec<(i64, String, i64, Option<i64>)> = rows(
+        // All that the priority of the items asked for can come from: what each holds (`whole`), and what waits for
+        // it or for something it stands in.
+        let found: Vec<(i64, String, Option<i64>, Option<i64>, Option<i64>)> = rows(
             &self.conn,
-            "WITH RECURSIVE waiting(n) AS (
-                 SELECT value FROM json_each(?1)
-                 UNION SELECT w.number FROM waiting JOIN needs d ON d.needs = waiting.n
-                     JOIN items w ON w.number = d.item WHERE w.state NOT IN (?2, ?3))
-             SELECT i.number, i.id, i.priority, d.item FROM waiting JOIN items i ON i.number = waiting.n
-             LEFT JOIN needs d ON d.needs = i.number",
-            params![json_list(items.iter().copied()), states.done, states.dropped],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            "WITH RECURSIVE waiting(n, whole) AS (
+                 SELECT value, 1 FROM json_each(?1)
+                 UNION SELECT n, 0 FROM waiting WHERE whole
+                 UNION SELECT i.number, 1 FROM waiting JOIN items i ON i.place = waiting.n
+                     WHERE whole AND i.state NOT IN (?2, ?3)
+                 UNION SELECT w.number, 1 FROM waiting JOIN needs d ON d.needs = waiting.n
+                     JOIN items w ON w.number = d.item WHERE NOT whole AND w.state NOT IN (?2, ?3)
+                 UNION SELECT i.place, 0 FROM waiting JOIN items i ON i.number = waiting.n
+                     WHERE NOT whole AND i.place IS NOT NULL)
+             SELECT i.number, i.id, i.priority, i.place, d.item FROM items i
+             LEFT JOIN needs d ON d.needs = i.number WHERE i.number IN (SELECT n FROM waiting)",
+            params![
+                json_list(items.iter().copied()),
+                states.done,
+                states.dropped
+            ],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
         )?;
         // Each item once, in the order of the numbers: of equal priorities the oldest item counts.
-        let known: BTreeMap<i64, (&str, i64)> = found
+        let known: BTreeMap<i64, (&str, Option<i64>, Option<i64>)> = found
             .iter()
-            .map(|(number, id, priority, _)| (*number, (id.as_str(), *priority)))
+            .map(|(number, id, priority, place, _)| (*number, (id.as_str(), *priority, *place)))
             .collect();
         let numbers: Vec<i64> = known.keys().copied().collect();
         let at = |number: &i64| numbers.binary_search(number).ok();
-        let needs: Vec<(usize, usize)> = found
+        let needs = found
             .iter()
-            .filter_map(|(number, _, _, waiting)| Some((at(waiting.as_ref()?)?, at(number)?)))
-            .collect();
-        let own = known.values().enumerate();
-        let own = own.map(|(at, (_, priority))| (*priority, at)).collect();
-        let counting = Edges::new(numbers.len(), &needs).spread(own);
+            .filter_map(|(number, .., waiting)| Some((at(waiting.as_ref()?)?, at(number)?)));
+        let places = known
+            .iter()
+            .filter_map(|(number, (.., place))| Some((at(place.as_ref()?)?, at(number)?)));
+        let own: Vec<Option<i64>> = known.values().map(|(_, priority, _)| *priority).collect();
+        let counting = counting(&own, needs, places);
         let urgency = |item: &i64| {
-            let (priority, source) = counting[at(item)?]?;
-            let from = (priority != known[item].1).then(|| known[&numbers[source]].0.to_string());
-            Some((*item, Urgency { priority, from }))
+            let own = known[item].1;
+            let counts = counting[at(item)?];
+            let from = counts.filter(|(priority, _)| Some(*priority) != own);
+            let urgency = Urgency {
+                priority: counts.map(|(priority, _)| priority),
+                from: from.map(|(_, source)| known[&numbers[source]].0.to_string()),
+            };
+            Some((*item, urgency))
         };
         Ok(items.iter().filter_map(urgency).collect())
     }
@@ -260,6 +314,16 @@ impl Database {
             .urgencies(&[item.number])?
             .remove(&item.number)
             .unwrap_or(own))
+    }
+
+    /// Whether an item stands in another, at any depth.
+    pub fn stands_in(&self, id: &str, above: i64) -> Result<bool> {
+        let sql = "WITH RECURSIVE above(n) AS (
+                 SELECT place FROM items WHERE id = ?1
+                 UNION ALL SELECT i.place FROM above JOIN items i ON i.number = above.n)
+             SELECT EXISTS(SELECT 1 FROM above WHERE n = ?2)";
+        let mut found = self.conn.prepare_cached(sql)?;
+        Ok(found.query_row(params![id, above], |row| row.get(0))?)
     }
 
     /// What an unfinished item waits for.

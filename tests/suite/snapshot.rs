@@ -109,7 +109,15 @@ fn an_export_that_breaks_a_rule_is_refused_whole() {
             broken("items", "state", json!("lost"), any),
             "the state 'lost'",
         ),
-        (broken("items", "priority", json!(9), any), "priority 9"),
+        (broken("items", "priority", json!(9), is_task), "priority 9"),
+        (
+            broken("items", "priority", Value::Null, is_task),
+            "a task without a priority",
+        ),
+        (
+            broken("items", "priority", json!(1), is_epic),
+            "an epic of priority 1",
+        ),
         (
             broken("items", "place", json!(999), is_task),
             "the place in row 2 of table 'items': FOREIGN KEY",

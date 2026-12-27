@@ -66,12 +66,96 @@ fn urgency_flows_through_a_chain_and_falls_back() {
     assert_eq!(priority(&caller, &second), (3, 3, None));
 }
 
+/// The priority of an epic, and where it comes from.
+fn of_epic(caller: &Caller, id: &str) -> (Option<i64>, Option<String>) {
+    let there = caller.get(id);
+    assert!(there["own_priority"].is_null(), "{there}");
+    let priority = there["priority"].as_i64();
+    // A list, the project and the item itself show the same.
+    let shown = priority.map_or_else(String::new, |priority| format!(" P{priority}"));
+    let listed = caller.ok("find", json!({ "limit": 1000 }));
+    let comma = if shown.is_empty() { "" } else { "," };
+    assert!(
+        listed.contains(&format!("{id} epic, open{comma}{shown}: ")),
+        "{listed}"
+    );
+    for of in ["Alpha", id] {
+        let read = caller.ok("read", json!({ "id": of }));
+        assert!(read.contains(&format!("{id} epic{shown}: ")), "{read}");
+    }
+    (priority, there["priority_from"].as_str().map(String::from))
+}
+
 #[test]
-fn urgency_does_not_pour_from_an_epic_over_what_belongs_to_it() {
+fn an_epic_has_the_priority_of_the_most_urgent_in_it() {
     let caller = Caller::new();
-    let e = caller.make_with("epic", "urgent epic", "Alpha", json!({ "priority": 0 }));
-    let task = caller.make_with("task", "t", &e, json!({ "priority": 4 }));
-    assert_eq!(priority(&caller, &task), (4, 4, None));
+    let top = epic(&caller);
+    let low = caller.make("epic", "low", &top);
+    assert_eq!(of_epic(&caller, &top), (None, None));
+    let some = caller.make_with("task", "some", &top, json!({ "priority": 3 }));
+    let urgent = caller.make_with("task", "urgent", &low, json!({ "priority": 1 }));
+    assert_eq!(of_epic(&caller, &low), (Some(1), Some(urgent.clone())));
+    assert_eq!(of_epic(&caller, &top), (Some(1), Some(urgent.clone())));
+    let read = caller.ok("read", json!({ "id": top }));
+    let why = format!("priority: 1, that of the most urgent in it, {urgent}");
+    assert!(read.contains(&why), "{read}");
+    // It does not pour over the rest of what it holds.
+    assert_eq!(priority(&caller, &some), (3, 3, None));
+    // It follows what becomes of them.
+    caller.ok("change", json!({ "id": urgent, "priority": 2 }));
+    assert_eq!(of_epic(&caller, &top), (Some(2), Some(urgent.clone())));
+    caller.close(&urgent);
+    assert_eq!(of_epic(&caller, &top), (Some(3), Some(some)));
+}
+
+#[test]
+fn nobody_gives_an_epic_a_priority() {
+    let caller = Caller::new();
+    let e = epic(&caller);
+    let new = json!({ "kind": "epic", "title": "x", "priority": 1, "belongs_to": "Alpha" });
+    for told in [
+        caller.refused("add", new),
+        caller.refused("change", json!({ "id": e, "priority": 1 })),
+    ] {
+        assert!(
+            told.contains("an epic takes none") && told.contains("give it to the items it holds"),
+            "{told}"
+        );
+    }
+    assert_eq!(of_epic(&caller, &e), (None, None));
+}
+
+#[test]
+fn what_an_epic_waits_for_is_as_urgent_as_what_is_in_it() {
+    let caller = Caller::new();
+    let (first, then) = (epic(&caller), epic(&caller));
+    let inner = caller.make("epic", "inner", &first);
+    let blocker = caller.make_with("task", "blocker", &first, json!({ "priority": 4 }));
+    let deep = caller.make_with("task", "deep", &inner, json!({ "priority": 4 }));
+    let beside = epic(&caller);
+    let single = caller.make_with(
+        "task",
+        "single",
+        &beside,
+        json!({ "priority": 4, "makes_possible": [then] }),
+    );
+    let other = caller.make_with("task", "other", &beside, json!({ "priority": 4 }));
+    caller.ok("change", json!({ "id": then, "depends_on": [first] }));
+    let urgent = caller.make_with("task", "urgent", &then, json!({ "priority": 1 }));
+    // It cannot go on before that one task is done, and before all that is in the first epic is done.
+    for held_up_by in [&single, &blocker, &deep] {
+        assert_eq!(priority(&caller, held_up_by), (1, 4, Some(urgent.clone())));
+    }
+    assert_eq!(priority(&caller, &other), (4, 4, None));
+    assert_eq!(of_epic(&caller, &beside), (Some(1), Some(urgent.clone())));
+    let read = caller.ok("read", json!({ "id": first }));
+    assert!(
+        read.contains(&format!("priority: 1, because {urgent} waits for it")),
+        "{read}"
+    );
+    // The list of what can start goes by the same.
+    let next = caller.next();
+    assert_eq!(next.last().unwrap(), "other");
 }
 
 #[test]

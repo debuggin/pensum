@@ -95,6 +95,11 @@ fn what_is_wrong_is_refused_with_its_line_and_the_reason() {
             "no way leads from 'completed' to 'open'",
         ),
         (
+            "{ kinds: [epic], needs: [belongs_to]",
+            "{ kinds: [epic], needs: [priority, belongs_to]",
+            "asks an epic for 'priority'",
+        ),
+        (
             "needs: [symptom]",
             "needs: [holds]",
             "asks a bug for 'holds'",
@@ -256,7 +261,8 @@ fn a_store_with_a_state_or_priority_the_settings_lack_is_refused() {
     {
         let caller = opened(&path, "gates: []").unwrap();
         caller.project("Alpha");
-        caller.make("epic", "e", "Alpha");
+        let epic = caller.make("epic", "e", "Alpha");
+        caller.make("task", "t", &epic);
     }
     let Err(e) = opened(&path, "priorities:\n  0: now\n  1: later\n") else {
         panic!("the store was opened without the priority 3");
