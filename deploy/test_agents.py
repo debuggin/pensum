@@ -217,6 +217,23 @@ class NothingIsLeft(unittest.TestCase):
     def test_files_are_as_before_and_no_copy_has_a_token_of_what_is_out(self):
         self.rounds()
 
+    def test_hooks_that_the_tool_no_longer_has_go(self):
+        start = {"type": "command", "command": "{python}", "args": ["{hooks}/red.py"]}
+        now = {"Claude Code": {"PreToolUse": [{"matcher": "Bash", "hooks": [start]}]}}
+        self.tool("red", now)
+        self.act("put", "red")
+        wanted = self.files()
+        self.act("out", "red")
+        kinds = [start | {"if": f"Bash({one} *)"} for one in ("git", "rm")]
+        before = {"PreToolUse": [{"matcher": "Bash", "hooks": kinds}], "Stop": [{"hooks": [start]}]}
+        self.tool("red", {"Claude Code": before})
+        self.act("put", "red")
+        self.tool("red", now)
+        self.act("put", "red")
+        self.assertEqual(self.files(), wanted)
+        self.act("out", "red")
+        self.assertEqual(self.files(), self.first)
+
     def test_files_that_were_made_here_go(self):
         for file in (".claude/settings.json", ".codex/config.toml", ".gemini/config/mcp_config.json"):
             (self.home / file).unlink()
