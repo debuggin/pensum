@@ -337,8 +337,23 @@ fn a_link_across_projects_orders_the_work_and_carries_the_urgency() {
 #[test]
 fn a_project_is_made_read_and_changed_like_an_item() {
     let caller = Caller::with("");
-    let told = caller.refused("next", json!({}));
-    assert!(told.contains("add(kind=\"project\""), "{told}");
+    // Without any project nobody is shown an empty list of them.
+    for (tool, args) in [
+        ("next", json!({})),
+        ("find", json!({ "project": "Alpha" })),
+        ("find", json!({ "memory": "m", "project": "Alpha" })),
+    ] {
+        let told = caller.refused(tool, args);
+        assert_eq!(
+            told,
+            "There is no project yet. add(kind=\"project\", title=\"...\") makes one"
+        );
+    }
+    let told = caller.refused("add", json!({ "kind": "epic", "title": "x" }));
+    assert!(
+        told.contains("belongs_to (There is no project yet."),
+        "{told}"
+    );
     let told = caller.refused("add", json!({ "kind": "project" }));
     assert!(told.contains("needs a title"), "{told}");
     caller.project("Alpha");

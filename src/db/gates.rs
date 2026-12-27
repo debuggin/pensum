@@ -344,6 +344,9 @@ impl Database {
         if config.kind(kind)?.organises() {
             let projects = self.projects()?.into_iter().map(|project| project.name);
             let projects: Vec<String> = projects.collect();
+            if projects.is_empty() {
+                return Ok(projects::NONE_YET.to_string());
+            }
             answer.push_str(&format!(
                 "; or directly in the project {}",
                 projects.join(" or ")

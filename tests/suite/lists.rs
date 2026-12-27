@@ -59,6 +59,33 @@ fn every_filter_holds_together_with_the_others() {
 }
 
 #[test]
+fn an_answer_without_items_says_so_and_announces_none() {
+    let caller = Caller::new();
+    let read = || caller.ok("read", json!({ "id": "Alpha" }));
+    assert_eq!(
+        caller.ok("find", json!({})),
+        "No item fits what was asked for."
+    );
+    assert!(
+        read().ends_with("\nNothing stands in it yet."),
+        "{}",
+        read()
+    );
+    let epic = caller.make("epic", "e", "Alpha");
+    caller.close(&epic);
+    assert!(
+        read().ends_with("\nWhat it holds is finished: 1 item; find shows them."),
+        "{}",
+        read()
+    );
+    assert!(
+        caller
+            .ok("find", json!({}))
+            .starts_with("1 item, the newest first:\n")
+    );
+}
+
+#[test]
 fn a_cut_list_says_how_much_there_is() {
     let caller = Caller::new();
     let epic = caller.make("epic", "e", "Alpha");

@@ -123,7 +123,10 @@ pub fn find(db: &Database, caller: &Caller, args: &Value, near: &[Near]) -> Resu
     }
     if questions.is_empty() {
         let found = db.list(&query, limit(args, LISTED))?;
-        answer.push(format!("{}, the newest first:", show::count(found.total)));
+        answer.push(match found.total {
+            0 => "No item fits what was asked for.".to_string(),
+            total => format!("{}, the newest first:", show::count(total)),
+        });
         for listed in &found.items {
             answer.push(show::listed(db, listed)?);
         }

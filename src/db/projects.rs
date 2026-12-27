@@ -7,6 +7,10 @@ use crate::types::{Author, Project};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+/// What is told of a store without any project.
+pub(super) const NONE_YET: &str =
+    "There is no project yet. add(kind=\"project\", title=\"...\") makes one";
+
 /// A project as it is shown.
 #[derive(Debug, Clone)]
 pub struct ProjectView {
@@ -127,6 +131,7 @@ impl Database {
     pub fn project(&self, name: &str) -> Result<Project> {
         find(&self.conn, name)?.ok_or_else(|| {
             let message = match self.project_names() {
+                Ok(names) if names.is_empty() => NONE_YET.to_string(),
                 Ok(names) => format!(
                     "There is no project '{name}'. There are: {}",
                     names.join(", ")
@@ -155,11 +160,7 @@ impl Database {
         let mut names = self.project_names()?;
         match names.len() {
             1 => Ok(names.remove(0)),
-            0 => Err(ToolError::new(
-                ErrorCode::NotFound,
-                "There is no project yet. add(kind=\"project\", title=\"...\") makes one",
-            )
-            .into()),
+            0 => Err(ToolError::new(ErrorCode::NotFound, NONE_YET).into()),
             _ => Err(ToolError::invalid_value(
                 "project",
                 format!("say which: {}. The settings of your client can name it once, in the header Project", names.join(" or ")),

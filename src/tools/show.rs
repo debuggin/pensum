@@ -242,7 +242,17 @@ pub fn project(db: &Database, project: &ProjectView) -> Result<String> {
             .map(|item| (0, item)),
     );
     if left.is_empty() {
-        lines.push("Nothing stands in it yet.".to_string());
+        let all = ListQuery {
+            project: Some(project.name.clone()),
+            ..Default::default()
+        };
+        lines.push(match db.list(&all, 0)?.total {
+            0 => "Nothing stands in it yet.".to_string(),
+            total => format!(
+                "What it holds is finished: {}; find shows them.",
+                count(total)
+            ),
+        });
     }
     while let Some((depth, item)) = left.pop() {
         lines.push(format!(
