@@ -28,6 +28,11 @@ Windows; what is `/mnt/c/Users/<you>` in the one is `/c/Users/<you>` in the othe
 | `pensum-data`, or the one given to `run.sh` | The store, `pensum.db` |
 | `pensum-backups` | One copy of each backup; the other is in `PENSUM_BACKUPS` |
 
+The name `pensum`, the port 8770 and the volume `pensum-backups` are fixed; there is no setting for them. If something
+else has the port already, change it in two files of your clone: in `run.sh` the first 8770 after `-p`, and in `install.sh`
+the one in the address. The second number in `run.sh` is the port inside the container and stays. An `.mcp.json` of your own
+names the port too.
+
 ## Build and start
 
 `build.sh` takes all 40 characters of a commit and fetches it from the remote, with the login git has on this machine. To
