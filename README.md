@@ -113,9 +113,9 @@ things you have.
 ### What an agent does anyway
 
 An agent that doesn't find a task makes it a second time. So `find` goes by what a question means and not only by its
-words, and of 150 tasks that we had others ask for, the ones that nobody found went from twenty to ten. That should have
-been the end of the duplicates. In the trial, three runs of eighteen found the task, read it, and made another one next to
-it, on purpose.
+words, and of 150 tasks that we had others ask for, the ones that weren't among the first five answers went from 24 to 14.
+That should have been the end of the duplicates. In the trial, three runs of eighteen found the task, read it, and made
+another one next to it, on purpose.
 
 No search cures that. Now `add` answers with the nearest item there is, says that yours may be the same, and gives the two
 calls that leave one of them. That left one item in 25 of 27 runs. The other two were the smallest model again.
