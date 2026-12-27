@@ -3,7 +3,8 @@
 Pensum keeps the work of many AI agents in one place: what is to be done, what has to come first, who is on it, and what
 shows that it is finished. It is one server with one store. Agents reach it over
 [MCP](https://modelcontextprotocol.io) and use nine tools; it has no command line and
-no web pages, because agents need neither.
+no web pages, because agents need neither. If you have one agent at a time, and its work fits into one conversation, you
+don't need this; a list in a file will do.
 
 A *pensum* was the wool weighed out to a Roman spinner for the day. You got your share, and in the evening somebody
 looked at the thread.
@@ -45,6 +46,8 @@ P1. Its stage cannot be reached without it:
 p-ff4zc research: Where do visitors give up on the payment page?
 claim takes one and shows all there is to know about it.
 ```
+
+`P1` is the priority, and beside it stands what that one means; a stage is a step of your plan.
 
 ## How it got here
 
@@ -89,9 +92,10 @@ So now it was fast and it lost nothing, and it could be exactly as wrong as the 
 ### The part we got wrong
 
 There are four moments when a task stops being true: somebody starts on it, whoever had it is gone, the work lands, or
-the rule it was built on is replaced. We wanted a store in which that can't pass unnoticed, so we gave it gates. An item
-that lacks something is refused, and nothing goes round a gate. One of them said that every task has to name something it
-makes possible. It's a graph, and a task that leads nowhere is probably not worth doing. It sounded very reasonable.
+the rule it was built on is replaced. We wanted a store in which that can't pass unnoticed, so we gave it gates, which
+are checks that every change has to pass. An item that lacks something is refused, and nothing goes round a gate. One of
+them said that every task has to name something it makes possible. It's a graph, and a task that leads nowhere is
+probably not worth doing. It sounded very reasonable.
 
 Then we handed it to agents that had never seen it and watched. Of 42 runs that added something, 35 were refused at least
 once. Thirteen gave up, and their work was written down nowhere. Six got through by naming the epic the task was in
@@ -149,9 +153,9 @@ An item is one of four kinds, and each kind has fields of its own.
 | `research` | Something to be found out | `question` | `answer`, `evidence` |
 
 Every item also has a title, a priority from 0, the most urgent, to 4, and one place: work `belongs_to` an epic, and an
-epic to another epic or to its project. What must be finished first is said with `depends_on`, and what waits for it with
-`makes_possible`, the same link from its other end. Circles are refused, also those that arise from places and order
-together.
+epic to another epic or to its project. What must be finished first is said with `depends_on`, and what waits for it
+with `makes_possible`, the same link from its other end. Circles are refused, also one that goes through a place and an
+order link together, such as a task that waits for the epic it stands in.
 
 An item is `open`, `claimed`, `completed` or, when it is not needed, `closed`. Nothing is ever deleted. A claim doesn't
 run out; when an agent is gone for good, anybody can give its item back. Every change stays in the history with its author
@@ -202,8 +206,9 @@ An order link may lead from one project to another.
 There are two tokens. With the first a caller can do everything; with the second it is shown only `next`, `read` and
 `find`. Without either, every request gets 401.
 
-A change also needs an author: a runner, a model and a conversation. That way an answer finds whoever asked, and an agent
-that another one started is somebody else. `install.sh` sets up all of it, and nothing has to be set for a single agent:
+A change also needs an author: a runner, which is the program that the agent runs in, a model and a conversation. That
+way an answer finds whoever asked, and an agent that another one started is somebody else. `install.sh` sets up all of
+it, and nothing has to be set for a single agent:
 
 - **Codex** sends all three with each call.
 - **Antigravity** sends the conversation but not the model, so the author says "model not told".
