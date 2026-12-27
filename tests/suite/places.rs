@@ -1,6 +1,7 @@
 //! Projects, epics to any depth, and the memories that hold for what stands in them.
 
 use crate::common::{Caller, titles};
+use pensum::types::Author;
 use serde_json::{Value, json};
 
 /// Three epics, one in the other, with a task at the bottom.
@@ -180,6 +181,23 @@ fn two_projects_show_nothing_of_each_other() {
         json!({ "project": "Beta" }),
     );
     assert_eq!(titles(&other.unwrap()), ["b kettle"]);
+    // Each program is told where it reads it from.
+    for (runner, set) in [
+        ("codex", ".codex/config.toml"),
+        ("antigravity", "each call names it"),
+    ] {
+        let author = Author::Agent {
+            runner: runner.into(),
+            model: "m".into(),
+            conversation: "c".into(),
+        };
+        let told = caller.call_as(&author, "next", json!({})).unwrap_err();
+        assert!(
+            told.contains("Alpha or Beta. ") && told.contains(set),
+            "{told}"
+        );
+        assert!(!told.contains(".mcp.json"), "{told}");
+    }
     // It is never guessed.
     for tool in ["find", "next"] {
         let told = caller.refused(tool, json!({}));

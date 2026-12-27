@@ -1,4 +1,4 @@
-"""The hook of Claude Code that shows an agent its tasks in pensum.
+"""The hook of Claude Code, Codex and Antigravity that shows an agent its tasks in pensum.
 
 It shows what the agent has to know now and does not have in view, and says nothing when there is nothing:
 - after a compaction: the agent's tasks and what waits for its answer;
@@ -6,8 +6,12 @@ It shows what the agent has to know now and does not have in view, and says noth
 - before an order to an agent that names no task: that it names none.
 
 What the agent has in view it takes from the transcript, so it keeps nothing itself. Where pensum is, it takes from the
-settings of Claude Code, where it stands anyway. Whatever goes wrong, the agent works on: the hook says so in one line, once,
-and writes the cause to pensum_hook.log in the settings folder.
+settings of the program the agent runs in, where it stands anyway. Whatever goes wrong, the agent works on: the hook says so
+in one line, once, and writes the cause to pensum_hook.log in the settings folder.
+
+Its last argument names the program: codex, antigravity, or nothing for Claude Code. Only in Claude Code it speaks before an
+order: Codex encrypts the order, and Antigravity can't show an agent anything at that moment. Antigravity has one moment for
+the other two: before each question to the model.
 """
 
 import json
@@ -28,11 +32,26 @@ LINES = 5
 MOST = 9000
 
 TASK = re.compile(r"\bp-[2-9b-df-hjkmnp-tv-z]{5}\b")
-BOUNDARY = b'"subtype":"compact_boundary"'
-NO_PROJECT = (
-    "This folder has no project of pensum set. Set it as the header Project of the pensum entry in the .mcp.json of the "
-    "project's folder; ask the user if it isn't clear which. Keep that file out of git, since it holds the token."
-)
+PROGRAM = sys.argv[-1] if sys.argv[-1] in ("codex", "antigravity") else "claude"
+NAME = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity"}[PROGRAM]
+# How a compaction stands in the transcript.
+BOUNDARY = {
+    "claude": b'"subtype":"compact_boundary"',
+    "codex": b'"type":"compacted"',
+    "antigravity": b'"type":"CHECKPOINT"',
+}[PROGRAM]
+NO_PROJECT = {
+    "claude": "This folder has no project of pensum set. Set it as the header Project of the pensum entry in the .mcp.json of the "
+    "project's folder; ask the user if it isn't clear which. Keep that file out of git, since it holds the token.",
+    "codex": "This folder has no project of pensum set. Set it in the .codex/config.toml of the project's folder, as Project = "
+    '"<its name>" below [mcp_servers.pensum.http_headers]; ask the user if it isn\'t clear which. The token stays where it is.',
+    "antigravity": "This folder has no project of pensum set, and Antigravity has no file to set it in for one folder. So name "
+    "the project in each call of next and find; ask the user if it isn't clear which.",
+}[PROGRAM]
+YOURS = "Your tasks, and what waits for your answer, from pensum and not from the summary; read shows one whole:"
+# In Antigravity: an answer of the model, and what the user or another agent wrote.
+ANSWER = b'"type":"PLANNER_RESPONSE"'
+WRITTEN = re.compile(rb'"type":"USER_INPUT"|\[Message\] ')
 
 
 class Failed(Exception):
@@ -40,6 +59,51 @@ class Failed(Exception):
 
 
 # Pensum
+
+
+def folder_of_settings():
+    if PROGRAM == "codex":
+        return os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+    if PROGRAM == "antigravity":
+        return os.path.join(os.path.expanduser("~"), ".gemini", "config")
+    return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+
+
+def entry_of(name, cwd):
+    """The address and the headers of an MCP server, as the program has them."""
+    if PROGRAM == "claude":
+        return settings_of(name, cwd)
+    if PROGRAM == "codex":
+        entry = settings_of_codex(name, cwd)
+    else:
+        entry = read_json(os.path.join(folder_of_settings(), "mcp_config.json")).get("mcpServers", {}).get(name, {})
+        entry = entry and {"url": entry.get("serverUrl", ""), "headers": entry.get("headers", {})}
+    if not entry:
+        raise Failed(f"it is not in the settings of {NAME}")
+    return entry
+
+
+def settings_of_codex(name, cwd):
+    """The user's own entry, and over it what the .codex/config.toml of each folder says, from that of the project, which has
+    .git, down to this one; without a project only this one."""
+    import tomllib
+
+    folders = [os.path.abspath(cwd)]
+    while not os.path.exists(os.path.join(folders[0], ".git")):
+        if folders[0] == os.path.dirname(folders[0]):
+            folders = folders[-1:]
+            break
+        folders.insert(0, os.path.dirname(folders[0]))
+    entry, headers = {}, {}
+    for folder in (folder_of_settings(), *(os.path.join(folder, ".codex") for folder in folders)):
+        try:
+            with open(os.path.join(folder, "config.toml"), "rb") as file:
+                own = tomllib.load(file).get("mcp_servers", {}).get(name, {})
+        except FileNotFoundError:
+            continue
+        headers |= own.get("http_headers", {})
+        entry |= own
+    return entry and {"url": entry.get("url", ""), "headers": headers}
 
 
 def settings_of(name, cwd):
@@ -59,7 +123,7 @@ def settings_of(name, cwd):
         if entry:
             filled = re.sub(r"\$\{(\w+)\}", lambda m: os.environ.get(m[1], ""), json.dumps(entry))
             return json.loads(filled)
-    raise Failed("it is not in the settings of Claude Code")
+    raise Failed(f"it is not in the settings of {NAME}")
 
 
 def read_json(path):
@@ -73,18 +137,21 @@ def read_json(path):
 class Pensum:
     def __init__(self, event, until):
         self.until = until
-        entry = settings_of("pensum", event.get("cwd") or ".")
+        entry = entry_of("pensum", event.get("cwd") or ".")
         address = re.match(r"http://([^/:]+):(\d+)(/.*)$", entry.get("url", ""))
         if not address:
             raise Failed(f"its address can't be used: {entry.get('url')}")
         self.host, self.port, self.path = address[1], int(address[2]), address[3]
-        conversation = event["session_id"] + (f"/{event['agent_id']}" if event.get("agent_id") else "")
+        if PROGRAM == "claude":
+            conversation = event["session_id"] + (f"/{event['agent_id']}" if event.get("agent_id") else "")
+        else:
+            conversation = event.get("agent_id") or event.get("session_id") or event["conversationId"]
         self.headers = {
             **entry.get("headers", {}),
             "Host": f"{self.host}:{self.port}",
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
-            "Pensum-Runner": "claude-code",
+            "Pensum-Runner": "claude-code" if PROGRAM == "claude" else PROGRAM,
             "Pensum-Model": event.get("model") or "not told",
             "Pensum-Conversation": conversation,
         }
@@ -138,8 +205,8 @@ class Pensum:
 
 
 def transcript_of(event):
-    path = event.get("transcript_path") or ""
-    if event.get("agent_id"):
+    path = event.get("transcript_path") or event.get("transcriptPath") or ""
+    if event.get("agent_id") and PROGRAM == "claude":
         path = os.path.join(path.removesuffix(".jsonl"), "subagents", f"agent-{event['agent_id']}.jsonl")
     return path
 
@@ -181,7 +248,14 @@ def excerpt(text, length=EXCERPT):
 
 def own(pensum):
     """The agent's own items of which it has to know: of each the item and why."""
-    answer = pensum.call("next", limit=1)
+    try:
+        answer = pensum.call("next", limit=1)
+    except Failed as e:
+        # Where Antigravity has no project set. These items are the same whichever project is asked for.
+        first = PROGRAM == "antigravity" and re.search(r"project: say which: (.+?) or ", str(e))
+        if not first:
+            raise
+        answer = pensum.call("next", limit=1, project=first[1])
     if not answer.startswith("Yours:\n"):
         return []
     lines = answer.split("\n\n")[0].split("\n")[1:]
@@ -195,16 +269,39 @@ def news(pensum, view):
 
 
 def started_by_an_agent(event):
-    """A subagent, or a session that a program runs, as claude -p; Claude Code sets the variable anew for each session."""
+    """A subagent, or a session that a program runs, as claude -p, codex exec or agy -p."""
+    if PROGRAM == "codex":
+        try:
+            with open(transcript_of(event), encoding="utf-8") as file:
+                first = json.loads(file.readline())["payload"]
+        except FileNotFoundError:
+            # A session that keeps no transcript has no person at the keys.
+            return True
+        # Claude Code is named here when its plugin for Codex started the session.
+        return first["originator"] in ("codex_exec", "Claude Code") or isinstance(first["source"], dict)
+    if PROGRAM == "antigravity":
+        if event["rootConversationId"] != event["conversationId"]:
+            return True
+        # The command line keeps here what is typed into it, and nothing of agy -p. The app has no such file.
+        history = os.path.join(event["artifactDirectoryPath"], "..", "..", "history.jsonl")
+        if not os.path.exists(history):
+            return False
+        with open(history, "rb") as file:
+            return event["conversationId"].encode() not in file.read()
+    # Claude Code sets the variable anew for each session.
     return bool(event.get("agent_id")) or os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk-")
 
 
 def at_message(event):
     view = since_compaction(transcript_of(event))
     told = ask(event, lambda pensum: news(pensum, view) if pensum.headers.get("Project") else NO_PROJECT)
+    line = ""
     if told == NO_PROJECT:
-        return "" if started_by_an_agent(event) or in_view(told, view) else told
-    return say(view, [("Your tasks, news in pensum:", told)])
+        line = "" if started_by_an_agent(event) or in_view(told, view) else told
+        if PROGRAM != "antigravity":
+            return line
+        told = ask(event, lambda pensum: news(pensum, view))
+    return "\n".join(filter(None, [line, say(view, [("Your tasks, news in pensum:", told)])]))
 
 
 def before_order(event):
@@ -214,10 +311,10 @@ def before_order(event):
     return "" if in_view(line, since_compaction(transcript_of(event))) else line
 
 
-def after_compaction(event):
+def after_compaction(event, view=b""):
     mine = ask(event, own)
     if isinstance(mine, Failed):
-        return say(b"", [("", mine)])
+        return say(view, [("", mine)])
     lines, room = [], MOST
     for item, why in mine:
         line = f"{item} | {why}"
@@ -226,8 +323,18 @@ def after_compaction(event):
             lines.append(f"and {len(mine) - len(lines)} more, which next shows")
             break
         lines.append(line)
-    title = "Your tasks, and what waits for your answer, from pensum and not from the summary; read shows one whole:"
-    return say(b"", [(title, lines)], most=sys.maxsize)
+    return say(b"", [(YOURS, lines)], most=sys.maxsize)
+
+
+def before_model(event):
+    """In Antigravity. What is new since the last answer of the model stands below it in the transcript. Only a compaction in
+    the middle of the work comes after this moment, so it is seen at the next one, with one answer below it."""
+    view, text = since_compaction(transcript_of(event)), ""
+    if view.startswith(BOUNDARY) and view.count(ANSWER) < 2 and not in_view(YOURS, view):
+        text = after_compaction(event, view)
+    if not text and WRITTEN.search(view, max(0, view.rfind(ANSWER))):
+        text = at_message(event)
+    return text
 
 
 # Putting it together
@@ -266,9 +373,8 @@ def say(view, parts, most=LINES):
 
 def note(cause):
     """Keeps the cause of a failure. When that fails too, the agent has still been told."""
-    folder = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
     try:
-        with open(os.path.join(folder, "pensum_hook.log"), "a", encoding="utf-8") as file:
+        with open(os.path.join(folder_of_settings(), "pensum_hook.log"), "a", encoding="utf-8") as file:
             file.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {' '.join(cause.split())}\n")
     except OSError:
         pass
@@ -278,6 +384,7 @@ MOMENTS = {
     "SessionStart": after_compaction,
     "UserPromptSubmit": at_message,
     "PreToolUse": before_order,
+    "PreInvocation": before_model,
 }
 
 
@@ -285,13 +392,15 @@ def main():
     name = ""
     try:
         event = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
-        name = event["hook_event_name"]
+        name = event["hookEventName" if PROGRAM == "antigravity" else "hook_event_name"]
         text = MOMENTS[name](event)
     except Exception as e:
         text = f"The hook of pensum failed: {e!r}. So nothing of it is shown here; ask it yourself."
         note(text)
     if text and name:
         answer = {"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}
+        if PROGRAM == "antigravity":
+            answer = {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
         # A lone half of a sign can't be written as UTF-8; as JSON's own escape it can.
         sys.stdout.write(json.dumps(answer))
         sys.stdout.flush()

@@ -81,7 +81,9 @@ Sessions that are already running pick up the change when you restart them.
 | | `settings.json` | the hooks |
 | | `hooks/pensum_hook.py` | the program that the hooks run |
 | Codex | `~/.codex/config.toml` | the server, and `mcp__pensum` in `direct_only_tool_namespaces`, without which Codex doesn't show the tools from the start |
+| | `~/.codex/hooks.json`, `~/.codex/hooks/pensum_hook.py` | the hooks and their program |
 | Antigravity | `~/.gemini/config/mcp_config.json` | the server |
+| | `hooks.json` and `hooks/pensum_hook.py` in the same folder | the hooks and their program |
 
 The token is written into these files, so run `put` again whenever it changes. Everything else in them is left as it
 was. If the installer doesn't recognise the structure of a file, it leaves that file alone and says why.
@@ -94,13 +96,13 @@ those too, so no old token stays behind in a copy.
 If Pensum replaces another MCP server, `sh install.sh put <name of that server>` also removes that server's entries,
 including those in the `.mcp.json` files of projects that Claude Code knows about. `out` does not bring them back.
 
-### What the Claude Code hooks do
+### What the hooks do
 
-One hook tells the server, before each call, which agent is making it, as explained under
+In Claude Code, one hook tells the server, before each call, which agent is making it, as explained under
 [Who is calling](../README.md#who-is-calling).
 
-The others run `pensum_hook.py`, which shows an agent what it needs to know about its items at that moment and doesn't
-already have in its context.
+The others, in all three agents, run `pensum_hook.py`, which shows an agent what it needs to know about its items at that
+moment and doesn't already have in its context.
 
 | When | What the agent is shown |
 |---|---|
@@ -109,8 +111,19 @@ already have in its context.
 | When the user sends a message and the folder has no project set | Where to set it, once, unless another agent started it |
 | Before it starts another agent | A notice, once, if the instructions don't name an item |
 
+The three agents don't offer hooks the same possibilities:
+
+| | Claude Code | Codex | Antigravity |
+|---|---|---|---|
+| Its items after a compaction, and the news in them at a message | yes | yes | yes |
+| Where to set the project | `.mcp.json` | `.codex/config.toml` | nowhere for one folder, so it is told to name the project in each call |
+| The notice before it starts another agent | yes | no, Codex encrypts the instructions | no, a hook there can only allow or refuse |
+
+A session started with `claude -p`, `codex exec` or `agy -p` counts as started by another agent. The hooks were tried with
+Codex and Antigravity on Windows, not yet on Linux or macOS.
+
 When there is nothing to show, the hook stays silent. It stores nothing of its own either: the address, the token and
-the project come from Claude Code's settings, where the project's `.mcp.json` takes precedence over your user settings.
+the project come from the agent's own settings, where the project's file takes precedence over your user settings.
 The hook waits up to eight seconds for Pensum. If the answer doesn't arrive in time, the
 agent sees one line with the cause and carries on; the cause is also written to `pensum_hook.log` in the settings
 folder. To test the hook, run `python hooks/test_pensum_hook.py`.

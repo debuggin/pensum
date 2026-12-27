@@ -202,6 +202,16 @@ once in the `Project` header. For Claude Code, the header goes into the `.mcp.js
     "headers": { "Authorization": "Bearer <token>", "Project": "harbour" } } } }
 ```
 
+For Codex, it goes into `.codex/config.toml` in the project's folder, without the token. Codex reads that file only in
+projects you have marked as trusted:
+
+```toml
+[mcp_servers.pensum.http_headers]
+Project = "harbour"
+```
+
+Antigravity has no such file for a single folder, so there each call names the project.
+
 Items can depend on items in other projects.
 
 ## Who is calling

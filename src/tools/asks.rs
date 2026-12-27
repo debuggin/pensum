@@ -3,6 +3,7 @@
 use super::{Caller, get_number, get_string, get_strings, require_string, show};
 use crate::db::{Database, ListQuery, ProjectView};
 use crate::meaning::Near;
+use crate::types::Author;
 use anyhow::Result;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -21,8 +22,30 @@ fn limit(args: &Value, usual: usize) -> usize {
     get_number(args, "limit").map_or(usual, |limit| limit.max(1) as usize)
 }
 
+/// The project that is meant; when none is named, it is told in the words of the program that asks where to set it.
+fn meant(db: &Database, caller: &Caller, named: Option<String>) -> Result<String> {
+    let runner = match &caller.author {
+        Ok(Author::Agent { runner, .. }) => runner.as_str(),
+        _ => "",
+    };
+    let set = match runner {
+        "codex" => {
+            "Or set it once, in the .codex/config.toml of the project's folder, as Project = \"<its name>\" below \
+             [mcp_servers.pensum.http_headers]"
+        }
+        "antigravity" => {
+            "Antigravity has no file to set it in for one folder, so each call names it"
+        }
+        _ => {
+            "Or set it once, for Claude Code as the header Project of the pensum entry in the .mcp.json of the project's \
+             folder"
+        }
+    };
+    db.meant(named, caller.project.as_deref(), set)
+}
+
 pub fn next(db: &Database, caller: &Caller, args: &Value) -> Result<String> {
-    let project = db.meant(get_string(args, "project"), caller.project.as_deref())?;
+    let project = meant(db, caller, get_string(args, "project"))?;
     let mut answer = Vec::new();
     if let Ok(author) = &caller.author {
         let mine = db.mine(author)?;
@@ -95,7 +118,7 @@ pub fn find(db: &Database, caller: &Caller, args: &Value, near: &[Near]) -> Resu
     let project = if everywhere {
         None
     } else {
-        Some(db.meant(given, caller.project.as_deref())?)
+        Some(meant(db, caller, given)?)
     };
     let query = ListQuery {
         project: project.clone(),

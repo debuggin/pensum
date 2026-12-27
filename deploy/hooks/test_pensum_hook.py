@@ -1,4 +1,4 @@
-"""Runs the hook as Claude Code does, as a program of its own, against a server that answers what each test wants, or does harm.
+"""Runs the hook as Claude Code, Codex and Antigravity do, as a program of its own, against a server that answers what each test wants, or does harm.
 
 python deploy/hooks/test_pensum_hook.py    on any system; nothing outside a temporary folder is touched
 """
@@ -376,6 +376,142 @@ class Harm(HookTest):
         (self.folder / "pensum_hook.log").mkdir()
         self.answers(lambda handler: send(handler, b"", 500))
         self.assertIn("pensum: it answers with 500", self.message())
+
+
+
+class Elsewhere(HookTest):
+    """In Codex and Antigravity, with their own settings, transcripts and answers."""
+
+    def setUp(self):
+        super().setUp()
+        self.items = [("p-22223 task P1: Bench", "a says: x"), ("p-22224 task P1: Lamp", "claimed by you since x")]
+        self.header, self.typed = 'Project = "alpha"', True
+        self.transcript.write_text("")
+
+    def of_pensum(self, tool, given):
+        if "Project" not in self.pensum.asked[-1][2] and "project" not in given:
+            return ValueError("project: say which: alpha or beta or gamma. Or set it once")
+        return super().of_pensum(tool, given)
+
+    def write(self, *records):
+        with open(self.transcript, "a", encoding="utf-8") as file:
+            file.writelines(json.dumps(record, separators=(",", ":"), ensure_ascii=False) + "\n" for record in records)
+
+    def run_in(self, program, event):
+        address = f"http://127.0.0.1:{self.pensum.port}/mcp"
+        (self.folder / "config.toml").write_text(
+            f'[mcp_servers.pensum]\nurl = "{address}"\n[mcp_servers.pensum.http_headers]\nAuthorization = "Bearer t"\n{self.header}\n'
+        )
+        config = self.folder / ".gemini" / "config"
+        config.mkdir(parents=True, exist_ok=True)
+        headers = {"Authorization": "Bearer t"} | ({"Project": "alpha"} if self.header else {})
+        (config / "mcp_config.json").write_text(json.dumps({"mcpServers": {"pensum": {"serverUrl": address, "headers": headers}}}))
+        home = {"CODEX_HOME": str(self.folder), "USERPROFILE": str(self.folder), "HOME": str(self.folder)}
+        done = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", START, str(HOOK), str(self.limit), program],
+            input=json.dumps(event).encode(), capture_output=True, timeout=60, env={**os.environ, **home},
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )  # fmt: skip
+        self.assertEqual((done.returncode, done.stderr), (0, b""))
+        return json.loads(done.stdout) if done.stdout else ""
+
+    def codex(self, name="UserPromptSubmit", **more):
+        event = {"hook_event_name": name, "transcript_path": str(self.transcript), "session_id": "s1", "model": "g"}
+        if not self.transcript.exists() or not self.transcript.read_text():
+            self.write({"type": "session_meta", "payload": {"originator": "codex-tui" if self.typed else "codex_exec", "source": "cli"}})
+        said = self.run_in("codex", {**event, "cwd": str(self.folder), **more})
+        if not said:
+            return ""
+        said = said["hookSpecificOutput"]
+        self.assertEqual(said["hookEventName"], name)
+        self.write({"type": "response_item", "payload": {"content": [{"text": said["additionalContext"]}]}})
+        return said["additionalContext"]
+
+    def antigravity(self, *records):
+        own = self.folder / "brain" / "c1"
+        own.mkdir(parents=True, exist_ok=True)
+        (self.folder / "history.jsonl").write_text('{"conversationId":"%s"}' % ("c1" if self.typed else "c0"))
+        self.write(*records)
+        event = {"hookEventName": "PreInvocation", "transcriptPath": str(self.transcript), "artifactDirectoryPath": str(own)}
+        said = self.run_in("antigravity", {**event, "conversationId": "c1", "rootConversationId": "c1", "cwd": str(self.folder)})
+        if not said:
+            return ""
+        text = said["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.write({"type": "SYSTEM_MESSAGE", "content": f"by a hook:\n{text}\n</SYSTEM_MESSAGE>"})
+        return text
+
+    WRITTEN = {"type": "USER_INPUT", "content": "<USER_REQUEST>\ngo on\n</USER_REQUEST>"}
+    ANSWER = {"type": "PLANNER_RESPONSE", "content": "done"}
+
+    def asked_as(self, *who):
+        headers = self.pensum.asked[-1][2]
+        self.assertEqual(tuple(headers[f"Pensum-{name}"] for name in ("Runner", "Model", "Conversation")), who)
+
+    def test_codex_at_a_message_and_after_a_compaction(self):
+        self.assertEqual(self.codex(), "Your tasks, news in pensum:\np-22223 task P1: Bench | a says: x")
+        self.asked_as("codex", "g", "s1")
+        self.assertEqual(self.codex(), "", "said once")
+        self.write({"type": "compacted", "payload": {}})
+        self.assertEqual(self.codex("SessionStart", source="compact").splitlines()[1:], [" | ".join(item) for item in self.items])
+        self.assertEqual(self.codex(), "", "nothing twice on the turn after")
+        self.codex("SessionStart", source="compact", agent_id="a7")
+        self.asked_as("codex", "g", "a7")
+
+    def test_codex_reads_the_project_of_a_folder(self):
+        self.header = ""
+        deeper = self.folder / "a" / "b"
+        deeper.mkdir(parents=True)
+        self.assertIn(".codex/config.toml", self.codex(cwd=str(deeper)))
+        self.assertEqual(self.codex(cwd=str(deeper)), "", "said once")
+        (self.folder / ".git").mkdir()
+        for folder, name in ((self.folder, "beta"), (deeper, "gamma")):
+            (folder / ".codex").mkdir()
+            (folder / ".codex" / "config.toml").write_text(f'[mcp_servers.pensum.http_headers]\nProject = "{name}"\n')
+        self.assertIn("p-22223", self.codex(cwd=str(deeper)))
+        self.assertEqual(self.pensum.asked[-1][2]["Project"], "gamma")
+        self.assertEqual(self.pensum.asked[-1][2]["Authorization"], "Bearer t")
+        self.codex("SessionStart", cwd=str(deeper.parent))
+        self.assertEqual(self.pensum.asked[-1][2]["Project"], "beta")
+
+    def test_antigravity_before_the_model_is_asked(self):
+        self.assertEqual(self.antigravity(self.WRITTEN), "Your tasks, news in pensum:\np-22223 task P1: Bench | a says: x")
+        self.asked_as("antigravity", "not told", "c1")
+        asked = len(self.pensum.asked)
+        self.assertEqual(self.antigravity(self.ANSWER), "")
+        self.assertEqual(len(self.pensum.asked), asked, "nobody wrote anything")
+        self.assertEqual(self.antigravity(self.WRITTEN), "", "said once")
+        # The compaction in the middle of the work comes after the hook, so the model answers once before the next one.
+        shown = self.antigravity({"type": "CHECKPOINT", "content": "# Resuming"}, self.ANSWER)
+        self.assertEqual(shown.splitlines()[1:], [" | ".join(item) for item in self.items])
+        self.assertEqual(self.antigravity(self.WRITTEN), "", "nothing twice")
+        self.items[0] = (self.items[0][0], "a says: y")
+        message = "[Message] timestamp=1 sender=a priority=HIGH content=go on\n</SYSTEM_MESSAGE>"
+        self.assertIn("a says: y", self.antigravity(self.ANSWER, {"type": "SYSTEM_MESSAGE", "content": message}))
+
+    def test_antigravity_shows_the_tasks_without_a_project_too(self):
+        self.header = ""
+        said = self.antigravity(self.WRITTEN).splitlines()
+        self.assertIn("name the project in each call", said[0])
+        self.assertEqual(said[1:], ["Your tasks, news in pensum:", "p-22223 task P1: Bench | a says: x"])
+        self.assertEqual(self.pensum.asked[-1][1], {"limit": 1, "project": "alpha"})
+        self.assertEqual(self.antigravity(self.ANSWER, self.WRITTEN), "", "said once")
+        self.assertIn("p-22224", self.antigravity({"type": "CHECKPOINT", "content": "# Resuming"}))
+
+    def test_one_that_an_agent_started_is_not_told_to_set_the_project(self):
+        self.header, self.typed = "", False
+        self.assertEqual(self.codex(), "")
+        self.assertEqual(self.codex(transcript_path=None), "")
+        self.transcript.write_text("")
+        self.assertEqual(self.antigravity(self.WRITTEN).splitlines()[0], "Your tasks, news in pensum:")
+
+    def test_down(self):
+        self.pensum.close()
+        self.assertIn("pensum: ", self.codex())
+        self.assertEqual(self.codex(), "", "said once")
+        self.assertEqual(len(self.log()), 1)
+        self.transcript.write_text("")
+        self.assertIn("pensum: ", self.antigravity({"type": "CHECKPOINT", "content": "# Resuming"}, self.WRITTEN))
+        self.assertEqual(self.antigravity(self.ANSWER, self.WRITTEN), "", "said once")
 
 
 if __name__ == "__main__":

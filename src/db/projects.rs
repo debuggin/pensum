@@ -152,8 +152,8 @@ impl Database {
     }
 
     /// The project that is meant: the one a call names, else the one the caller's settings name, else the only one there
-    /// is. With several it is never guessed.
-    pub fn meant(&self, named: Option<String>, own: Option<&str>) -> Result<String> {
+    /// is. With several it is never guessed; `set` says how the caller sets it once.
+    pub fn meant(&self, named: Option<String>, own: Option<&str>, set: &str) -> Result<String> {
         if let Some(name) = named.as_deref().or(own) {
             return Ok(self.project(name)?.name);
         }
@@ -163,11 +163,7 @@ impl Database {
             0 => Err(ToolError::new(ErrorCode::NotFound, NONE_YET).into()),
             _ => Err(ToolError::invalid_value(
                 "project",
-                format!(
-                    "say which: {}. Or set it once, for Claude Code as the header Project of the pensum entry in the \
-                     .mcp.json of the project's folder",
-                    names.join(" or ")
-                ),
+                format!("say which: {}. {set}", names.join(" or ")),
             )
             .into()),
         }
