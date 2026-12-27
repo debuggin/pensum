@@ -13,7 +13,7 @@ HERE=$(dirname "$0")
 TOKEN=$PENSUM_CREDENTIALS/token.txt
 for PYTHON in python3 python; do
   "$PYTHON" -c 'import tomllib' 2>/dev/null && exec "$PYTHON" "$HERE/agents.py" "${1:-show}" "$HERE" pensum \
-    http://127.0.0.1:8770/mcp "$TOKEN" "$TOKEN" next '{}' "${2:-}"
+    http://127.0.0.1:8770/mcp "$TOKEN" "$TOKEN" find '{"memory": ["none"]}' "${2:-}"
 done
 echo "install: this needs Python 3.11 or newer" >&2
 exit 1
