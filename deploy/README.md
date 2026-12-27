@@ -105,6 +105,9 @@ settings of Claude Code, where the `.mcp.json` of the project goes first. When a
 reads one line with the cause and works on; the cause also goes into `stores_hook.log` in the settings folder.
 `python hooks/test_stores_hook.py` tests it.
 
+What `install.sh` prints never holds a token, neither its own nor one that another server has in the same files: a token
+stands there as `<token>`, and any other value of a header or a variable as `<hidden>`. `python test_agents.py` tests that.
+
 ### Another server, or another hook
 
 `agents.py`, which `install.sh` starts, knows no server by itself. Another server is put in with it too: it brings a

@@ -23,6 +23,7 @@ import sys
 import tempfile
 import tomllib
 from pathlib import Path
+from urllib.parse import quote
 
 HOME = Path.home()
 JSON = json.JSONDecoder()
@@ -31,6 +32,73 @@ SPACE = re.compile(r"\s*")
 
 class Wrong(Exception):
     pass
+
+
+# What is said
+
+SECRETS = set()
+# The settings below these names go to a server or a program with the request or at its start, and are nobody's to read.
+UNSEEN = ("headers", "http_headers", "env")
+# Elsewhere the name tells, unless it names a variable that holds the secret.
+SECRET_NAME = re.compile(r"(?i)(token|secret|passw|api.?key|credential)(?!.*env)")
+PLACEHOLDER = re.compile(r"\$\{[^{}]*\}")
+
+
+def keep_secret(value):
+    """From now on it is said nowhere, in none of the forms in which a file or an address has it."""
+    forms = (
+        value,
+        json.dumps(value)[1:-1],
+        json.dumps(value, ensure_ascii=False)[1:-1],
+        quote(value),
+        quote(value, ""),
+    )
+    SECRETS.update(form for form in forms if form)
+
+
+def hide(text):
+    """Before a text is cut, too: half a token would not be known again."""
+    for secret in sorted(SECRETS, key=len, reverse=True):
+        # A short one may also be a part of a word.
+        found = re.escape(secret) if len(secret) > 7 else rf"(?<!\w){re.escape(secret)}(?!\w)"
+        text = re.sub(found, "<token>", text)
+    return re.sub(r"Bearer (?!\$\{|<token>)[^\"'\s]+", "Bearer <token>", text)
+
+
+def say(text, file=None):
+    """The one place that prints, so whatever comes, a file, an answer or an error, no token goes past it."""
+    print(hide(text), file=file, flush=True)
+
+
+def seen(value, below=""):
+    """The settings without what is nobody's to read. A placeholder is no secret."""
+    if isinstance(value, dict):
+        return {key: seen(one, below if below in UNSEEN else key) for key, one in value.items()}
+    if isinstance(value, list):
+        return [seen(one, below) for one in value]
+    if not isinstance(value, str):
+        return value
+    if below in UNSEEN or SECRET_NAME.search(below):
+        bearer = "Bearer " if value.startswith("Bearer ") else ""
+        return (
+            value
+            if PLACEHOLDER.fullmatch(value.removeprefix(bearer))
+            else f"{bearer}<{'token' if bearer else 'hidden'}>"
+        )
+    if "://" in value:
+        value = re.sub(r"(//)[^/@\s]+@", r"\1<hidden>@", value)
+        value = re.sub(r"([?&][^=&\s]+=)[^&\s]+", r"\1<hidden>", value)
+    return value
+
+
+def unseen(there, shown):
+    """Each text of the settings that is not shown as it stands there, with what is shown."""
+    if isinstance(there, str):
+        if there != shown:
+            yield there, shown
+    elif isinstance(there, (dict, list)):
+        for key in there if isinstance(there, dict) else range(len(there)):
+            yield from unseen(there[key], shown[key])
 
 
 # JSON, as text
@@ -333,9 +401,15 @@ class Agent:
 def read(file, kind):
     """What a settings file says. Claude Code passes over one it cannot read, and `claude -p` says nothing of it."""
     try:
-        return kind.read(file.read_text("utf-8"))
+        said = kind.read(file.read_text("utf-8"))
     except ValueError as e:
         raise Wrong(f"{file} cannot be read: {e}") from e
+    if not isinstance(kind, Whole):
+        # An agent may tell of its settings in an answer.
+        for there, _ in unseen(said, seen(said)):
+            if len(there) > 7:
+                keep_secret(there.removeprefix("Bearer "))
+    return said
 
 
 def accounts():
@@ -346,7 +420,7 @@ def accounts():
             if read(state, Servers).get("hasCompletedOnboarding"):
                 yield folder, state
             else:
-                print(f"{folder}: not set up by anybody, left as it is")
+                say(f"{folder}: not set up by anybody, left as it is")
 
 
 def agents(server, replaced):
@@ -377,23 +451,23 @@ def agents(server, replaced):
         for file in projects.values():
             yield Agent(f"Claude Code in {file.parent}", None, [(file, Servers())], None)
     else:
-        print("Claude Code: not on this machine")
+        say("Claude Code: not on this machine")
     if program := shutil.which("codex"):
         folder = HOME / ".codex"
         files = [(folder / "config.toml", Codex(server.url, headers(server.reading)))]
         files += hooks("Codex", Hooks, folder / "hooks.json")
         if server.hooks("Codex", server.name, folder):
-            print("Codex: runs a new or changed hook only after you have looked at it there with /hooks")
+            say("Codex: runs a new or changed hook only after you have looked at it there with /hooks")
         yield Agent("Codex", program, files, lambda program, ask: codex(program, folder, ask))
     else:
-        print("Codex: not on this machine")
+        say("Codex: not on this machine")
     if program := shutil.which("agy"):
         config = HOME / ".gemini" / "config"
         files = [(config / "mcp_config.json", Servers({"serverUrl": server.url, "headers": headers(server.reading)}))]
         files += hooks("Antigravity", Named, config / "hooks.json")
         yield Agent("Antigravity", program, files, antigravity)
     else:
-        print("Antigravity: not on this machine")
+        say("Antigravity: not on this machine")
 
 
 # Asking each for a real call: what its own record says of it, never what the model says
@@ -411,7 +485,7 @@ def run(command, **more):
             raise Wrong("no end after 300 seconds") from None
     said = done.stdout.decode("utf-8", "replace").strip()
     lines = [json.loads(line) for line in said.splitlines() if line.startswith("{") and line.endswith("}")]
-    return lines, (done.stderr.decode("utf-8", "replace").strip() or said)[-400:]
+    return lines, hide(done.stderr.decode("utf-8", "replace").strip() or said)[-400:]
 
 
 def words(content):
@@ -475,13 +549,15 @@ def antigravity(program, ask):
                 if answer["status"] != "DONE":
                     raise Wrong(said)
                 return said
-    raise Wrong(f"it did not call; its last words: {lines[0].get('response', '')[-400:]}")
+    raise Wrong(f"it did not call; its last words: {hide(lines[0].get('response', ''))[-400:]}")
 
 
 class Server:
     def __init__(self, folder, name, url, token, reading, tool, arguments):
         self.name, self.url, self.tool = name, url, tool
         self.token, self.reading = (Path(file).read_text("utf-8").strip() for file in (token, reading))
+        keep_secret(self.token)
+        keep_secret(self.reading)
         self.folder = Path(folder)
         self.wanted = json.loads((self.folder / "hooks.json").read_text("utf-8"))
         self.prompt = (
@@ -492,16 +568,25 @@ class Server:
     def hooks(self, agent, name, folder):
         """The hooks there are for this agent, with what differs filled in; {hooks} is where their programs lie,
         and ${NAME} a variable that the install is given."""
-        text = json.dumps(self.wanted.get(agent, {}))
         filled = {"name": name, "server": self.url.removesuffix("/mcp"), "token": self.token}
         filled |= {"hooks": (folder / "hooks").as_posix(), "python": "python" if os.name == "nt" else "python3"}
-        for word, value in filled.items():
-            text = text.replace("{" + word + "}", value)
-        for needed in re.findall(r"\$\{(\w+)\}", text):
+
+        def value(found):
+            needed, word = found.groups()
+            if needed is None:
+                return filled.get(word, found[0])
             if needed not in os.environ:
                 raise Wrong(f"{self.folder / 'hooks.json'} needs {needed}, and it is not set")
-            text = text.replace("${" + needed + "}", json.dumps(os.environ[needed])[1:-1])
-        return json.loads(text)
+            return os.environ[needed]
+
+        def fill(there):
+            if isinstance(there, dict):
+                return {key: fill(one) for key, one in there.items()}
+            if isinstance(there, list):
+                return [fill(one) for one in there]
+            return re.sub(r"\$\{(\w+)\}|\{(\w+)\}", value, there) if isinstance(there, str) else there
+
+        return fill(self.wanted.get(agent, {}))
 
     def programs(self, agent):
         """The programs these hooks start, each with its text."""
@@ -509,17 +594,31 @@ class Server:
             yield name, (self.folder / "hooks" / name).read_text("utf-8")
 
 
-def show(path, kind, old, new, server):
+def lines_of(kind, text):
+    """What of a file may be shown, line by line. JSON is laid out anew: a file may be a single line, with all that others
+    keep in it, and a line that only gets a comma is not changed."""
+    said = kind.read(text or kind.empty)
+    if not isinstance(kind, Codex):
+        return [line.rstrip(",") for line in json.dumps(seen(said), indent=2, ensure_ascii=False).splitlines()]
+
+    for there, shown in unseen(said, seen(said)):
+        for form in (json.dumps(there), json.dumps(there, ensure_ascii=False), f"'{there}'"):
+            text = text.replace(form, json.dumps(shown))
+    return text.splitlines()
+
+
+def show(path, kind, old, new):
     if isinstance(kind, Whole):
         # Nobody reads a program here; it lies beside this one.
         what = "goes" if not new else "changed" if old else "new"
-        print(f"{path}: a program of {len((new or old).splitlines())} lines, {what}")
+        say(f"{path}: a program of {len((new or old).splitlines())} lines, {what}")
         return
-    print(f"{path}:")
-    for line in list(difflib.unified_diff(old.splitlines(), new.splitlines(), n=0, lineterm=""))[2:]:
-        for token in (server.token, server.reading):
-            line = line.replace(token, "<token>")
-        print("  " + re.sub(r"Bearer (?!\$)[^\"']+", "Bearer <token>", line))
+    say(f"{path}:")
+    lines = list(difflib.unified_diff(lines_of(kind, old), lines_of(kind, new), n=0, lineterm=""))[2:]
+    if not lines:
+        say("  only a token changes, or how the file is laid out")
+    for line in lines:
+        say("  ..." if line.startswith("@@") else f"  {line}")
 
 
 def change(act, path, kind, server, replaced):
@@ -543,7 +642,7 @@ def change(act, path, kind, server, replaced):
         raise Wrong(f"{path}: left as it is, its form is not one that is known here: {e!r}") from e
     if new == old:
         return False
-    show(path, kind, old, new, server)
+    show(path, kind, old, new)
     if act == "show":
         return True
     # A project's file may hold a token, so the copy of it does not stay in the project.
@@ -585,9 +684,9 @@ def main():
         files = [file for agent in found for file in (agent.files[::-1] if act == "out" else agent.files)]
         changed = [change(act, *file, server, replaced) for file in files]
         if not any(changed):
-            print("nothing to change")
+            say("nothing to change")
         elif act == "show":
-            print(f"{sum(changed)} file{'s' if sum(changed) > 1 else ''} would change; nothing was changed")
+            say(f"{sum(changed)} file{'s' if sum(changed) > 1 else ''} would change; nothing was changed")
     if act in ("show", "out"):
         return 0
     silent = 0
@@ -597,17 +696,19 @@ def main():
                 for file, kind in agent.files:
                     if file.is_file():
                         read(file, kind)
-                answer = agent.call(agent.program, server).strip().splitlines()[0]
-                print(f"{agent.name}: answered: {answer[:160]}", flush=True)
+                answer = hide(agent.call(agent.program, server)).strip().splitlines()[0]
+                say(f"{agent.name}: answered: {answer[:160]}")
             except Wrong as e:
                 silent += 1
-                print(f"{agent.name}: NOT answered: {e}", flush=True)
+                say(f"{agent.name}: NOT answered: {e}")
     return 1 if silent else 0
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(encoding="utf-8")
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")
     try:
         sys.exit(main())
     except Wrong as e:
-        sys.exit(f"agents: {e}")
+        say(f"agents: {e}", sys.stderr)
+        sys.exit(1)
