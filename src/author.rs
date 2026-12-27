@@ -225,8 +225,8 @@ fn by_make(meta: &Map<String, Value>, note: Option<Note>) -> Option<Result<Made,
 fn without_note() -> Result<Made, String> {
     Err("This change has no author: Claude Code does not say by itself which agent calls, and no hook told it. In its \
          settings.json the entry for Pensum is missing under hooks, PreToolUse: matcher \"mcp__pensum__.*\", type \"http\", \
-         url of this server with /caller in place of /mcp, and its token. The README has it whole. Tell the user; what only \
-         reads works without it."
+         url of this server with /caller in place of /mcp, and its token. deploy/install.sh of Pensum puts it there. Tell \
+         the user; what only reads works without it."
         .to_string())
 }
 
