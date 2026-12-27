@@ -1,11 +1,11 @@
-"""Puts servers into made-up settings of all agents and looks for every secret in all that is said.
+"""Puts servers into made-up settings of all agents, looks for every secret in all that is said, and for what is left.
 
 python deploy/test_agents.py    on any system; nothing outside a temporary folder is touched
 
-It takes the hooks of Pensum, hooks of the two other forms there are, and those of Tabula and Forma when their clones lie
-beside this one.
+It takes the hooks beside it and made-up ones of each form there is.
 """
 
+import itertools
 import json
 import os
 import subprocess
@@ -16,7 +16,6 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-BESIDE = [HERE.parent.parent / name / "deploy" for name in ("tabula", "forma")]
 # What Claude Code, Codex and Antigravity are here: programs that say all their settings and fail.
 LOUD = """import os, sys
 from pathlib import Path
@@ -76,15 +75,14 @@ class Machine:
         (self.home / name).parent.mkdir(parents=True, exist_ok=True)
         (self.home / name).write_text(json.dumps(what, indent=indent), "utf-8")
 
-    def say(self, act, folder, token, reading, replaced=""):
-        for name, value in (("token", token), ("reading", reading)):
-            (self.bin / name).write_text(value + "\n", "utf-8")
+    def say(self, act, folder, token, reading, replaced="", name="tried"):
+        for file, value in (("token", token), ("reading", reading)):
+            (self.bin / file).write_text(value + "\n", "utf-8")
         env = os.environ | {
             "HOME": str(self.home), "USERPROFILE": str(self.home), "NAMED": "a", "PYTHONIOENCODING": "ascii",
-            "FORMA_PROGRAM": "/forma", "FORMA_CREDENTIALS": "/credentials",
             "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
         }  # fmt: skip
-        command = [sys.executable, "-B", str(HERE / "agents.py"), act, str(folder), "tried", "http://127.0.0.1:1/mcp"]
+        command = [sys.executable, "-B", str(HERE / "agents.py"), act, str(folder), name, "http://127.0.0.1:1/mcp"]
         command += [str(self.bin / "token"), str(self.bin / "reading"), "look", "{}", replaced]
         done = subprocess.run(command, env=env, capture_output=True, encoding="utf-8", check=False)
         return done.stdout + done.stderr
@@ -110,7 +108,7 @@ class NothingSecretIsSaid(unittest.TestCase):
             (folder / name / "hooks").mkdir(parents=True)
             (folder / name / "hooks.json").write_text(json.dumps(hooks), "utf-8")
             (folder / name / "hooks/start.py").write_text("", "utf-8")
-        return [HERE, *(folder / name for name in made), *(place for place in BESIDE if place.is_dir())]
+        return [HERE, *(folder / name for name in made)]
 
     def test_no_token_in_show_put_ask_and_out(self):
         with tempfile.TemporaryDirectory() as tools:
@@ -164,6 +162,131 @@ class NothingSecretIsSaid(unittest.TestCase):
             machine = Machine(Path(folder), 2)
             machine.say("put", HERE, "Write0123456789", "Read0123456789")
             self.assertIn("only a token changes", machine.say("show", HERE, "Write9876543210", "Read9876543210"))
+
+
+class NothingIsLeft(unittest.TestCase):
+    """Several servers, each put in and taken out as if it were the only one."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.machine = Machine(self.folder, 2)
+        self.home = self.machine.home
+        self.first = self.files()
+
+    def files(self):
+        return {str(file.relative_to(self.home)): file.read_bytes() for file in self.home.rglob("*") if file.is_file()}
+
+    def tool(self, name, hooks):
+        """A server with these hooks, whose programs are only their names."""
+        folder = self.folder / name
+        (folder / "hooks").mkdir(parents=True, exist_ok=True)
+        (folder / "hooks.json").write_text(json.dumps(hooks), "utf-8")
+        (folder / "hooks" / f"{name}.py").write_text(name, "utf-8")
+        return folder
+
+    def act(self, act, name, token=None, replaced=""):
+        said = self.machine.say(act, self.folder / name, token or f"Token-of-{name}", f"Reading-{name}", replaced, name)
+        self.assertNotIn("Traceback", said)
+        self.assertNotIn("agents: ", said)
+
+    def three(self):
+        for name in ("red", "green", "blue"):
+            start = [{"type": "command", "command": "{python}", "args": [f"{{hooks}}/{name}.py", "{token}"]}]
+            self.tool(name, {"Claude Code": {"SessionStart": [{"hooks": start}]}})
+
+    def rounds(self):
+        self.three()
+        into = ("red", "green", "blue")
+        for out in itertools.permutations(into):
+            with self.subTest(out=out):
+                for name in into:
+                    self.act("put", name)
+                inside = set(into)
+                for name in out:
+                    self.act("out", name)
+                    inside.remove(name)
+                    text = b"".join(self.files().values()).decode("utf-8")
+                    for one in into:
+                        self.assertEqual(
+                            f"Token-of-{one}" in text or f"Reading-{one}" in text, one in inside, f"{one}, {name} out"
+                        )
+                self.assertEqual(self.files(), self.first)
+
+    def test_files_are_as_before_and_no_copy_has_a_token_of_what_is_out(self):
+        self.rounds()
+
+    def test_files_that_were_made_here_go(self):
+        for file in (".claude/settings.json", ".codex/config.toml", ".gemini/config/mcp_config.json"):
+            (self.home / file).unlink()
+        self.first = self.files()
+        # The programs that stand for the agents say these files, and are not there to do it.
+        self.rounds()
+
+    def test_a_new_token_takes_the_place_of_the_old_one_in_every_copy(self):
+        self.three()
+        for name in ("red", "green"):
+            self.act("put", name)
+        self.act("put", "red", "Newer-token")
+        self.assertNotIn(b"Token-of-red", b"".join(self.files().values()))
+
+    def test_a_copy_goes_also_when_the_file_has_changed_since(self):
+        self.three()
+        self.act("put", "red")
+        state = self.home / ".claude.json"
+        state.write_text(json.dumps(json.loads(state.read_text("utf-8")) | {"more": 1}, indent=2), "utf-8")
+        self.act("out", "red")
+        self.assertEqual(set(self.files()), set(self.first))
+        self.assertEqual(json.loads(state.read_text("utf-8"))["more"], 1)
+
+    def test_the_copy_of_a_projects_file_goes_too(self):
+        self.three()
+        project = self.folder / "project"
+        project.mkdir()
+        (project / ".mcp.json").write_text(json.dumps({"mcpServers": {"old": OTHERS}}), "utf-8")
+        self.machine.write(".claude.json", json.loads(self.first[".claude.json"]) | {"projects": {str(project): {}}}, 2)
+        names = set(self.files())
+        self.act("put", "red", replaced="old")
+        self.assertTrue(any(".mcp.json.before-" in name for name in self.files()))
+        self.act("out", "red")
+        self.assertEqual(set(self.files()), names)
+
+    def test_the_hooks_of_an_older_version_go(self):
+        def start(program, **more):
+            return {
+                **more,
+                "hooks": [{"type": "command", "command": "{python}", "args": ["-I", f"{{hooks}}/{program}"]}],
+            }
+
+        def hooks():
+            return json.loads((self.home / ".claude/settings.json").read_text("utf-8")).get("hooks", {})
+
+        theirs = [{"hooks": [{"type": "prompt", "prompt": "of somebody else"}]}]
+        settings = json.loads(self.first[str(Path(".claude/settings.json"))]) | {"hooks": {"Stop": theirs}}
+        self.machine.write(".claude/settings.json", settings, 2)
+        self.first = self.files()
+        old = {"PostToolUse": [start("one.py", matcher="a"), start("one.py", matcher="b")], "Stop": [start("one.py")]}
+        self.tool("one", {"Claude Code": old})
+        new = {"Earlier programs": ["one.py"], "Claude Code": {"Stop": [start("new.py")]}}
+        for last in ("put", "out"):
+            with self.subTest(last):
+                self.tool("one", {"Claude Code": old})
+                self.act("put", "one")
+                self.tool("two", {"Claude Code": {"Stop": [start("two.py")]}})
+                self.act("put", "two")
+                (self.tool("one", new) / "hooks/new.py").write_text("new", "utf-8")
+                self.act(last, "one")
+                self.assertEqual(set(hooks()), {"Stop"})
+                self.assertNotIn(
+                    "one.py", "".join(file.read_text("utf-8") for file in self.home.rglob("settings.json*"))
+                )
+                self.assertEqual("new.py" in json.dumps(hooks()), last == "put")
+                self.assertFalse((self.home / ".claude/hooks/one.py").exists())
+                self.assertEqual((self.home / ".claude/hooks/new.py").exists(), last == "put")
+                self.act("out", "one")
+                self.act("out", "two")
+                self.assertEqual(self.files(), self.first)
 
 
 if __name__ == "__main__":

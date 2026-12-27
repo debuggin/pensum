@@ -79,51 +79,58 @@ Sessions that are already running pick up the change when you restart them.
 |---|---|---|
 | Claude Code | `.claude.json` | the server |
 | | `settings.json` | the hooks |
-| | `hooks/stores_hook.py` | the program that the hooks run |
+| | `hooks/pensum_hook.py` | the program that the hooks run |
 | Codex | `~/.codex/config.toml` | the server, and `mcp__pensum` in `direct_only_tool_namespaces`, without which Codex doesn't show the tools from the start |
 | Antigravity | `~/.gemini/config/mcp_config.json` | the server |
 
 The token is written into these files, so run `put` again whenever it changes. Everything else in them is left as it
-was. If the installer doesn't recognise the structure of a file, it leaves that file alone and says why. Before changing
-a file for the first time it saves a copy as `<file>.before-pensum`; `out` deletes the copy once the file is back to its
-original content.
+was. If the installer doesn't recognise the structure of a file, it leaves that file alone and says why.
+
+Before changing a file for the first time it saves a copy as `<file>.before-pensum`. `out` takes the entries out of the
+file and then deletes the copy, even if the file has been changed by others in the meantime. If other servers were
+installed with the same installer, their copies may contain Pensum's entries as well; the installer updates or removes
+those too, so no old token stays behind in a copy.
 
 If Pensum replaces another MCP server, `sh install.sh put <name of that server>` also removes that server's entries,
-including those in the `.mcp.json` files of projects that Claude Code knows about.
+including those in the `.mcp.json` files of projects that Claude Code knows about. `out` does not bring them back.
 
 ### What the Claude Code hooks do
 
 One hook tells the server, before each call, which agent is making it, as explained under
 [Who is calling](../README.md#who-is-calling).
 
-The others run `stores_hook.py`, which shows an agent the things it needs to know at that moment and doesn't already
-have in its context. It needs nothing but Pensum. If Claude Code also knows an MCP server named `tabula`, a memory
-store, the hook shows memories from it as well; without one, it shows only items.
+The others run `pensum_hook.py`, which shows an agent what it needs to know about its items at that moment and doesn't
+already have in its context.
 
 | When | What the agent is shown |
 |---|---|
-| After its context has been compacted | Its items and what is waiting for its answer, and the memories that apply to its work, one line each |
-| When the user sends a message | Those of its items where somebody else had the last word, and up to three closely related memories |
-| Before it instructs another agent, asks the user a question, or changes something with `git`, `rm`, `docker` or `taskkill` | Up to three closely related memories and, once, a notice if it is starting an agent without naming an item |
-| After a memory has been replaced or forgotten | The unfinished items that rest on it |
+| After its context has been compacted | Its items and what is waiting for its answer |
+| When the user sends a message | Those of its items where somebody else had the last word |
+| Before it starts another agent | A notice, once, if the instructions don't name an item |
 
-When there is nothing to show, the hook stays silent. It stores nothing of its own either: addresses, tokens and the
-project come from Claude Code's settings, where the project's `.mcp.json` takes precedence over your user settings. If a
-store doesn't answer in time, the agent sees one line with the cause and carries on; the cause is also written to
-`stores_hook.log` in the settings folder. To test the hook, run `python hooks/test_stores_hook.py`.
+When there is nothing to show, the hook stays silent. It stores nothing of its own either: the address, the token and
+the project come from Claude Code's settings, where the project's `.mcp.json` takes precedence over your user settings.
+It gives Pensum 0.2 seconds to answer, or three seconds after a compaction. If the answer doesn't arrive in time, the
+agent sees one line with the cause and carries on; the cause is also written to `pensum_hook.log` in the settings
+folder. To test the hook, run `python hooks/test_pensum_hook.py`.
+
+Earlier versions installed a hook program called `stores_hook.py`. `put` replaces it, and its entries, with the current
+one.
 
 The output of `install.sh` never contains a token, neither Pensum's own nor one that belongs to another server in the
 same files. Tokens are printed as `<token>`, and all other header and environment variable values as `<hidden>`.
-`python test_agents.py` tests this.
+`python test_agents.py` tests this, and that `out` leaves nothing behind.
 
 ### Adding another server or hook
 
 `agents.py`, the program behind `install.sh`, contains nothing specific to Pensum, so you can use it to install other
-servers as well. Each server brings its own `hooks.json` and `install.sh`. `hooks.json` lists the hooks
-for each agent under that agent's name: `Claude Code`, `Codex` or `Antigravity`. The installer fills in the placeholders
-`{name}`, `{server}`, `{token}`, `{python}` and `{hooks}`; the last is the folder into which it copies the programs from
-`deploy/hooks`. `${NAME}` stands for an environment variable that must be set when you run the installer. Codex doesn't
-run a new hook until you have reviewed it with `/hooks`.
+servers as well. Each server brings its own `hooks.json` and `install.sh`, and can be installed and removed
+independently of the others. `hooks.json` lists the hooks for each agent under that agent's name: `Claude Code`, `Codex`
+or `Antigravity`. The installer fills in the placeholders `{name}`, `{server}`, `{token}`, `{python}` and `{hooks}`; the
+last is the folder into which it copies the programs from `deploy/hooks`. `${NAME}` stands for an environment variable
+that must be set when you run the installer. If a hook program is renamed or dropped, list its old file name under
+`Earlier programs`, and the installer removes that file and the hooks that run it. Codex doesn't run a new hook until
+you have reviewed it with `/hooks`.
 
 ## Back up
 
