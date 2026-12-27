@@ -505,11 +505,16 @@ class Server:
 
     def programs(self, agent):
         """The programs these hooks start, each with its text."""
-        for name in re.findall(r"\{hooks\}/([\w.]+)", json.dumps(self.wanted.get(agent, {}))):
+        for name in dict.fromkeys(re.findall(r"\{hooks\}/([\w.]+)", json.dumps(self.wanted.get(agent, {})))):
             yield name, (self.folder / "hooks" / name).read_text("utf-8")
 
 
-def show(path, old, new, server):
+def show(path, kind, old, new, server):
+    if isinstance(kind, Whole):
+        # Nobody reads a program here; it lies beside this one.
+        what = "goes" if not new else "changed" if old else "new"
+        print(f"{path}: a program of {len((new or old).splitlines())} lines, {what}")
+        return
     print(f"{path}:")
     for line in list(difflib.unified_diff(old.splitlines(), new.splitlines(), n=0, lineterm=""))[2:]:
         for token in (server.token, server.reading):
@@ -538,7 +543,7 @@ def change(act, path, kind, server, replaced):
         raise Wrong(f"{path}: left as it is, its form is not one that is known here: {e!r}") from e
     if new == old:
         return False
-    show(path, old, new, server)
+    show(path, kind, old, new, server)
     if act == "show":
         return True
     # A project's file may hold a token, so the copy of it does not stay in the project.
@@ -581,6 +586,8 @@ def main():
         changed = [change(act, *file, server, replaced) for file in files]
         if not any(changed):
             print("nothing to change")
+        elif act == "show":
+            print(f"{sum(changed)} file{'s' if sum(changed) > 1 else ''} would change; nothing was changed")
     if act in ("show", "out"):
         return 0
     silent = 0
