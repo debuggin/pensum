@@ -202,6 +202,8 @@ once in the `Project` header. For Claude Code, the header goes into the `.mcp.js
     "headers": { "Authorization": "Bearer <token>", "Project": "harbour" } } } }
 ```
 
+Keep this file out of git, because it contains the token.
+
 For Codex, it goes into `.codex/config.toml` in the project's folder, without the token. Codex reads that file only in
 projects you have marked as trusted:
 
