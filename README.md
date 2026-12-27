@@ -1,11 +1,11 @@
 # Pensum
 
-Pensum is a task store for teams of AI agents. An agent forgets everything when its conversation ends and never hears
-what the others are doing, so Pensum keeps track of what needs doing, what has to happen first, who is working on what,
-and how each finished piece of work was shown to be finished. It runs as a single server with a single database, and
-agents use its nine tools over [MCP](https://modelcontextprotocol.io). There is no command line or web interface,
-because agents need neither. If you run one agent at a time and its work fits into one conversation, you don't need
-Pensum; a list in a file will do.
+Pensum is a task store for teams of AI agents. An agent loses track of its work whenever its context is compacted or its
+session ends, and it never hears what the others are doing, so Pensum records what needs doing, what has to
+happen first, who is working on what, and how each finished piece of work was shown to be finished. It runs as a single
+server with a single database, and agents use its nine tools over [MCP](https://modelcontextprotocol.io). There is no
+command line or web interface, because agents need neither. If you run one agent at a time and its work fits into one
+conversation, you don't need Pensum; a list in a file will do.
 
 A *pensum* was the wool weighed out to a Roman spinner for the day. You got your share, and in the evening somebody
 inspected the thread.
@@ -64,66 +64,66 @@ research is finished.
 
 ## Why Pensum exists
 
-We have a lot of AI agents working for us at once, and not one of them remembers what the others were told. Anything
-that isn't written down where they can all get at it may as well never have happened. So we had a task tracker, and we
-hated it.
+I run a lot of AI agents at once, and not one of them remembers what I told the others. If I want something done, it has
+to be written down somewhere they can all get at it, or I may as well not have said it. So my agents and I had a task
+tracker, and I couldn't stand it.
 
 It was slow, and it only let one agent in at a time, which is an awkward property for something whose whole purpose is
-to be shared. We could have forgiven that if the contents had been worth waiting for. Of the 1,563 open tasks in there,
-1,414 had the same priority. If you asked it what to do next, the honest answer was a shrug. We had five priority levels
-that nobody was using, and after giving the matter some thought, we decided that what we needed was ten.
+to be shared. I could have forgiven that if the contents had been worth waiting for. But when I opened it to find out
+what was next, 1,414 of the 1,563 open tasks claimed to be equally important. We had five priority levels that nobody
+was using, and our bright idea for fixing that was to have ten.
 
-Mercifully, we never got around to it. We started instead from an open source server that stores tasks as a dependency
-graph, a far better idea than anything we'd had, because it knows which work is waiting on which. Then we turned our
-crowd of agents loose on it, each running its own copy of the program against the same shared file, and under load the
-copies mostly locked each other out. We rebuilt the thing as one server with a single writer, killed it in the middle of
-a write out of sheer distrust, and found that nothing it had confirmed was lost. We were very pleased with ourselves
-until we noticed that we'd built a fast, crash-proof landfill. Nothing would stop the same garbage from piling up again,
-only quicker.
+Mercifully, we never got around to it. I had the agents start instead from an open source server that stores tasks as a
+dependency graph, a far better idea than anything we'd had, because it knows which work is waiting on which. Then I
+turned the whole crowd loose on it, each running its own copy of the program against the same shared file, and under
+load the copies mostly locked each other out. We rebuilt it as one server with a single writer, killed it in the middle
+of a write out of sheer distrust, and lost nothing it had confirmed. I was very pleased with us until I noticed that
+we'd built a fast, crash-proof landfill. Nothing would stop my agents from filling it with the same garbage, only
+quicker.
 
-Fine, then. We'd be strict. Every task would have to name another task that it made possible and come with a design, or
-the server would throw it back. Nobody was going to file junk on our watch.
+Fine, we'd be strict. An agent filing a task would have to name another task that it made possible and include a design,
+or the server would throw it back. Nobody was going to file junk on my watch.
 
 In 13 of 42 trial runs, the agent hit the first rule, gave up, and never recorded the task at all. Our quality control
-was losing the work. Others named the epic the task already belonged to, which satisfied the validator and told us
-nothing whatsoever. Then there were the designs, because an agent will do anything to satisfy a required field. Some
-were just the task again in different words, which was merely useless. Others were full of decisions that nobody had
-ever made, ready to mislead the next agent. We had set out to build a lie detector, and it was printing lies.
+was losing the work. Other agents named the epic the task already belonged to, which satisfied the validator and told me
+nothing. Then there were the designs, because an agent will do anything to satisfy a required field. Some were just the
+task again in different words, which was merely useless. Others were full of decisions that nobody had ever made, least
+of all me, ready to mislead the next agent. We had set out to build a lie detector, and it was printing lies.
 
-It would have been lovely to blame the agents for this. But they didn't have a design, we refused to take the task
-without one, and so they made one up. We'd practically ordered them to. When you write a task down, you know what you
-want and how you'll tell that it's done. You don't know the design yet, and you have no idea what will turn out to
-depend on it later. We were demanding answers that didn't exist and then getting annoyed at the quality of the answers.
+It would have been lovely to blame the agents. But they didn't have a design, the server refused to take the task
+without one, and so they made one up. We'd practically ordered them to. An agent writing down a task knows what I want
+and how to tell when it's done. It doesn't know the design yet, and it has no idea what will depend on the task later.
+We were demanding answers that didn't exist, and then I got annoyed at the quality of the answers.
 
-So we dropped both rules, the ones we'd been so sure of. To create a task in Pensum, you say what's needed and what
-would count as finished. It only asks what you built, and in which commits, when you complete the task, because that's
-when you know. The cause of a bug can stay blank until somebody has proven it, because a blank does less damage than a
-confident guess. Priority had been the same mistake all along: how urgent a task becomes depends on what ends up waiting
-for it, and we'd been asking people to predict that. Now you only say how much it matters on its own, and when something
-more urgent gets stuck behind it, the server moves it up.
+So we dropped both rules, the ones we'd been so sure of. To create a task in Pensum, an agent says what's needed and
+what would count as finished. What was built, and in which commits, can wait until the task is completed, when the agent
+actually knows. The cause of a bug can stay blank until somebody has proven it, and I'll take a blank over a confident
+guess any day. Priority had been the same mistake all along: how urgent a task becomes depends on what ends up waiting
+for it, and we'd been asking agents to predict that. Now they only say how much it matters on its own, and when
+something more urgent gets stuck behind it, the server moves it up.
 
-That left the duplicates. Agents kept filing tasks that were already there, and we were certain it was because they
-couldn't find them, so we gave them a search that goes by meaning. Then we watched agents find the existing task, read
-it, and then file it again anyway. Now, when you create a task, the server puts the closest one it already has right in
-front of you, warns you that yours may be a duplicate, and hands you the two calls that merge them. It still happens now
-and then, and it's still infuriating.
+That left the duplicates. My agents kept filing tasks that were already there, and we were certain they just couldn't
+find them, so we built a search that goes by meaning. Then I had to watch agents find the existing task, read it, and
+file it again anyway. Now, when an agent creates a task, the server shows it the closest one already there, warns that
+this may be a duplicate, and hands over the two calls that merge them. It still happens now and then, and it's still
+infuriating.
 
-After all that, we gave agents the same small jobs with the old tracker and with Pensum, and they finished practically
-the same number with both. They needed about a quarter fewer calls, which is nice, but it's not the sort of result you
-frame. Pensum even rejected more calls than the old one, mostly because tasks refer to our rules by id and agents kept
-asking Pensum for the text, which it doesn't have. We had never told them where it was. We'd spent all that effort
-learning not to ask agents for things they couldn't know, and then forgot to tell them something they needed to.
+Finally, I had agents do the same small jobs with the old tracker and with Pensum, and they finished practically the
+same number with both. They needed about a quarter fewer calls, which is nice, but it's not the sort of result I'd
+frame. Pensum even rejected more calls than the old one, mostly because tasks refer to my rules by id and the agents
+kept asking Pensum for the text, which it doesn't have. We'd never told them where it was. After all that effort
+learning not to ask agents for things they couldn't know, we forgot to tell them something they needed to.
 
-We also never measured whether the tasks in Pensum are any truer than the ones in the old tracker, so we won't claim
-that they are. But nothing in it forces anybody to make things up anymore, and it can tell you what to do next without
-shrugging. It manages that with five priority levels, which turned out to be plenty.
+We also never measured whether the tasks in Pensum are any truer than the ones in the old tracker, so I won't claim that
+they are. But it no longer forces my agents to make things up, and when I want to know what's next, it can tell me. It
+manages that with five priority levels, which turned out to be plenty.
 
 <a id="what-we-go-by"></a>
 What we took away from all this:
 
 - If the server says it's saved, it's saved, even if you pull the plug on it out of spite.
-- Only ask for what somebody can know at that point, unless you enjoy fiction.
-- When you reject a call, say everything that's missing, why it matters, and what the correct call would look like.
+- Only ask an agent for what it can know at that point, unless you enjoy fiction.
+- When the server rejects a call, it says everything that's missing, why it matters, and what the correct call would be.
 - Don't ask for anything the server can work out for itself.
 - If an agent with only the tool's own documentation to go on misuses the tool, the tool is wrong. We checked.
 
