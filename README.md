@@ -164,7 +164,7 @@ only one item.
 An item names the rules it rests on in `memories`: those of an epic or a project hold for everything in it, and each item
 lists all that hold for it. Pensum keeps only their ids. They are made for [Tabula](https://github.com/debuggin/tabula),
 a store of memories for agents, and when a memory is replaced there, `find` with `memory` shows every item that rests on
-it. Without such a store, name anything an agent can look up that has no spaces in it, such as `docs/payments.md`.
+it. Without such a store, name the place where a rule is written down, without spaces, such as `docs/payments.md`.
 
 ## Tools
 

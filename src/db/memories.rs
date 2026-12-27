@@ -39,7 +39,7 @@ pub(super) fn named_by(conn: &Connection, of: Of) -> Result<Vec<String>> {
 /// Refuses what cannot be the id of a memory, given in this argument.
 pub(super) fn check(argument: &str, memory: &str) -> Result<()> {
     let why = if memory.is_empty() || memory.contains(char::is_whitespace) {
-        format!("'{memory}' is no id of a memory")
+        format!("'{memory}' is neither the id of a memory nor a place without spaces")
     } else if let Some(told) = of_another_tool(memory, MEMORY_LETTER) {
         told
     } else {

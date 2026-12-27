@@ -468,6 +468,22 @@ fn an_epic_needs_memories_and_those_it_inherits_count() {
     // At the top with none anywhere it is refused.
     let told = caller.refused("add", new("Alpha"));
     assert!(told.contains("- memories ("), "{told}");
+    // One without a store of memories reads there what does, and it goes through; what nobody could look up does not.
+    assert!(
+        told.contains("without a store of memories, the places where the rules are written down, without spaces, such as docs/payments.md"),
+        "{told}"
+    );
+    let with = |memory: &str| {
+        let mut args = new("Alpha");
+        args["memories"] = json!([memory]);
+        args
+    };
+    let told = caller.refused("add", with("the payment rules"));
+    assert!(
+        told.contains("neither the id of a memory nor a place without spaces"),
+        "{told}"
+    );
+    caller.ok("add", with("docs/payments.md"));
     // A place that is not there is told as that.
     let told = caller.refused("add", new("p-nowhere"));
     assert!(told.contains("neither an item nor a project"), "{told}");

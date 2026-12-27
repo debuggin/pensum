@@ -1,7 +1,7 @@
 //! What an agent reads about the tools: their descriptions and their arguments. The fields, the priorities and the names
 //! of links and states come from the settings.
 
-use crate::config::{Config, Field, PROJECT, a};
+use crate::config::{Config, Field, MEMORIES_HELP, PROJECT, a};
 use rmcp::model::{JsonObject, MetaObject, Tool, ToolAnnotations};
 use serde_json::{Value, json};
 
@@ -126,7 +126,7 @@ pub fn all(config: &Config) -> Vec<Tool> {
         ),
         (order.name.as_str(), before()),
         (order.back.as_str(), after()),
-        ("memories", list("The ids of the memories it rests on")),
+        ("memories", list(MEMORIES_HELP)),
     ];
     add.extend(fields(config, |_, _, field| !field.at_end));
 

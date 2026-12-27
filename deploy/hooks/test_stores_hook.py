@@ -118,7 +118,7 @@ class HookTest(unittest.TestCase):
         return "\n".join(
             [
                 given["id"],
-                "memories, to be read in the memory store before anything is decided:",
+                "memories, to be read before anything is decided:",
                 *(f"- {m}" for m in rests),
                 "",
                 "history:",

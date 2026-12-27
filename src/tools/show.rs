@@ -144,9 +144,7 @@ pub fn brief(db: &Database, item: &Item, me: Option<&Author>, old_texts: bool) -
     }
     let memories = db.memories(item)?;
     if !memories.is_empty() {
-        lines.push(
-            "memories, to be read in the memory store before anything is decided:".to_string(),
-        );
+        lines.push("memories, to be read before anything is decided:".to_string());
         lines.extend(memories.iter().map(|memory| {
             if memory.from == item.id {
                 format!("- {}", memory.memory)

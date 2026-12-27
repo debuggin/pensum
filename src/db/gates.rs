@@ -7,7 +7,7 @@ use super::graph::Direction;
 use super::items::{By, NewItem};
 use super::memories::{Of, named_by};
 use super::{Conditions, Database, json_list, projects, rows};
-use crate::config::{Gate, MEMORIES, Need, PRIORITY, REASON, TITLE, a};
+use crate::config::{Gate, MEMORIES, MEMORIES_HELP, Need, PRIORITY, REASON, TITLE, a};
 use crate::error::{ErrorCode, Lack, Missing, ToolError};
 use crate::types::Item;
 use anyhow::Result;
@@ -304,7 +304,7 @@ impl Database {
         let help = match (field, name) {
             (Some(field), _) => field.help.clone(),
             (_, PRIORITY) => config.levels(),
-            (_, MEMORIES) => "the ids of the memories it rests on".to_string(),
+            (_, MEMORIES) => MEMORIES_HELP.to_string(),
             (_, name) if name == config.links.place.name => self.places(kind).unwrap_or_default(),
             _ => return name.to_string(),
         };
