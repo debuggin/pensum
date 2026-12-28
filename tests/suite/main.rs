@@ -9,6 +9,7 @@ mod items;
 mod lists;
 mod meaning;
 mod moments;
+mod outcomes;
 mod places;
 mod settings;
 mod snapshot;

@@ -10,6 +10,7 @@ use axum::response::{IntoResponse, Response};
 use pensum::author::Notes;
 use pensum::config::Config;
 use pensum::embed::Embedder;
+use pensum::error::no_answer;
 use pensum::meaning::Meaning;
 use pensum::store::Store;
 use pensum::tools::{Access, INSTRUCTIONS, ToolHandler};
@@ -91,8 +92,8 @@ impl ServerHandler for PensumServer {
         let result = match called {
             Ok(answer) => CallToolResult::success(vec![ContentBlock::text(answer)]),
             Err(e) => {
-                warn!(tool = %request.name, error = %e, "Tool call refused");
-                CallToolResult::error(vec![ContentBlock::text(format!("{e:#}"))])
+                warn!(tool = %request.name, error = %e, "Tool call without an answer");
+                no_answer(&e)?
             }
         };
         Ok(result.into())

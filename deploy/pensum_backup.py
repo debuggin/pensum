@@ -43,7 +43,10 @@ def ask(database, url, token):
         headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json",
                    "Accept": "application/json, text/event-stream"}
         with urllib.request.urlopen(urllib.request.Request(url, json.dumps(body).encode(), headers), timeout=60) as r:
-            result = json.load(r)["result"]
+            answer = json.load(r)
+        if "error" in answer:
+            sys.exit(f"verify: {tool}: {answer['error']['message']}")
+        result = answer["result"]
         if result.get("isError"):
             sys.exit(f"verify: {tool}: {result['content'][0]['text']}")
         return result["content"][0]["text"]

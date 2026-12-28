@@ -1,6 +1,9 @@
 //! Errors a tool answers with: a sentence that says what is wrong and which call would be right, and a code for the
 //! program itself.
 
+use rmcp::ErrorData;
+use rmcp::model::{CallToolResult, ContentBlock, MetaObject};
+use serde_json::json;
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,3 +89,16 @@ impl fmt::Display for ToolError {
 }
 
 impl std::error::Error for ToolError {}
+
+/// What a call that gave no answer sends back. The agent reads why in either case; whether Pensum refused or broke is
+/// for whoever reads the agents' records. A refusal says so in `_meta`, which no agent is shown but Claude Code and
+/// Codex write down. A fault is an error of the protocol, which Codex and Antigravity keep apart from a tool's own no.
+pub fn no_answer(why: &anyhow::Error) -> Result<CallToolResult, ErrorData> {
+    let text = format!("{why:#}");
+    if why.downcast_ref::<ToolError>().is_none() {
+        return Err(ErrorData::internal_error(text, None));
+    }
+    let mut meta = MetaObject::new();
+    meta.0.insert("outcome".into(), json!("refused"));
+    Ok(CallToolResult::error(vec![ContentBlock::text(text)]).with_meta(Some(meta)))
+}

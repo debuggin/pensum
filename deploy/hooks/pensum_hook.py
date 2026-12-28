@@ -190,7 +190,10 @@ class Pensum:
         if status != [b"200"]:
             raise Failed(f"it answers with {(b' '.join(status) or b'nothing').decode('ascii', 'replace')}")
         try:
-            result = json.loads(body)["result"]
+            answer = json.loads(body)
+            if "error" in answer:
+                raise Failed(f"it fails at {tool}: {answer['error']['message'][:120]}")
+            result = answer["result"]
             text = result["content"][0]["text"]
             if not isinstance(text, str):
                 raise TypeError

@@ -278,6 +278,11 @@ class Harm(HookTest):
         self.answers(ValueError("limit is wrong"))
         self.suffers("pensum: it refuses next: limit is wrong")
 
+    def test_fails_at_the_call(self):
+        body = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32603, "message": "the store broke"}}
+        self.answers(lambda handler: send(handler, json.dumps(body).encode()))
+        self.suffers("pensum: it fails at next: the store broke")
+
     def test_nonsense(self):
         for body in (
             b"",
