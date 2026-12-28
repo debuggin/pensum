@@ -59,7 +59,8 @@ def ask(database, url, token):
         sys.exit("verify: the server does not answer")
     db = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
     projects = [name for name, in db.execute("SELECT name FROM projects")]
-    total = sum(int(call("find", project=name, limit=1).split()[0]) for name in projects)
+    counts = [call("find", project=name, limit=1).split()[0] for name in projects]
+    total = sum(0 if count == "No" else int(count) for count in counts)  # "No item fits ...": the project is empty
     held = db.execute("SELECT count(*) FROM items").fetchone()[0]
     if total != held:
         sys.exit(f"verify: the server counts {total} items, its database holds {held}")
