@@ -110,6 +110,8 @@ async fn read_all(
             match read_some(&store, &embedder).await {
                 Ok(made) if made.is_empty() => break,
                 Ok(made) => drop(owner.send(Told::Made(made))),
+                // The next start makes them.
+                Err(_) if store.is_closed() => return,
                 Err(e) => {
                     tracing::error!("What changed cannot be found by its meaning yet: {e:#}");
                     drop(owner.send(Told::Failed));

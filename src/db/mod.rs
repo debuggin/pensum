@@ -80,6 +80,10 @@ impl Database {
         Ok(Self::with(conn, config))
     }
 
+    pub fn close(self) -> Result<()> {
+        self.conn.close().map_err(|(_, e)| e.into())
+    }
+
     /// Opens an empty store that lives in memory only.
     pub fn open_in_memory(config: Arc<Config>) -> Result<Self> {
         Self::prepare(Connection::open_in_memory()?, config, &moves::NOW)

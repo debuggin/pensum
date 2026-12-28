@@ -134,6 +134,26 @@ async fn changes_written_together_fail_and_succeed_by_themselves() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_store_that_is_closed_has_done_all_and_leaves_nothing_beside_it() {
+    let server = server("closed").await;
+    let beside = || {
+        ["-wal", "-shm"]
+            .map(|end| PathBuf::from(format!("{}{end}", server.path.display())).exists())
+    };
+    assert_eq!(beside(), [true, true]);
+    let handed_in = server.store.hand_in(|db| {
+        pensum::tools::run(db, &somebody(), "add", &epic("last"))?;
+        Ok(())
+    });
+    server.store.close().await.unwrap();
+    handed_in.unwrap().get().await.unwrap();
+    assert_eq!(beside(), [false, false]);
+    let refused = call(&server.tools, "add", epic("late")).await.unwrap_err();
+    assert_eq!(refused, "the store is closed");
+    assert_eq!(server.on_disk().titles(json!({})), ["last"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_change_without_an_author_is_refused_and_a_question_is_not() {
     let server = server("nobody").await;
     let nobody = || Caller {

@@ -27,6 +27,7 @@ type Reply = Box<dyn FnOnce(Result<(), &str>) + Send>;
 pub struct Store {
     changes: Sender<Job>,
     questions: Sender<Question>,
+    closed: Receiver<Result<()>>,
 }
 
 /// The answer to a change that was handed in.
@@ -42,14 +43,47 @@ impl Store {
     /// Opens the store at a path and makes it if it is not there. As many questions are worked on at once as the
     /// machine has threads.
     pub fn open(path: &Path, config: &Arc<Config>) -> Result<Self> {
+        let db = Database::open(path, config.clone())?;
+        // Each connection that reads holds an end of this, so it breaks when the last of them is closed.
+        let (reads, no_more_reads) = unbounded::<()>();
+        let (closing, closed) = unbounded();
         let (changes, queue) = unbounded();
-        tokio::spawn(make_changes(Database::open(path, config.clone())?, queue));
+        tokio::spawn(async move {
+            let Some(db) = make_changes(db, queue).await else {
+                return;
+            };
+            // The last connection to close brings the changes that still stand in the file beside the store into it,
+            // and one that only reads cannot.
+            let _ = no_more_reads.recv().await;
+            if let Ok(done) = spawn_blocking(move || db.close()).await {
+                drop(closing.try_send(done));
+            }
+        });
         let (questions, queue) = unbounded();
         for _ in 0..std::thread::available_parallelism()?.get() {
             let db = Database::open_to_read(path, config.clone())?;
-            tokio::spawn(answer_questions(db, queue.clone()));
+            let (queue, reads) = (queue.clone(), reads.clone());
+            tokio::spawn(async move {
+                answer_questions(db, queue).await;
+                drop(reads);
+            });
         }
-        Ok(Self { changes, questions })
+        Ok(Self {
+            changes,
+            questions,
+            closed,
+        })
+    }
+
+    /// Takes nothing more, does what was handed in, and closes the file.
+    pub async fn close(&self) -> Result<()> {
+        self.changes.close();
+        self.questions.close();
+        self.closed.recv().await.context("the store broke off")?
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.changes.is_closed()
     }
 
     /// Hands in a change of the store: all of what `f` does, or nothing when it fails. The answer comes when it is
@@ -117,8 +151,8 @@ impl Store {
     }
 }
 
-/// Makes the changes that are waiting, all together, and then the next.
-async fn make_changes(mut db: Database, queue: Receiver<Job>) {
+/// Makes the changes that are waiting, all together, and then the next. Gives the store back when no more can come.
+async fn make_changes(mut db: Database, queue: Receiver<Job>) -> Option<Database> {
     while let Ok(first) = queue.recv().await {
         let mut jobs = vec![first];
         while let Ok(next) = queue.try_recv() {
@@ -130,9 +164,10 @@ async fn make_changes(mut db: Database, queue: Receiver<Job>) {
         });
         match done.await {
             Ok(back) => db = back,
-            Err(_) => return, // the runtime is ending
+            Err(_) => return None, // the runtime is ending
         }
     }
+    Some(db)
 }
 
 /// Makes changes in one transaction and answers each when it is on the disk.

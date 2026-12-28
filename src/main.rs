@@ -188,6 +188,8 @@ async fn main() -> Result<()> {
         .with(wanted)
         .init();
 
+    // First of all, so that a wish to stop also counts while the model loads.
+    let stop = told_to_stop().context("the signal to stop")?;
     let config = Arc::new(Config::load()?);
     let (listen, db_path) = (config.listen, config.db_path.clone());
     if let Some(folder) = db_path.parent() {
@@ -198,7 +200,7 @@ async fn main() -> Result<()> {
         Store::open(&db_path, &config).with_context(|| format!("store {}", db_path.display()))?;
     let embedder = Embedder::load(&config.model).await.context("model")?;
     let meaning = Meaning::start(&store, embedder).await?;
-    let tools = Arc::new(ToolHandler::new(store, meaning, &config));
+    let tools = Arc::new(ToolHandler::new(store.clone(), meaning, &config));
     let notes = Notes::new();
     let doors = [
         Door::new(TOKEN_VAR, &tools, &notes, Access::Write)?,
@@ -220,25 +222,39 @@ async fn main() -> Result<()> {
         .fallback(answer)
         .with_state(Arc::new(App { doors, notes }));
     axum::serve(listener, app)
-        .with_graceful_shutdown(told_to_stop())
+        .with_graceful_shutdown(stop)
         .await?;
+    store.close().await.context("closing the store")?;
     info!("Pensum stopped");
     Ok(())
 }
 
-/// Returns when the server is told to stop. What is under way is then still answered.
-async fn told_to_stop() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut stop = signal(SignalKind::terminate()).expect("the signal can be waited for");
+/// What ends when the server is asked to stop. What is under way is then still answered. The first process of a container
+/// gets only the signals it listens for.
+#[cfg(unix)]
+fn told_to_stop() -> std::io::Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut ctrl_c = signal(SignalKind::interrupt())?;
+    Ok(async move {
         tokio::select! {
-            _ = stop.recv() => {}
-            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+            _ = ctrl_c.recv() => {}
         }
-    }
-    #[cfg(not(unix))]
-    tokio::signal::ctrl_c()
-        .await
-        .expect("the signal can be waited for");
+    })
+}
+
+#[cfg(windows)]
+fn told_to_stop() -> std::io::Result<impl Future<Output = ()>> {
+    use tokio::signal::windows;
+    let (mut ctrl_c, mut ctrl_break) = (windows::ctrl_c()?, windows::ctrl_break()?);
+    let (mut close, mut shutdown) = (windows::ctrl_close()?, windows::ctrl_shutdown()?);
+    Ok(async move {
+        tokio::select! {
+            _ = ctrl_c.recv() => {}
+            _ = ctrl_break.recv() => {}
+            _ = close.recv() => {}
+            _ = shutdown.recv() => {}
+        }
+    })
 }
