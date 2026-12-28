@@ -196,7 +196,7 @@ pub fn all(config: &Config) -> Vec<Tool> {
         tool(
             "read",
             true,
-            "One item as a whole brief: its texts, the memories it rests on, what it waits for, what it makes possible, the comments, and what happened to it. With the name of a project: what is in it.",
+            "One item as a whole brief: its texts, the few memories nearest to it, whose links lead to the rest, what it waits for, what it makes possible, the comments, and what happened to it. With the name of a project: what is in it.",
             vec![
                 ("id", text("The item's id, or the name of a project")),
                 (

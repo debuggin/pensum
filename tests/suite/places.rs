@@ -34,6 +34,36 @@ fn a_task_shows_the_memories_of_all_epics_above_it_and_of_the_project() {
 }
 
 #[test]
+fn an_item_shows_its_own_memories_and_counts_the_others_where_they_are_shown() {
+    let caller = Caller::new();
+    caller.ok(
+        "change",
+        json!({ "id": "Alpha", "memories": ["m-project", "m-other"] }),
+    );
+    let [top, middle, low, task] = three_deep(&caller);
+    let bare = caller.make("task", "bare", &low);
+    let shown = |id: &str| {
+        let brief = caller.ok("read", json!({ "id": id }));
+        let from = brief.find("\nmemories").unwrap() + 1;
+        brief[from..].split("\n\n").next().unwrap().to_string()
+    };
+    let first = "memories, to be read before anything is decided:";
+    let above = format!("1 from {middle}, 1 from {top}, 2 from Alpha; read of each shows them");
+    assert_eq!(
+        shown(&task),
+        format!("{first}\n- m-own\ninherited: 1 from {low}, {above}")
+    );
+    assert_eq!(
+        shown(&bare),
+        format!("memories: none of its own\ninherited: 1 from {low}, {above}")
+    );
+    // Where the line leads, they are shown.
+    assert_eq!(shown(&low), format!("{first}\n- m-low\ninherited: {above}"));
+    let project = caller.ok("read", json!({ "id": "Alpha" }));
+    assert!(project.contains("m-project, m-other"), "{project}");
+}
+
+#[test]
 fn a_moved_epic_brings_its_tasks_under_other_memories() {
     let caller = Caller::new();
     let [_, _, low, task] = three_deep(&caller);

@@ -158,15 +158,23 @@ pub fn brief(db: &Database, item: &Item, me: Option<&Author>, old_texts: bool) -
         lines.push(format!("what holds it waits for: {}", blockers.join(", ")));
     }
     let memories = db.memories(item)?;
-    if !memories.is_empty() {
+    let (own, inherited): (Vec<_>, Vec<_>) = memories.iter().partition(|m| m.from == item.id);
+    if own.is_empty() {
+        lines.push("memories: none of its own".to_string());
+    } else {
         lines.push("memories, to be read before anything is decided:".to_string());
-        lines.extend(memories.iter().map(|memory| {
-            if memory.from == item.id {
-                format!("- {}", memory.memory)
-            } else {
-                format!("- {} (from {})", memory.memory, memory.from)
-            }
-        }));
+        lines.extend(own.iter().map(|memory| format!("- {}", memory.memory)));
+    }
+    if !inherited.is_empty() {
+        // Those from one place stand together.
+        let places = inherited.chunk_by(|a, b| a.from == b.from);
+        let places: Vec<String> = places
+            .map(|of| format!("{} from {}", of.len(), of[0].from))
+            .collect();
+        lines.push(format!(
+            "inherited: {}; read of each shows them",
+            places.join(", ")
+        ));
     }
     for (field, text) in db.fields(item)? {
         lines.push(format!("\n{field}:\n{text}"));

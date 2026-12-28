@@ -165,8 +165,9 @@ matches only one item.
 Pensum uses the word "memories" for the rules that an item has to follow. The `memories` field holds references to those
 rules, never their text. A reference is the place where the rule is written down, without spaces, such as
 `docs/payments.md`, or, if your agents have a memory store, the id of the memory. Rules named by an epic or a project
-apply to everything inside it, and each item shows all the rules that apply to it, so that whoever picks it up can read
-them first. When a rule changes, `find` with `memory` lists every item that names it.
+apply to everything inside it. An item names only the few rules closest to it and shows them, so that whoever picks it
+up can read them first. A single line says how many more it inherits, and from where; `read` of that epic or project
+shows them. When a rule changes, `find` with `memory` lists every item that names it.
 
 Every epic needs at least one memory, either its own or one inherited from what it belongs to, because agents working on
 different parts of it have to follow the same rules. If you have nothing written down yet, put your ground rules in a

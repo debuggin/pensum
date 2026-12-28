@@ -74,7 +74,9 @@ fn a_brief_shows_all_there_is_to_know_and_claiming_gives_the_same() {
         &format!("belongs_to: {epic} house < Alpha"),
         &format!("depends_on:\n- {before} task, completed: buy paint"),
         &format!("makes_possible:\n- {after} task, open: hang the door"),
-        &format!("- m-own\n- m-epic (from {epic})"),
+        &format!(
+            "memories, to be read before anything is decided:\n- m-own\ninherited: 1 from {epic}; read of each shows them\n"
+        ),
         "description:\nblue",
         "you: it rains",
         "you: description (red is out)",

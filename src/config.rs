@@ -267,9 +267,10 @@ pub const TITLE: &str = "title";
 pub const PRIORITY: &str = "priority";
 pub const MEMORIES: &str = "memories";
 /// What stands in it, for one who may know no store of memories.
-pub const MEMORIES_HELP: &str = "The rules it rests on, so that whoever works on it reads them first, and it is found \
-    when one of them changes: the ids of memories, or, without a store of memories, the places where the rules are \
-    written down, without spaces, such as docs/payments.md. When you know of none, ask which hold";
+pub const MEMORIES_HELP: &str = "The few rules nearest to it, whose links lead to the rest, so that whoever works on it \
+    reads them first, and it is found when one of them changes: the ids of memories, or, without a store of memories, \
+    the places where the rules are written down, without spaces, such as docs/payments.md. When you know of none, ask \
+    which hold";
 pub const REASON: &str = "reason";
 
 impl Default for Config {
