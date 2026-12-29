@@ -184,7 +184,7 @@ short file in your repository and name that file.
 | `find` | Searches items by meaning and by words, with several questions at once if needed, or lists them by state, kind or memory |
 | `add` | Creates an item or a project, and shows existing items it may duplicate |
 | `claim` | Takes an item and shows it in full, or gives it back with a note on where it stands |
-| `comment` | Adds a comment to an item; whoever holds it, created it or commented on it sees that in `next` |
+| `comment` | Adds a comment to an item; whoever holds it, created it or commented on it sees that in `next`, as long as the item isn't finished |
 | `change` | Changes any field or link of an item, or a single passage of a text or a comment, and removes comments |
 | `complete` | Finishes an item whose work is done, with the proof |
 | `close` | Finishes an item that is not needed, with the reason |
@@ -198,8 +198,9 @@ what the priorities mean, all based on the settings.
 One server can hold any number of projects. A project is the top level that epics belong to; it isn't an item, so it has
 no priority or state. To create one, call `add` with the kind `project` and the project's name as the title. As soon as
 there is more than one, `next` and `find` need to know which one is meant: the call names it in `project`, or the client
-sets it once in the `Project` header. The other tools don't need it, because the items they are given belong to a
-project already. For Claude Code, the header goes into the `.mcp.json` file in the project's folder:
+sets it once in the `Project` header. Only a `find` for the items that name a `memory` searches all projects unless the
+call itself names one. The other tools don't need a project, because the items they are given belong to one already. For
+Claude Code, the header goes into the `.mcp.json` file in the project's folder:
 
 ```json
 { "mcpServers": { "pensum": { "type": "http", "url": "http://127.0.0.1:8770/mcp",

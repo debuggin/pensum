@@ -94,13 +94,14 @@ whenever it changes. If you have also written it into the `.mcp.json` of a proje
 doesn't. Everything else in the files is left as it was. If the installer doesn't recognise the structure of a file, it
 leaves that file alone and says why.
 
-Before changing a file for the first time it saves a copy as `<file>.before-pensum`. `out` takes the entries out of the
-file and then deletes the copy, even if the file has been changed by others in the meantime. If other servers were
-installed with the same installer, their copies may contain Pensum's entries as well; the installer updates or removes
-those too, so no old token stays behind in a copy.
+Before changing a settings file for the first time it saves a copy as `<file>.before-pensum`. `out` takes the entries
+out of the file and then deletes the copy, even if the file has been changed by others in the meantime. If other servers
+were installed with the same installer, their copies may contain Pensum's entries as well; the installer updates or
+removes those too, so no old token stays behind in a copy.
 
 If Pensum replaces another MCP server, `sh install.sh put <name of that server>` also removes that server's entries,
-including those in the `.mcp.json` files of projects that Claude Code knows about. `out` does not bring them back.
+including those in the `.mcp.json` files of projects that Claude Code knows about. The copies of those files are kept in
+`~/.claude`, with the project's path in their names. `out` does not bring the entries back.
 
 ### What the hooks do
 
@@ -132,14 +133,14 @@ A session started with `claude -p`, `codex exec` or `agy -p` counts as started b
 Codex and Antigravity on Windows, not yet on Linux or macOS.
 
 When there is nothing to show, the hook stays silent. It stores nothing of its own either: the address, the token and
-the project come from the agent's own settings, where the project's file takes precedence over your user settings.
-The hook waits up to eight seconds for Pensum. If the answer doesn't arrive in time, the
-agent sees one line with the cause and carries on; the cause is also written to `pensum_hook.log` in the settings
-folder. To test the hook, run `python hooks/test_pensum_hook.py`.
+the project come from the agent's own settings, where the project's file takes precedence over your user settings. The
+hook waits up to eight seconds for Pensum. If the answer doesn't arrive in time, the agent sees one line with the cause
+and carries on; the cause is also written to `pensum_hook.log` in the settings folder. To test the hook, run
+`python hooks/test_pensum_hook.py`, or `python3` where there is no `python`.
 
 The output of `install.sh` never contains a token, neither Pensum's own nor one that belongs to another server in the
 same files. Tokens are printed as `<token>`, and all other header and environment variable values as `<hidden>`.
-`python test_agents.py` tests this, and that `out` leaves nothing behind.
+`python test_agents.py`, run in the same way, tests this, and that `out` leaves nothing behind.
 
 ### Adding another server or hook
 
@@ -161,7 +162,8 @@ PENSUM_BACKUPS=<existing folder> sh backup.sh
 A successful run ends with `backup: pensum-<UTC> OK`. Older backups are deleted only after the new one has passed its
 check, and the ten newest that have passed always stay. A backup counts as good only after a separate server has been
 started on the copy and has given the right answers. Each backup is the whole database in one file, with its checksum
-beside it. Keep the backup folder on a different disk from Docker's.
+beside it. Keep the backup folder on a different disk from Docker's, and use it for nothing else: Tabula's backups, for
+example, need a folder of their own, because both tools keep their records in a file called `backups.manifest`.
 
 Nothing here runs backups on a schedule; use whatever scheduler your host has. Give it a copy of the scripts rather than
 your clone, so that you can move or delete the clone afterwards. As root, in this folder:
