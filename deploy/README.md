@@ -128,9 +128,6 @@ The hook waits up to eight seconds for Pensum. If the answer doesn't arrive in t
 agent sees one line with the cause and carries on; the cause is also written to `pensum_hook.log` in the settings
 folder. To test the hook, run `python hooks/test_pensum_hook.py`.
 
-Earlier versions installed a hook program called `stores_hook.py`. `put` replaces it, and its entries, with the current
-one.
-
 The output of `install.sh` never contains a token, neither Pensum's own nor one that belongs to another server in the
 same files. Tokens are printed as `<token>`, and all other header and environment variable values as `<hidden>`.
 `python test_agents.py` tests this, and that `out` leaves nothing behind.
