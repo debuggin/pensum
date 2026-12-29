@@ -130,7 +130,7 @@ fn every_field_is_stored_read_changed_found_and_taken_away() {
             assert_eq!(caller.get(&item)[field], json!(second), "{name}");
             let shown = caller.ok("read", json!({ "id": item }));
             assert!(
-                shown.contains(&format!("\n{field}:\n{second}\n")),
+                format!("{shown}\n").contains(&format!("\n{field}:\n{second}\n")),
                 "{shown}"
             );
             let find = |word: &str| caller.titles(json!({ "questions": [word] }));

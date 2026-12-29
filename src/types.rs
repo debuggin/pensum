@@ -114,9 +114,25 @@ pub struct Memory {
 
 #[derive(Debug, Clone)]
 pub struct Comment {
+    pub number: i64,
     pub at: i64,
     pub author: Author,
     pub text: String,
+}
+
+/// What the name of a comment begins with; its number follows. No tool begins its ids so, and no hash has a hyphen.
+const COMMENT: &str = "c-";
+
+impl Comment {
+    /// The short name by which it is taken away, and under which its changes stand in the history: "c-12".
+    pub fn name(&self) -> String {
+        format!("{COMMENT}{}", self.number)
+    }
+
+    /// The number in the name of a comment, if this is one.
+    pub fn number_in(name: &str) -> Option<i64> {
+        name.strip_prefix(COMMENT)?.parse().ok()
+    }
 }
 
 /// One change of an item or a project.

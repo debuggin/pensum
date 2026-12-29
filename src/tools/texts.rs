@@ -170,8 +170,8 @@ pub fn all(config: &Config) -> Vec<Tool> {
         ));
     }
     change.extend([
-        ("remove", list("What goes from its links, memories and lists: the ids or hashes")),
-        ("old", text("One passage of its texts, exactly as it stands there, to change it alone")),
+        ("remove", list("What goes from its links, memories, lists and comments: the ids or hashes, or the names of comments, such as c-12")),
+        ("old", text("One passage of its texts or comments, exactly as it stands there, to change it alone")),
         ("new", text("What stands there instead")),
         (
             "state",
@@ -196,12 +196,12 @@ pub fn all(config: &Config) -> Vec<Tool> {
         tool(
             "read",
             true,
-            "One item as a whole brief: its texts, the few memories nearest to it, whose links lead to the rest, what it waits for, what it makes possible, the comments, and what happened to it. With the name of a project: what is in it.",
+            "One item as a whole brief: its texts, the few memories nearest to it, whose links lead to the rest, what it waits for, what it makes possible, and the comments, each with its name, all as it is now. With old_texts also what was changed. With the name of a project: what is in it.",
             vec![
                 ("id", text("The item's id, or the name of a project")),
                 (
                     "old_texts",
-                    json!({ "type": "boolean", "description": "Give the texts it had before as well" }),
+                    json!({ "type": "boolean", "description": "List as well what was changed in it, by whom, when and why, with the old texts of the item and its comments" }),
                 ),
             ],
             &["id"],
@@ -270,7 +270,7 @@ pub fn all(config: &Config) -> Vec<Tool> {
         tool(
             "change",
             false,
-            "Changes any field or link of an item; give only what changes. A text takes the place of the old one, or give old and new to change one passage. What you give for links, memories and lists is added; remove=[ids] takes away.",
+            "Changes any field, link or comment of an item; give only what changes. A text takes the place of the old one, or give old and new to change one passage, also of a comment. What you give for links, memories and lists is added; remove=[ids] takes away, also a comment, by the name that read shows. read with old_texts shows what stood there before.",
             change,
             &["id"],
         ),

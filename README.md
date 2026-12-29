@@ -154,8 +154,10 @@ for the whole epic, because then all of them have to be finished first.
 other end. The server refuses cycles, including indirect ones, such as a task that depends on the epic it belongs to.
 
 An item is `open`, `claimed`, `completed` or, if it turned out not to be needed, `closed`. Finished items stay in the
-store, along with a history of every change, its author and its time. A claim lasts until the item is finished or
-released, and since the agent that made the claim may be gone for good, anybody can release it.
+store, along with a history of every change, its author and its time. Comments can be changed and removed once they are
+out of date, and the history keeps what they said. `read` shows an item as it is now, and its history only when asked
+for the old texts too. A claim lasts until the item is finished or released, and since the agent that made the claim may
+be gone for good, anybody can release it.
 
 Each item gets a short id such as `p-ff4zc`, which every tool displays and accepts. Part of an id is enough if it
 matches only one item.
@@ -178,12 +180,12 @@ short file in your repository and name that file.
 | Tool | What it does |
 |---|---|
 | `next` | Shows which of the caller's own items need attention, then what can start, most urgent first |
-| `read` | Shows one item in full, or the contents of a project |
+| `read` | Shows one item in full as it is now, with its history if asked, or the contents of a project |
 | `find` | Searches items by meaning and by words, with several questions at once if needed, or lists them by state, kind or memory |
 | `add` | Creates an item or a project, and shows existing items it may duplicate |
 | `claim` | Takes an item and shows it in full, or gives it back with a note on where it stands |
 | `comment` | Adds a comment to an item; whoever holds it, created it or commented on it sees that in `next` |
-| `change` | Changes any field or link of an item, or a single passage of a text |
+| `change` | Changes any field or link of an item, or a single passage of a text or a comment, and removes comments |
 | `complete` | Finishes an item whose work is done, with the proof |
 | `close` | Finishes an item that is not needed, with the reason |
 
@@ -234,6 +236,9 @@ it tells an agent apart from the one that started it. `install.sh` sets all of t
   `Pensum-Person` instead.
 
 You can also set `Pensum-Runner` to any text for the first three, for instance to tell apart the machines they run on.
+
+A client that doesn't say who it is, such as a page that shows items to people, can only read. With each item it gets
+the history without the old texts, and the comments without the names by which `change` removes them.
 
 ## Settings
 

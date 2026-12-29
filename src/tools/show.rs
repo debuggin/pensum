@@ -1,7 +1,7 @@
 //! What the tools answer, as text that is short to read.
 
 use crate::db::{ALL, Database, Direction, ListQuery, Listed, ProjectView, Start, Updated};
-use crate::types::{Author, Item, Neighbour, ms_to_text};
+use crate::types::{Author, Comment, Item, Neighbour, ms_to_text};
 use anyhow::Result;
 
 /// How many items an answer names of what follows from a change.
@@ -95,7 +95,9 @@ pub fn start(db: &Database, start: &Start) -> Result<String> {
     Ok(line)
 }
 
-/// An item with everything that belongs to it.
+/// An item with everything that belongs to it, as it is now. What was changed in it comes with `old_texts`. One who does
+/// not say who it is, such as a page that shows items to people, gets the list of changes each time, and no names of
+/// comments, which are for change.
 pub fn brief(db: &Database, item: &Item, me: Option<&Author>, old_texts: bool) -> Result<String> {
     let config = db.config();
     let (order, place) = (&config.links.order, &config.links.place);
@@ -198,13 +200,17 @@ pub fn brief(db: &Database, item: &Item, me: Option<&Author>, old_texts: bool) -
     if !comments.is_empty() {
         lines.push("\ncomments:".to_string());
         lines.extend(comments.iter().map(|comment| {
+            let its_name = me.map_or_else(String::new, |_| format!("{} ", comment.name()));
             format!(
-                "- {} {}: {}",
+                "- {} {its_name}{}: {}",
                 ms_to_text(comment.at),
                 name(&comment.author),
                 comment.text
             )
         }));
+    }
+    if me.is_some() && !old_texts {
+        return Ok(lines.join("\n"));
     }
     lines.push("\nhistory:".to_string());
     for event in db.history(item.number)? {
@@ -214,7 +220,15 @@ pub fn brief(db: &Database, item: &Item, me: Option<&Author>, old_texts: bool) -
             name(&event.author),
             event.what
         );
-        let is_text = config.owners(&event.what).next().is_some();
+        let of_comment = Comment::number_in(&event.what).is_some();
+        if of_comment {
+            line.push_str(match (&event.old, &event.new) {
+                (None, _) => " written",
+                (_, None) => " removed",
+                _ => " changed",
+            });
+        }
+        let is_text = of_comment || config.owners(&event.what).next().is_some();
         let parts = [("", &event.old), ("->", &event.new)];
         if is_text && old_texts {
             if let Some(old) = &event.old {

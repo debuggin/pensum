@@ -79,13 +79,14 @@ fn a_brief_shows_all_there_is_to_know_and_claiming_gives_the_same() {
         ),
         "description:\nblue",
         "you: it rains",
-        "you: description (red is out)",
     ] {
         assert!(brief.contains(part), "{part} is not in\n{brief}");
     }
-    assert!(!brief.contains("was:"));
     let with_old = caller.ok("read", json!({ "id": task, "old_texts": true }));
-    assert!(with_old.contains("description was:\nred"), "{with_old}");
+    assert!(
+        with_old.contains("you: description was:\nred (red is out)"),
+        "{with_old}"
+    );
     let claimed = caller.ok("claim", json!({ "id": task }));
     let body = |text: &str| text.split_once("belongs_to").unwrap().1[..200].to_string();
     assert_eq!(body(&claimed), body(&brief));

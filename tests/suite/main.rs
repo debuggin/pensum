@@ -1,6 +1,7 @@
 //! Pensum through its tools, as a caller uses them.
 
 mod authors;
+mod comments;
 mod common;
 mod fields;
 mod gates;

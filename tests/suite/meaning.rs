@@ -291,6 +291,12 @@ async fn a_vector_is_made_when_the_texts_change_and_only_then() {
             "change",
             json!({ "id": task, "priority": 2, "memories": ["m"] }),
         ),
+        // A comment is found by its words only, so the vector stays when it is changed or goes.
+        (
+            "change",
+            json!({ "id": task, "old": "a lantern", "new": "a bench" }),
+        ),
+        ("change", json!({ "id": task, "remove": ["c-1"] })),
     ] {
         first.call("one", tool, args).await.unwrap();
     }

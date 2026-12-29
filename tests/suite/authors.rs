@@ -159,7 +159,7 @@ fn every_change_bears_its_author() {
     assert_eq!(authors, [me, "somewhere/model-2/talk-9", "Kim"]);
     assert_eq!(history[2]["old"], "by two");
     // Whoever reads it finds the conversation to which an answer goes, and knows its own changes.
-    let shown = caller.ok("read", json!({ "id": epic }));
+    let shown = caller.ok("read", json!({ "id": epic, "old_texts": true }));
     assert!(
         shown.contains("somewhere/model-2/talk-9: title e ->by two")
             && shown.contains(" you: created")

@@ -95,8 +95,10 @@ pub(super) fn index(conn: &Connection, config: &Config, item: i64) -> Result<()>
     Ok(())
 }
 
-/// Brings a new comment into the table.
+/// Brings a comment into the table as it is now; one that was taken away goes from it.
 pub(super) fn index_comment(conn: &Connection, comment: i64) -> Result<()> {
+    let old = "DELETE FROM items_fts WHERE rowid = ?1 * 2 + 1";
+    run(conn, old, [comment])?;
     let sql = format!("{} WHERE c.number = ?1", filling_comments());
     run(conn, &sql, [comment])?;
     Ok(())

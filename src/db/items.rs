@@ -43,9 +43,9 @@ pub struct ItemChange {
     pub needed_by: Vec<String>,
     pub memories: Vec<String>,
     pub fields: Vec<(String, String)>,
-    /// What goes from its links, its memories and its fields that are lists.
+    /// What goes from its links, its memories, its fields that are lists and its comments.
     pub remove: Vec<String>,
-    /// A passage of its texts, and what stands there instead.
+    /// A passage of its texts or comments, and what stands there instead.
     pub passage: Option<(String, String)>,
     pub state: Option<String>,
     /// Kept in the history with the change.
@@ -149,7 +149,7 @@ impl Change<'_> {
         Ok(anyway)
     }
 
-    /// Takes links and memories away and adds the new memories. Returned are the fields as they are to be: a text as it
+    /// Takes links, memories and comments away and adds the new memories. Returned are the fields as they are to be: a text as it
     /// was given, a list with what was added and without what goes. `ends` gets the items whose links went.
     fn take_away(
         &self,
@@ -203,6 +203,11 @@ impl Change<'_> {
                 }
                 continue;
             }
+            let comments = db.comments(item.number)?;
+            if let Some(comment) = comments.iter().find(|comment| comment.name() == *gone) {
+                self.remove_comment(item.number, comment)?;
+                continue;
+            }
             let linked = match ids::find(self.conn, gone) {
                 Ok(other) => {
                     let went = self.remove_need(item, &other)? | self.remove_need(&other, item)?;
@@ -231,7 +236,7 @@ impl Change<'_> {
             return Err(ToolError::invalid_value(
                 "remove",
                 format!(
-                    "{} is none of the links, memories and commits of {}{why}. A text goes when it is given empty",
+                    "{} is none of the links, memories, commits and comments of {}{why}. A text goes when it is given empty",
                     unknown.join(", "),
                     item.id
                 ),
@@ -247,11 +252,13 @@ impl Change<'_> {
         Ok(fields)
     }
 
-    /// Puts one passage in the place of another, which must stand once in the texts of the item.
+    /// Puts one passage in the place of another, which must stand once in the texts and comments of the item.
     fn change_passage(&self, db: &Database, item: &Item, old: &str, new: &str) -> Result<()> {
         let title = db.item(item.number)?.title;
         let mut texts = vec![(TITLE.to_string(), title)];
         texts.extend(db.fields(item)?);
+        let comments = db.comments(item.number)?;
+        texts.extend(comments.iter().map(|c| (c.name(), c.text.clone())));
         let count = |text: &str| {
             if old.is_empty() {
                 0
@@ -263,13 +270,16 @@ impl Change<'_> {
         let refuse = |why: String| Err(ToolError::invalid_value("old", why).into());
         match found.as_slice() {
             [] => refuse(format!(
-                "no text of {0} has this passage. It must be given exactly as it stands there; read(id=\"{0}\") shows it",
+                "no text of {0} and no comment on it has this passage. It must be given exactly as it stands there; read(id=\"{0}\") shows it",
                 item.id
             )),
             [(field, text)] if count(text) == 1 => {
                 let text = text.replacen(old, new, 1);
                 if field == TITLE {
                     return self.set_title(item, &text);
+                }
+                if let Some(comment) = comments.iter().find(|comment| comment.name() == *field) {
+                    return self.set_comment(item.number, comment, &text);
                 }
                 let changed = [(field.clone(), text)];
                 self.check_texts(&item.kind, &changed)?;

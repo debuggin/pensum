@@ -95,7 +95,10 @@ pub(super) fn asked() -> Database {
     ask(&db, "comment", json!({ "id": one, "text": "why?" }));
     ask(&db, "claim", json!({ "id": one }));
     ask(&db, "next", json!({}));
-    ask(&db, "claim", json!({ "id": one, "give_back": "so far" }));
+    ask(&db, "claim", json!({ "id": one, "give_back": "not yet" }));
+    ask(&db, "comment", json!({ "id": one, "text": "green" }));
+    change(json!({ "id": one, "old": "green", "new": "blue" }));
+    change(json!({ "id": one, "remove": ["c-3"] }));
     change(
         json!({ "id": one, "title": "new", "priority": 1, "belongs_to": third, "reason": "why", "memories": ["n"] }),
     );
@@ -244,6 +247,8 @@ fn one_item_does_not_cost_more_among_many() {
             ("read", json!({ "id": id })),
             ("change", json!({ "id": id, "title": "newer" })),
             ("comment", json!({ "id": id, "text": "so" })),
+            ("change", json!({ "id": id, "old": "so", "new": "thus" })),
+            ("change", json!({ "id": id, "remove": ["c-4"] })),
             ("claim", json!({ "id": id })),
             (
                 "complete",
