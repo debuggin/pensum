@@ -162,8 +162,8 @@ PENSUM_BACKUPS=<existing folder> sh backup.sh
 A successful run ends with `backup: pensum-<UTC> OK`. Older backups are deleted only after the new one has passed its
 check, and the ten newest that have passed always stay. A backup counts as good only after a separate server has been
 started on the copy and has given the right answers. Each backup is the whole database in one file, with its checksum
-beside it. Keep the backup folder on a different disk from Docker's, and use it for nothing else: Tabula's backups, for
-example, need a folder of their own, because both tools keep their records in a file called `backups.manifest`.
+beside it. Keep the backup folder on a different disk from Docker's, and use it for Pensum's backups alone, because the
+file `backups.manifest` in it decides which of them are deleted.
 
 Nothing here runs backups on a schedule; use whatever scheduler your host has. Give it a copy of the scripts rather than
 your clone, so that you can move or delete the clone afterwards. As root, in this folder:
