@@ -242,10 +242,12 @@ impl Database {
 
     /// The priority that counts for each of these items, which are not finished.
     pub(super) fn urgencies(&self, items: &[i64]) -> Result<HashMap<i64, Urgency>> {
+        /// An item by number, id, priority and place, with one that it waits for.
+        type Holding = (i64, String, Option<i64>, Option<i64>, Option<i64>);
         let states = &self.config.states;
         // All that the priority of the items asked for can come from: what each holds (`whole`), and what waits for
         // it or for something it stands in.
-        let found: Vec<(i64, String, Option<i64>, Option<i64>, Option<i64>)> = rows(
+        let found: Vec<Holding> = rows(
             &self.conn,
             "WITH RECURSIVE waiting(n, whole) AS (
                  SELECT value, 1 FROM json_each(?1)
