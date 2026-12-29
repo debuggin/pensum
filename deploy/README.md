@@ -45,12 +45,16 @@ them and start the server for the first time. Once it is up, the last line of `d
 `Pensum <version> serves the store /data/pensum.db on http://0.0.0.0:8770/mcp`. That is the address inside the
 container.
 
-To switch to another version, build its image, and then:
+To switch to another version, build its image, look up which volume the store is in, and then start the new image on that
+same volume:
 
 ```sh
+docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' pensum        # prints the volume
 docker stop pensum && docker rm pensum
-sh run.sh pensum:<tag>
+sh run.sh pensum:<tag> <volume>
 ```
+
+Without a volume, `run.sh` takes `pensum-data`. If you have ever restored a backup, that is the old store.
 
 The store stays in its volume, and the server finishes answering any requests in progress before it stops. If the new
 version uses a newer table layout, it first copies the store to `pensum.tables-<version>.db` in the same volume, where
@@ -85,8 +89,10 @@ Sessions that are already running pick up the change when you restart them.
 | Antigravity | `~/.gemini/config/mcp_config.json` | the server |
 | | `hooks.json` and `hooks/pensum_hook.py` in the same folder | the hooks and their program |
 
-The token is written into these files, so run `put` again whenever it changes. Everything else in them is left as it
-was. If the installer doesn't recognise the structure of a file, it leaves that file alone and says why.
+The token is written into `.claude.json`, `settings.json`, `config.toml` and `mcp_config.json`, so run `put` again
+whenever it changes. If you have also written it into the `.mcp.json` of a project, change it there yourself; `put`
+doesn't. Everything else in the files is left as it was. If the installer doesn't recognise the structure of a file, it
+leaves that file alone and says why.
 
 Before changing a file for the first time it saves a copy as `<file>.before-pensum`. `out` takes the entries out of the
 file and then deletes the copy, even if the file has been changed by others in the meantime. If other servers were
@@ -116,8 +122,11 @@ The three agents don't offer hooks the same possibilities:
 | | Claude Code | Codex | Antigravity |
 |---|---|---|---|
 | Its items after a compaction, and the news in them at a message | yes | yes | yes |
-| Where to set the project | `.mcp.json` | `.codex/config.toml` | nowhere for one folder, so it is told to name the project in each call |
+| Where to set the project | `.mcp.json` | `.codex/config.toml` | nowhere for one folder, so it is told to name the project in each call of `next` and `find` |
 | The notice before it starts another agent | yes | no, Codex encrypts the instructions | no, a hook there can only allow or refuse |
+
+In Claude Code and Codex, the news at a message is shown only in folders whose project is set. If the store holds more than
+one project, the same goes for the items after a compaction.
 
 A session started with `claude -p`, `codex exec` or `agy -p` counts as started by another agent. The hooks were tried with
 Codex and Antigravity on Windows, not yet on Linux or macOS.
@@ -149,9 +158,10 @@ you have reviewed it with `/hooks`.
 PENSUM_BACKUPS=<existing folder> sh backup.sh
 ```
 
-A successful run ends with `backup: pensum-<UTC> OK`; a failed one deletes nothing. A backup counts as good only after a
-separate server has been started on the copy and has given the right answers. Each backup is the whole database in one
-file, with its checksum beside it. Keep the backup folder on a different disk from Docker's.
+A successful run ends with `backup: pensum-<UTC> OK`. Older backups are deleted only after the new one has passed its
+check, and the ten newest that have passed always stay. A backup counts as good only after a separate server has been
+started on the copy and has given the right answers. Each backup is the whole database in one file, with its checksum
+beside it. Keep the backup folder on a different disk from Docker's.
 
 Nothing here runs backups on a schedule; use whatever scheduler your host has. Give it a copy of the scripts rather than
 your clone, so that you can move or delete the clone afterwards. As root, in this folder:
@@ -178,4 +188,5 @@ sh run.sh pensum:<tag> pensum-restored
 ```
 
 With `volume` instead of `folder`, the script restores the copy in the volume `pensum-backups`. It only ever restores
-into a new volume, so the old one stays as it was until you delete it.
+into a new volume, so the old one stays as it was until you delete it. From then on, give `run.sh` the name of the new
+volume every time you start the server. Without it, the server starts on `pensum-data`, the old store, and writes there.

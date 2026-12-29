@@ -12,8 +12,8 @@ inspected the thread.
 
 ## Getting started
 
-You need Docker, Git and a shell, on Linux or in WSL. The build downloads 220 MB for the search model and runs the full
-test suite before it creates the image.
+You need Docker, Git, OpenSSL and a shell, on Linux or in WSL. The build downloads 220 MB for the search model and runs
+the server's tests before it creates the image.
 
 ```sh
 git clone https://github.com/debuggin/pensum.git && cd pensum
@@ -169,7 +169,7 @@ rules, never their text. A reference is the place where the rule is written down
 `docs/payments.md`, or, if your agents have a memory store, the id of the memory. Rules named by an epic or a project
 apply to everything inside it. An item names only the few rules closest to it and shows them, so that whoever picks it
 up can read them first. A single line says how many more it inherits, and from where; `read` of that epic or project
-shows them. When a rule changes, `find` with `memory` lists every item that names it.
+shows them. When a rule changes, `find` with `memory` lists the items that name it.
 
 Every epic needs at least one memory, either its own or one inherited from what it belongs to, because agents working on
 different parts of it have to follow the same rules. If you have nothing written down yet, put your ground rules in a
@@ -179,7 +179,7 @@ short file in your repository and name that file.
 
 | Tool | What it does |
 |---|---|
-| `next` | Shows which of the caller's own items need attention, then what can start, most urgent first |
+| `next` | Shows the items the caller has claimed and those in which somebody else had the last word, then what can start, most urgent first |
 | `read` | Shows one item in full as it is now, with its history if asked, or the contents of a project |
 | `find` | Searches items by meaning and by words, with several questions at once if needed, or lists them by state, kind or memory |
 | `add` | Creates an item or a project, and shows existing items it may duplicate |
@@ -196,9 +196,10 @@ what the priorities mean, all based on the settings.
 ## Projects
 
 One server can hold any number of projects. A project is the top level that epics belong to; it isn't an item, so it has
-no priority or state. To create one, call `add` with the kind `project` and the project's name as the title. If there is
-only one project, calls don't have to name it. Otherwise each call names its project in `project`, or the client sets it
-once in the `Project` header. For Claude Code, the header goes into the `.mcp.json` file in the project's folder:
+no priority or state. To create one, call `add` with the kind `project` and the project's name as the title. As soon as
+there is more than one, `next` and `find` need to know which one is meant: the call names it in `project`, or the client
+sets it once in the `Project` header. The other tools don't need it, because the items they are given belong to a
+project already. For Claude Code, the header goes into the `.mcp.json` file in the project's folder:
 
 ```json
 { "mcpServers": { "pensum": { "type": "http", "url": "http://127.0.0.1:8770/mcp",
@@ -215,7 +216,7 @@ projects you have marked as trusted:
 Project = "harbour"
 ```
 
-Antigravity has no such file for a single folder, so there each call names the project.
+Antigravity has no such file for a single folder, so there each call of `next` and `find` names the project.
 
 Items can depend on items in other projects.
 
@@ -238,7 +239,8 @@ it tells an agent apart from the one that started it. `install.sh` sets all of t
 You can also set `Pensum-Runner` to any text for the first three, for instance to tell apart the machines they run on.
 
 A client that doesn't say who it is, such as a page that shows items to people, can only read. With each item it gets
-the history without the old texts, and the comments without the names by which `change` removes them.
+the history, without the old texts unless it asks for them, and the comments without the names by which `change` removes
+them.
 
 ## Settings
 
