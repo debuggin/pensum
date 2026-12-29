@@ -154,8 +154,23 @@ PENSUM_BACKUPS=<existing folder> sh backup.sh
 
 A successful run ends with `backup: pensum-<UTC> OK`; a failed one deletes nothing. A backup counts as good only after a
 separate server has been started on the copy and has given the right answers. Each backup is the whole database in one
-file, with its checksum beside it. Keep the backup folder on a different disk from Docker's. Nothing here runs backups
-on a schedule; use whatever scheduler your host has.
+file, with its checksum beside it. Keep the backup folder on a different disk from Docker's.
+
+Nothing here runs backups on a schedule; use whatever scheduler your host has. Give it a copy of the scripts rather than
+your clone, so that you can move or delete the clone afterwards. As root, in this folder:
+
+```sh
+install -D -m 644 -t /usr/local/lib/pensum-backup backup.sh pensum_backup.py python.sh restore.sh retention.sh verify.sh
+```
+
+The command to schedule, as a user who is allowed to use Docker, is then:
+
+```sh
+PENSUM_BACKUPS=<existing folder> sh /usr/local/lib/pensum-backup/backup.sh
+```
+
+To update to a newer version, run the `install` command again. To remove it, take the command out of your scheduler and run
+`rm -r /usr/local/lib/pensum-backup` as root; your backups stay.
 
 ## Restore
 
