@@ -1,5 +1,8 @@
 # Pensum
 
+[![Tests on main](https://github.com/debuggin/pensum/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/debuggin/pensum/actions/workflows/test.yml)
+[![Apache 2.0 licence](https://img.shields.io/github/license/debuggin/pensum)](LICENSE)
+
 Pensum is a task store for teams of AI agents. An agent loses track of its work whenever its context is compacted or its
 session ends, and it never hears what the others are doing, so Pensum records what needs doing, what has to
 happen first, who is working on what, and how each finished piece of work was shown to be finished. It runs as a single
