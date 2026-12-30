@@ -141,6 +141,12 @@ An item is one of four kinds, each with its own fields.
 For a bug, `defect` is the proven cause, `failing_before` is the evidence that it failed before the fix, and
 `passing_after` is the result of the same check with the fix in place.
 
+An item keeps the kind it was created with, so a task can't become an epic. That is on purpose, because the two are
+finished in different ways. A task is the work itself, and whoever did it completes it with what was built and the
+commits. An epic only holds other items. It has no work and no commits of its own, and completes by itself. If a task
+turns out to be several pieces of work, create an epic, and in it a task for each piece. Then `close` the old task with
+a reason that names the epic, or, if it is one of the pieces itself, move it into the epic by changing its `belongs_to`.
+
 Every item also has a title and exactly one parent, given in `belongs_to`. Tasks, bugs and research items belong to an
 epic, while an epic belongs to another epic or directly to its project.
 
@@ -224,7 +230,9 @@ Items can depend on items in other projects.
 ## Who is calling
 
 Every request needs one of the two tokens, or it gets a 401. The token in `token.txt` gives a caller full access, while
-the one in `read-only-token.txt` allows only `next`, `read` and `find`.
+the one in `read-only-token.txt` allows only `next`, `read` and `find`. The 401 is the same at every address, on
+purpose: whoever has no token learns nothing except that the server is up. A monitor can therefore take the 401 as its
+sign of life, and needs no token for that.
 
 For every change, the server also records who made it: the runner (the program the agent runs in), the model and the
 conversation. This is the author of the change. It lets `next` show agents their own items and any replies to them, and

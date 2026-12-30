@@ -23,6 +23,10 @@ The other files are helpers that these scripts call.
 `run.sh` and `install.sh` need the same credentials folder. If you run one in WSL and the other in Git Bash on Windows,
 note that `~` is a different folder in each, and that `/mnt/c/Users/<you>` in WSL is `/c/Users/<you>` in Git Bash.
 
+`run.sh` hands the tokens to the container as environment variables, so anybody who may use Docker on this machine can
+read them with `docker inspect`. A file in the container would be no safer from them, because they can read that as
+well. Let only people use Docker here who may also see and change the store.
+
 | Volume | What it holds |
 |---|---|
 | `pensum-data`, or the one given to `run.sh` | The store, `pensum.db` |
@@ -39,6 +43,10 @@ is. If you have written an `.mcp.json` of your own, change the port there too.
 Git credentials. To build from a local clone instead, give its absolute path:
 `PENSUM_REMOTE=<folder> sh build.sh <commit>`. The tests run first, and the image is built only if they pass. An
 existing tag is never rebuilt, so a tag always refers to the same program.
+
+The image holds only what the server needs to run, so there is no Python and no SQLite shell in it. To look into the
+store yourself, [back it up](#back-up) and open the backup, which is an ordinary SQLite database, with any SQLite
+program. That way you never touch the file the server is working with.
 
 The two tokens can be any two different secrets; the [main README](../README.md#getting-started) shows how to generate
 them and start the server for the first time. Once it is up, the last line of `docker logs pensum` is
@@ -164,6 +172,15 @@ check, and the ten newest that have passed always stay. A backup counts as good 
 started on the copy and has given the right answers. Each backup is the whole database in one file, with its checksum
 beside it. Keep the backup folder on a different disk from Docker's, and use it for Pensum's backups alone, because the
 file `backups.manifest` in it decides which of them are deleted.
+
+The folder has to be private, too, because a backup contains everything the store does. On Linux and macOS,
+`ls -ld <folder>` should begin with `drwx------`; `mkdir -m 700 <folder>` makes a new one that way. A drive formatted
+for Windows ignores such a mode, and macOS can ignore the owners on an external drive. On Windows, that includes a
+folder which WSL shows under `/mnt`: a folder on a second drive usually takes over rights from the drive that let
+everybody with an account on the PC read it, and often change it. `icacls <folder>` in PowerShell shows them and changes
+nothing. If it lists `Users`, `Authenticated Users` or `Everyone`, in the language of your Windows, choose a folder
+inside your own user folder, or take these groups out of this one folder under Properties > Security > Advanced, after
+turning off inheritance there. The account that runs the backup must still be able to write to it.
 
 Nothing here runs backups on a schedule; use whatever scheduler your host has. Give it a copy of the scripts rather than
 your clone, so that you can move or delete the clone afterwards. As root, in this folder:
