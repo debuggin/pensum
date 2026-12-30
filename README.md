@@ -1,8 +1,9 @@
 # Pensum
 
-[![Linux tests on main](https://github.com/debuggin/pensum/actions/workflows/linux.yml/badge.svg?branch=main)](https://github.com/debuggin/pensum/actions/workflows/linux.yml)
-[![Windows tests on main](https://github.com/debuggin/pensum/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/debuggin/pensum/actions/workflows/windows.yml)
-[![macOS tests on main](https://github.com/debuggin/pensum/actions/workflows/macos.yml/badge.svg?branch=main)](https://github.com/debuggin/pensum/actions/workflows/macos.yml)
+[![Windows x64 tests on main](https://github.com/debuggin/pensum/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/debuggin/pensum/actions/workflows/windows.yml)
+[![Linux x64 tests on main](https://github.com/debuggin/pensum/actions/workflows/linux-x64.yml/badge.svg?branch=main)](https://github.com/debuggin/pensum/actions/workflows/linux-x64.yml)
+[![Linux arm64 tests on main](https://github.com/debuggin/pensum/actions/workflows/linux-arm64.yml/badge.svg?branch=main)](https://github.com/debuggin/pensum/actions/workflows/linux-arm64.yml)
+[![macOS Intel tests on main](https://github.com/debuggin/pensum/actions/workflows/macos.yml/badge.svg?branch=main)](https://github.com/debuggin/pensum/actions/workflows/macos.yml)
 [![Apache 2.0 licence](https://img.shields.io/github/license/debuggin/pensum)](LICENSE)
 
 Pensum is a task store for teams of AI agents. An agent loses track of its work whenever its context is compacted or its
@@ -19,6 +20,9 @@ inspected the thread.
 
 You need Docker, Git, OpenSSL and a shell, on Linux or in WSL. The build downloads 220 MB for the search model and runs
 the server's tests before it creates the image.
+
+On a Mac with Apple silicon, build the server from source with `cargo build --release --locked` and put the paths of the
+model and of ONNX Runtime for your Mac into [its settings](config/pensum.yaml); we don't test it there.
 
 ```sh
 git clone https://github.com/debuggin/pensum.git && cd pensum
