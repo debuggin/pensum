@@ -4,6 +4,8 @@
 [![Linux x64 tests on main](https://github.com/debuggin/pensum/actions/workflows/linux-x64.yml/badge.svg?branch=main)](https://github.com/debuggin/pensum/actions/workflows/linux-x64.yml)
 [![Linux arm64 tests on main](https://github.com/debuggin/pensum/actions/workflows/linux-arm64.yml/badge.svg?branch=main)](https://github.com/debuggin/pensum/actions/workflows/linux-arm64.yml)
 [![macOS Intel tests on main](https://github.com/debuggin/pensum/actions/workflows/macos.yml/badge.svg?branch=main)](https://github.com/debuggin/pensum/actions/workflows/macos.yml)
+[![Release and its tests](https://github.com/debuggin/pensum/actions/workflows/release.yml/badge.svg?event=push)](https://github.com/debuggin/pensum/actions/workflows/release.yml)
+[![Latest version](https://img.shields.io/github/v/release/debuggin/pensum)](https://github.com/debuggin/pensum/releases/latest)
 [![Apache 2.0 licence](https://img.shields.io/github/license/debuggin/pensum)](LICENSE)
 
 Pensum is a task store for teams of AI agents. An agent loses track of its work whenever its context is compacted or its
@@ -18,35 +20,57 @@ inspected the thread.
 
 ## Getting started
 
-You need Docker, Git, OpenSSL and a shell, on Linux or in WSL. The build downloads 220 MB for the search model and runs
-the server's tests before it creates the image.
+Build the server on x64 Linux or in WSL on Windows x64. You need Docker, Git, OpenSSL and a shell. The build
+downloads 220 MB for the search model and runs the server's tests before it creates the image. The agent installer
+runs on Linux, macOS and Windows.
 
 On a Mac with Apple silicon, build the server from source with `cargo build --release --locked` and put the paths of the
 model and of ONNX Runtime for your Mac into [its settings](config/pensum.yaml); we don't test it there.
 
+### Build from a release
+
+Download `pensum-<version>.zip` from the [latest release](https://github.com/debuggin/pensum/releases/latest).
+You can check its SHA-256 hash against `SHA256SUMS` on the same page. Extract the zip and run these commands
+in the extracted folder. The script fetches the exact commit of the release from GitHub.
+
+```sh
+COMMIT=$(cat COMMIT)
+sh deploy/build.sh "$COMMIT"
+```
+
+### Build from a clone
+
+To try the latest code on `main`, build from a clone instead.
+
 ```sh
 git clone https://github.com/debuggin/pensum.git && cd pensum
+COMMIT=$(git rev-parse origin/main)
+PENSUM_REMOTE=$PWD sh deploy/build.sh "$COMMIT"
+```
 
+`build.sh` always fetches a commit from a Git repository. Here `PENSUM_REMOTE` tells it to use your clone.
+Changes to files in your working tree have no effect until you commit them and build from that commit.
+
+### Start the server and connect your agents
+
+After either build, continue in the same shell.
+
+```sh
 export PENSUM_CREDENTIALS=~/pensum-credentials          # outside any repository
 mkdir "$PENSUM_CREDENTIALS"
 openssl rand -hex 32 > "$PENSUM_CREDENTIALS/token.txt"
 openssl rand -hex 32 > "$PENSUM_CREDENTIALS/read-only-token.txt"
 
-COMMIT=$(git rev-parse origin/main)
-PENSUM_REMOTE=$PWD sh deploy/build.sh "$COMMIT"          # from this clone
 sh deploy/run.sh "pensum:$(echo "$COMMIT" | cut -c1-12)"
 ```
 
-`build.sh` never builds from your working tree. It fetches the commit you name from a Git repository, by default the one
-on GitHub, and here `PENSUM_REMOTE` tells it to use the clone you already have.
-
-If Docker runs in WSL and your agents run on Windows, put the clone and the credentials folder where both can reach
+If Docker runs in WSL and your agents run on Windows, put Pensum's files and the credentials folder where both can reach
 them, for example under `/mnt/c/Users/<you>`, which Git Bash calls `/c/Users/<you>`. Don't rely on `~`, which points to
 a different folder in Git Bash than in WSL.
 
 `run.sh` waits for Docker to report `healthy` once the store is open and the model is loaded. The server listens on
 `http://127.0.0.1:8770/mcp`, and the installer registers it with Claude Code, Codex and Antigravity. Run the installer
-from the clone, on the system where the agents run (in Git Bash on Windows), with Python 3.11 or newer. To preview the
+from the extracted folder or clone where the agents run (in Git Bash on Windows), with Python 3.11 or newer. To preview the
 changes without making them, use `show` instead of `put`.
 
 ```sh
