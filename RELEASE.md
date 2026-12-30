@@ -1,3 +1,6 @@
-Pensum gives your agents a shared task list. They can claim work, see what depends on it and record how they
-checked the result. The zip includes the scripts to build the server in Docker from the release commit and
-connect your agents on Linux, macOS or Windows.
+**Breaking change** — `change` now accepts a whole text only when the field is empty. To edit existing
+text or a comment, send one passage per call in `old` and its replacement in `new`. Include enough
+surrounding text for `old` to match exactly once.
+
+The hook that shows task news when you send a message now accepts `--news WORD ...` to show only
+comments that begin with one of those words. It still reports work that agents give back.
