@@ -266,8 +266,14 @@ def own(pensum):
 
 
 def news(pensum, view):
-    """Of the agent's own items those in which somebody else had the last word, each once."""
-    told = [(item, why) for item, why in own(pensum) if " says: " in why or "given back by " in why]
+    """With --news WORD ... show only replies beginning with those words and work given back."""
+    args = sys.argv[1:] if PROGRAM == "claude" else sys.argv[1:-1]
+    words = tuple(args[args.index("--news") + 1 :]) if "--news" in args else ()
+    told = []
+    for item, why in own(pensum):
+        who, says, text = why.partition(" says: ")
+        if "given back by " in who or (says and (not words or text.startswith(words))):
+            told.append((item, why))
     return [f"{excerpt(item)} | {why}" for item, why in told if not in_view(why, view)]
 
 

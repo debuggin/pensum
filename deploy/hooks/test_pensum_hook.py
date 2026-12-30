@@ -95,7 +95,7 @@ class HookTest(unittest.TestCase):
 
     # Running it
 
-    def run_hook(self, event, raw=None, **more):
+    def run_hook(self, event, raw=None, args=(), **more):
         event = {
             "session_id": "s1",
             "transcript_path": str(self.transcript),
@@ -107,7 +107,8 @@ class HookTest(unittest.TestCase):
         raw = json.dumps(event).encode() if raw is None else raw
         started = time.monotonic()
         done = subprocess.run(
-            [sys.executable, "-I", "-S", "-c", START, str(HOOK), str(self.limit)], input=raw, capture_output=True, timeout=60,
+            [sys.executable, "-I", "-S", "-c", START, str(HOOK), str(self.limit), *args],
+            input=raw, capture_output=True, timeout=60,
             env={**kept, "CLAUDE_CONFIG_DIR": str(self.folder), **more},
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )  # fmt: skip
@@ -151,6 +152,24 @@ class Ordinary(HookTest):
         self.assertEqual(self.message(), "")
         self.items[0] = (self.items[0][0], "claimed by you since x; a/b/c says: and by when?")
         self.assertIn("by when", self.message())
+
+    def test_news_with_prefixes(self):
+        self.items = [
+            ("p-22223 task P1: Bench", "a says: Lead? Which colour?"),
+            ("p-22224 task P1: Lamp", "a says: Review ready"),
+            ("p-22225 task P1: Table", "a says: Starting Review"),
+            ("p-22226 task P1: Gate", "given back by b"),
+        ]
+        said = self.run_hook({"hook_event_name": "UserPromptSubmit"}, args=("--news", "Lead?", "Review"))
+        self.assertIn("Lead? Which colour?", said)
+        self.assertIn("Review ready", said)
+        self.assertNotIn("Starting Review", said)
+        self.assertIn("given back by b", said)
+        self.assertEqual([call[0] for call in self.pensum.asked], ["next"])
+
+    def test_news_without_prefixes(self):
+        self.items = [("p-22223 task P1: Bench", "a says: Halfway")]
+        self.assertIn("a says: Halfway", self.message())
 
     def test_five_lines_at_most(self):
         self.items = [(f"p-2222{n} task P1: T", f"a says: {n}") for n in range(2, 9)]
