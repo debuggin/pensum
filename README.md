@@ -62,6 +62,9 @@ claim takes one and shows all there is to know about it.
 definition is whatever step of your plan the item belongs to. The task isn't listed because it can't start until the
 research is finished.
 
+If you already have tasks, in another tool or in a list, have the agent that leads the move read
+[docs/migrating.md](docs/migrating.md) first.
+
 ## Why Pensum exists
 
 I run a lot of AI agents at once, and not one of them remembers what I told the others. If I want something done, it has
