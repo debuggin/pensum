@@ -1,5 +1,7 @@
 //! The Pensum server: speaks MCP over HTTP to everyone who has a token.
 
+mod health;
+
 use anyhow::{Context, Result, bail};
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -177,8 +179,16 @@ async fn told(notes: &Notes, body: Body) -> Response {
     }
 }
 
+fn main() -> Result<()> {
+    let config = Config::load()?;
+    if std::env::args_os().nth(1).as_deref() == Some("health".as_ref()) {
+        return health::check(config.listen).map_err(anyhow::Error::msg);
+    }
+    run(Arc::new(config))
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn run(config: Arc<Config>) -> Result<()> {
     // The library behind the protocol tells of every request; here only what went wrong in it counts.
     let wanted = Targets::new()
         .with_default(Level::INFO)
@@ -190,17 +200,50 @@ async fn main() -> Result<()> {
 
     // First of all, so that a wish to stop also counts while the model loads.
     let stop = told_to_stop().context("the signal to stop")?;
-    let config = Arc::new(Config::load()?);
-    let (listen, db_path) = (config.listen, config.db_path.clone());
+    let listen = config.listen;
+    let listener = TcpListener::bind(listen)
+        .await
+        .with_context(|| format!("address {listen}"))?;
+    let mut problem = "store unavailable";
+    let (app, store) = match prepare(&config, &mut problem).await {
+        Ok(ready) => ready,
+        Err(error) => {
+            warn!("{problem}: {error:#}");
+            health::failed(listener, problem, stop).await;
+            return Err(error);
+        }
+    };
+    info!(
+        "Pensum {} serves the store {} on http://{listen}/mcp",
+        env!("CARGO_PKG_VERSION"),
+        config.db_path.display()
+    );
+    let routes = Router::new()
+        .fallback(answer)
+        .with_state(Arc::new(app))
+        .merge(health::routes(None));
+    axum::serve(listener, routes)
+        .with_graceful_shutdown(stop)
+        .await?;
+    store.close().await.context("closing the store")?;
+    info!("Pensum stopped");
+    Ok(())
+}
+
+async fn prepare(config: &Arc<Config>, problem: &mut &'static str) -> Result<(App, Store)> {
+    let db_path = &config.db_path;
     if let Some(folder) = db_path.parent() {
         std::fs::create_dir_all(folder)
             .with_context(|| format!("folder for the store: {}", folder.display()))?;
     }
     let store =
-        Store::open(&db_path, &config).with_context(|| format!("store {}", db_path.display()))?;
+        Store::open(db_path, config).with_context(|| format!("store {}", db_path.display()))?;
+    *problem = "model unavailable";
     let embedder = Embedder::load(&config.model).await.context("model")?;
+    *problem = "search index unavailable";
     let meaning = Meaning::start(&store, embedder).await?;
-    let tools = Arc::new(ToolHandler::new(store.clone(), meaning, &config));
+    let tools = Arc::new(ToolHandler::new(store.clone(), meaning, config));
+    *problem = "server credentials unavailable";
     let notes = Notes::new();
     let doors = [
         Door::new(TOKEN_VAR, &tools, &notes, Access::Write)?,
@@ -210,23 +253,7 @@ async fn main() -> Result<()> {
         bail!("{TOKEN_VAR} and {READ_ONLY_TOKEN_VAR} are the same");
     }
 
-    let listener = TcpListener::bind(listen)
-        .await
-        .with_context(|| format!("address {listen}"))?;
-    info!(
-        "Pensum {} serves the store {} on http://{listen}/mcp",
-        env!("CARGO_PKG_VERSION"),
-        db_path.display()
-    );
-    let app = Router::new()
-        .fallback(answer)
-        .with_state(Arc::new(App { doors, notes }));
-    axum::serve(listener, app)
-        .with_graceful_shutdown(stop)
-        .await?;
-    store.close().await.context("closing the store")?;
-    info!("Pensum stopped");
-    Ok(())
+    Ok((App { doors, notes }, store))
 }
 
 /// What ends when the server is asked to stop. What is under way is then still answered. The first process of a container

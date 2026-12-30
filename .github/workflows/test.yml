@@ -101,10 +101,7 @@ jobs:
           docker run -d --name "$name" -p 127.0.0.1::8770 \
             -e PENSUM_TOKEN=trial-write -e PENSUM_READ_ONLY_TOKEN "pensum:${commit:0:12}"
           trap 'docker logs "$name"; docker rm -f "$name" > /dev/null' EXIT
-          until grep -q 'serves the store' <<< "$(docker logs "$name" 2>&1)"; do
-            test "$(docker inspect -f '{{.State.Running}}' "$name")" = true
-            sleep 1
-          done
+          sh unpacked/deploy/wait.sh "$name"
           url="http://$(docker port "$name" 8770/tcp)/mcp"
           version=$(curl -fsS "$url" -H "Authorization: Bearer $PENSUM_READ_ONLY_TOKEN" \
             -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \

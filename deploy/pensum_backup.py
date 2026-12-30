@@ -10,8 +10,6 @@ import json
 import os
 import sqlite3
 import sys
-import time
-import urllib.error
 import urllib.request
 
 
@@ -51,15 +49,6 @@ def ask(database, url, token):
             sys.exit(f"verify: {tool}: {result['content'][0]['text']}")
         return result["content"][0]["text"]
 
-    for _ in range(100):  # the server was started a moment ago
-        try:
-            urllib.request.urlopen(url)
-        except urllib.error.HTTPError:  # it asks for a token
-            break
-        except OSError:
-            time.sleep(0.1)
-    else:
-        sys.exit("verify: the server does not answer")
     db = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
     projects = [name for name, in db.execute("SELECT name FROM projects")]
     counts = [call("find", project=name, limit=1).split()[0] for name in projects]

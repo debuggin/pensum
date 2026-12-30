@@ -49,6 +49,7 @@ COPY --from=build /pensum /usr/local/bin/pensum
 ENV PENSUM_CONFIG_PATH=/etc/pensum.yaml
 USER 1000:1000
 WORKDIR /data
+HEALTHCHECK --start-period=10m --interval=10s --timeout=5s CMD ["/usr/local/bin/pensum", "health"]
 ENTRYPOINT ["/usr/local/bin/pensum"]
 ARG PENSUM_COMMIT
 LABEL org.opencontainers.image.title="pensum" org.opencontainers.image.revision="${PENSUM_COMMIT}"

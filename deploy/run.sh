@@ -13,3 +13,4 @@ export PENSUM_TOKEN PENSUM_READ_ONLY_TOKEN
 docker image inspect "$IMAGE" >/dev/null
 docker run -d --name pensum --restart unless-stopped -p 127.0.0.1:8770:8770 -v "$VOLUME":/data \
   -e PENSUM_TOKEN -e PENSUM_READ_ONLY_TOKEN "$IMAGE"
+sh "$(dirname "$0")/wait.sh" pensum

@@ -17,5 +17,6 @@ trap 'exit 1' INT TERM
 sh "$HERE/restore.sh" folder "$NAME" "$CHECK"
 docker run -d --name "$CHECK" --network none -v "$CHECK":/data \
   -e PENSUM_TOKEN=verify-write -e PENSUM_READ_ONLY_TOKEN=verify-read "$IMAGE" >/dev/null
+sh "$HERE/wait.sh" "$CHECK"
 python --network "container:$CHECK" -v "$CHECK":/data -- ask /data/pensum.db http://127.0.0.1:8770/mcp verify-read \
   < "$HERE/pensum_backup.py"

@@ -38,7 +38,7 @@ If Docker runs in WSL and your agents run on Windows, put the clone and the cred
 them, for example under `/mnt/c/Users/<you>`, which Git Bash calls `/c/Users/<you>`. Don't rely on `~`, which points to
 a different folder in Git Bash than in WSL.
 
-The server is up once the last line of `docker logs pensum` says that Pensum `serves the store`. It listens on
+`run.sh` waits for Docker to report `healthy` once the store is open and the model is loaded. The server listens on
 `http://127.0.0.1:8770/mcp`, and the installer registers it with Claude Code, Codex and Antigravity. Run the installer
 from the clone, on the system where the agents run (in Git Bash on Windows), with Python 3.11 or newer. To preview the
 changes without making them, use `show` instead of `put`.
@@ -241,10 +241,9 @@ Items can depend on items in other projects.
 
 ## Who is calling
 
-Every request needs one of the two tokens, or it gets a 401. The token in `token.txt` gives a caller full access, while
-the one in `read-only-token.txt` allows only `next`, `read` and `find`. The 401 is the same at every address, on
-purpose: whoever has no token learns nothing except that the server is up. A monitor can therefore take the 401 as its
-sign of life, and needs no token for that.
+`GET /health` needs no token. It returns `ok` when the server is ready and reveals no store contents.
+Every MCP call and caller note needs one of the two tokens or gets a 401. The token in `token.txt` gives a caller full access,
+while the one in `read-only-token.txt` allows only `next`, `read` and `find`.
 
 For every change, the server also records who made it: the runner (the program the agent runs in), the model and the
 conversation. This is the author of the change. It lets `next` show agents their own items and any replies to them, and

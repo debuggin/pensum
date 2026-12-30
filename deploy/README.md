@@ -49,7 +49,10 @@ store yourself, [back it up](#back-up) and open the backup, which is an ordinary
 program. That way you never touch the file the server is working with.
 
 The two tokens can be any two different secrets; the [main README](../README.md#getting-started) shows how to generate
-them and start the server for the first time. Once it is up, the last line of `docker logs pensum` is
+them and start the server for the first time. `run.sh` waits for Docker to report `healthy`. Docker asks `/health`
+inside the container and allows ten minutes for startup. A failed check changes the status without restarting the server.
+If startup fails, the server gives the check time to record which component failed before exiting.
+See `docker logs pensum` for details. A successful start logs
 `Pensum <version> serves the store /data/pensum.db on http://0.0.0.0:8770/mcp`. That is the address inside the
 container.
 
@@ -186,7 +189,7 @@ Nothing here runs backups on a schedule; use whatever scheduler your host has. G
 your clone, so that you can move or delete the clone afterwards. As root, in this folder:
 
 ```sh
-install -D -m 644 -t /usr/local/lib/pensum-backup backup.sh pensum_backup.py python.sh restore.sh retention.sh verify.sh
+install -D -m 644 -t /usr/local/lib/pensum-backup backup.sh pensum_backup.py python.sh restore.sh retention.sh verify.sh wait.sh
 ```
 
 The command to schedule, as a user who is allowed to use Docker, is then:

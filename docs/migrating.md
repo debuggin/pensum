@@ -506,15 +506,14 @@ mkdir -p tokens
 for t in full read; do [ -s tokens/$t.txt ] || openssl rand -hex 32 > tokens/$t.txt; done
 docker run -d --name pensum-fill -p 127.0.0.1:18770:8770 -v "$PV":/data \
   -e PENSUM_TOKEN="$(cat tokens/full.txt)" -e PENSUM_READ_ONLY_TOKEN="$(cat tokens/read.txt)" "$PENSUM"
-answers() { [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:18770/mcp)" = 401 ]; }
-for n in $(seq 60); do answers && break; sleep 1; done
-answers && docker inspect -f '{{.Name}} is up on {{range .Mounts}}{{.Name}}{{end}}' pensum-fill
+sh pensum/deploy/wait.sh pensum-fill &&
+  docker inspect -f '{{.Name}} is up on {{range .Mounts}}{{.Name}}{{end}}' pensum-fill
 ```
 
 The last command must print a line with the volume you chose. If it names another volume, the container of an earlier
 trial is still running and the new one wasn't started: run `docker rm -f pensum-fill`, which leaves the volume alone,
-and then the block again. If it prints nothing, check `docker logs pensum-fill`. Repeat the last three lines whenever
-you restart the server, and put a time limit on every wait in your own scripts as well.
+and then the block again. If startup fails, check `docker logs pensum-fill`. Repeat the last two lines whenever
+you restart the server.
 
 Each tool call is a single HTTP request to `http://127.0.0.1:18770/mcp`:
 
