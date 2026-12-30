@@ -546,7 +546,8 @@ nothing but an agent's name, put it in `Pensum-Conversation` and set the other t
 3. Call `add` for all other items, from oldest to newest, with `kind`, `title`, `priority`, `belongs_to`, `memories` and
    the fields for that kind.
 4. Once all items exist, call `change` to set `depends_on` where needed, and to replace the `{{...}}` placeholders with
-   real IDs. Send the complete text of each field you change.
+   real IDs. Replace one passage per call. Give the passage exactly as it stands in `old` and the replacement in `new`.
+   Include enough surrounding text for the passage to occur only once in the item.
 5. Call `comment` for each comment, using its author's headers and with real IDs in place of any placeholders. Load the
    comments of an item from oldest to newest, because Pensum always shows them in the order in which they were added.
 

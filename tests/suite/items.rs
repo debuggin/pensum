@@ -65,7 +65,7 @@ fn a_brief_shows_all_there_is_to_know_and_claiming_gives_the_same() {
     caller.ok("comment", json!({ "id": task, "text": "it rains" }));
     caller.ok(
         "change",
-        json!({ "id": task, "description": "blue", "reason": "red is out" }),
+        json!({ "id": task, "old": "red", "new": "blue", "reason": "red is out" }),
     );
     let brief = caller.ok("read", json!({ "id": task }));
     for part in [
@@ -182,7 +182,11 @@ fn everybody_puts_right_what_another_holds_and_is_told_who_that_is() {
     let other = agent("model-1", "talk-2");
     let holder = "somewhere/model-1/talk-1";
     let told = caller
-        .call_as(&other, "change", json!({ "id": task, "title": "v" }))
+        .call_as(
+            &other,
+            "change",
+            json!({ "id": task, "old": "t", "new": "v" }),
+        )
         .unwrap();
     assert!(told.contains(&format!("{holder} has claimed it")), "{told}");
     let told = caller
@@ -285,7 +289,7 @@ fn a_change_to_what_it_is_already_leaves_no_trace() {
         &epic,
         json!({ "acceptance": "d", "memories": ["m"] }),
     );
-    let args = json!({ "id": task, "state": "open", "title": "t", "acceptance": "d", "memories": ["m"], "belongs_to": epic });
+    let args = json!({ "id": task, "state": "open", "old": "d", "new": "d", "memories": ["m"], "belongs_to": epic });
     let before = caller.history(&task);
     let same = caller.ok("change", args);
     assert!(same.contains("nothing changed"), "{same}");
@@ -341,7 +345,7 @@ fn lists_and_links_are_added_to_and_one_argument_takes_away() {
     // What is not there is told, and nothing else of the call is done.
     let told = caller.refused(
         "change",
-        json!({ "id": task, "title": "x", "remove": ["m-two", "m-three", a] }),
+        json!({ "id": task, "old": "t", "new": "x", "remove": ["m-two", "m-three", a] }),
     );
     assert!(
         told.contains("'m-three'") && told.contains(&format!("'{a}'")),

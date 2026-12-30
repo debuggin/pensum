@@ -140,23 +140,27 @@ fn a_change_that_takes_away_what_is_needed_is_refused_whole() {
         for field in fields {
             let (without, instead) = if field == "memories" {
                 (
-                    json!({ "remove": ["m"] }),
+                    json!({ "remove": ["m"], "old": "x", "new": "y" }),
                     json!({ "remove": ["m"], "memories": ["n"] }),
                 )
             } else {
-                (json!({ field: "" }), json!({ field: "other" }))
+                let old = &caller.get(&item)[field];
+                (
+                    json!({ "old": old, "new": "", "memories": ["n"] }),
+                    json!({ "old": old, "new": "other" }),
+                )
             };
             let with = |mut args: Value| {
                 args["id"] = json!(item);
                 args
             };
-            let mut args = with(without);
-            args["title"] = json!("y");
-            let told = caller.refused("change", args);
+            let before = caller.get(&item);
+            let told = caller.refused("change", with(without));
             assert!(
                 told.contains(&format!("{item} cannot be left so; missing:\n- {field}")),
                 "{told}"
             );
+            assert_eq!(caller.get(&item), before);
             caller.ok("change", with(instead));
         }
         assert_eq!(caller.get(&item)["title"], "x");
@@ -268,7 +272,7 @@ fn closing_needs_a_reason_and_nothing_else() {
         caller.close(&item);
         assert_eq!(caller.get(&item)["reason"], "not needed");
         // The reason stays with it when something else changes.
-        caller.ok("change", json!({ "id": item, "title": "y" }));
+        caller.ok("change", json!({ "id": item, "old": "x", "new": "y" }));
     }
 }
 

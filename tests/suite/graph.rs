@@ -130,7 +130,7 @@ fn nobody_gives_an_epic_a_priority_and_who_tries_is_told_the_right_call() {
     let change = |priority: i64| {
         caller.refused(
             "change",
-            json!({ "id": e, "priority": priority, "title": "new" }),
+            json!({ "id": e, "priority": priority, "old": "e", "new": "new" }),
         )
     };
     let unchanged = "Nothing was changed. To put it right: change again without priority. ";
@@ -156,7 +156,7 @@ fn nobody_gives_an_epic_a_priority_and_who_tries_is_told_the_right_call() {
     assert!(caller.ok("read", json!({ "id": e })).contains(&task));
     caller.ok("change", json!({ "id": task, "priority": 1 }));
     assert_eq!(of_epic(&caller, &e), (Some(1), Some(task)));
-    caller.ok("change", json!({ "id": e, "title": "new" }));
+    caller.ok("change", json!({ "id": e, "old": "e", "new": "new" }));
 }
 
 #[test]

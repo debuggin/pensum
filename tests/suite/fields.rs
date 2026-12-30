@@ -122,11 +122,9 @@ fn every_field_is_stored_read_changed_found_and_taken_away() {
             let name = format!("{kind}.{field}");
             let (first, second) = (format!("first{number}"), format!("second{number}"));
             let item = caller.make(kind, "x", &epic);
-            let change =
-                |text: &str| caller.ok("change", json!({ "id": item, field.as_str(): text }));
-            change(&first);
+            caller.ok("change", json!({ "id": item, field.as_str(): first }));
             assert_eq!(caller.get(&item)[field], json!(first), "{name}");
-            change(&second);
+            caller.ok("change", json!({ "id": item, "old": first, "new": second }));
             assert_eq!(caller.get(&item)[field], json!(second), "{name}");
             let shown = caller.ok("read", json!({ "id": item }));
             assert!(
@@ -136,7 +134,7 @@ fn every_field_is_stored_read_changed_found_and_taken_away() {
             let find = |word: &str| caller.titles(json!({ "questions": [word] }));
             assert_eq!(find(&second), ["x"], "{name}");
             assert_eq!(find(&first), Vec::<String>::new(), "{name}");
-            change("");
+            caller.ok("change", json!({ "id": item, "old": second, "new": "" }));
             assert!(caller.get(&item).get(field).is_none(), "{name}");
             let last = caller.history(&item).pop().unwrap();
             assert_eq!(
@@ -146,6 +144,32 @@ fn every_field_is_stored_read_changed_found_and_taken_away() {
         }
     }
     assert_eq!(number, 11);
+}
+
+#[test]
+fn a_whole_text_is_taken_only_for_an_empty_field() {
+    let caller = Caller::new();
+    let epic = caller.make("epic", "e", "Alpha");
+    let task = caller.make("task", "t", &epic);
+    caller.ok("change", json!({ "id": task, "description": "first" }));
+    assert_eq!(caller.get(&task)["description"], "first");
+
+    let all = || (caller.get(&task), caller.history(&task));
+    let before = all();
+    for (field, text) in [
+        ("description", "second"),
+        ("description", ""),
+        ("description", "first"),
+        ("title", "another"),
+    ] {
+        let args = json!({ "id": task, "priority": 1, "acceptance": "new", field: text });
+        let told = caller.refused("change", args);
+        assert!(
+            told.contains(field) && told.contains("old and new"),
+            "{told}"
+        );
+        assert_eq!(all(), before);
+    }
 }
 
 #[test]
@@ -232,7 +256,10 @@ fn an_argument_of_the_wrong_type_or_name_is_refused_with_what_is_right() {
             json!({ "id": caller.make("task", "t", &epic), "priority": 7 }),
             "priority: there is no 7. 0: ",
         ),
-        (json!({ "id": epic, "title": "two\nlines" }), "one line"),
+        (
+            json!({ "id": epic, "old": "e", "new": "two\nlines" }),
+            "one line",
+        ),
         (json!({ "title": "x" }), "id is missing"),
     ] {
         let told = caller.refused("change", args);

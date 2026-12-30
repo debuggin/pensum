@@ -134,7 +134,10 @@ fn find_looks_for_any_of_the_words_in_titles_texts_and_comments() {
     let found = caller.ok("find", json!({ "questions": ["lantern broken"] }));
     assert_eq!(titles(&found), ["crane"]);
     assert!(found.contains("| the lantern is broken"), "{found}");
-    caller.ok("change", json!({ "id": task, "title": "winch" }));
+    caller.ok(
+        "change",
+        json!({ "id": task, "old": "crane", "new": "winch" }),
+    );
     assert_eq!(find("crane"), Vec::<String>::new());
     assert_eq!(find("winch"), ["winch"]);
     // Each question by itself; what was found before is only named.

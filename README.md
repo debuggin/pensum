@@ -227,7 +227,7 @@ short file in your repository and name that file.
 | `add` | Creates an item or a project, and shows existing items it may duplicate |
 | `claim` | Takes an item and shows it in full, or gives it back with a note on where it stands |
 | `comment` | Adds a comment to an item; whoever holds it, created it or commented on it sees that in `next`, as long as the item isn't finished |
-| `change` | Changes any field or link of an item, or a single passage of a text or a comment, and removes comments |
+| `change` | Takes a whole text only for an empty field, replaces one passage of a text or comment with `old` and `new`, changes other fields and links, and removes comments |
 | `complete` | Finishes an item whose work is done, with the proof |
 | `close` | Finishes an item that is not needed, with the reason |
 

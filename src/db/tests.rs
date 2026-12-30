@@ -100,7 +100,7 @@ pub(super) fn asked() -> Database {
     change(json!({ "id": one, "old": "green", "new": "blue" }));
     change(json!({ "id": one, "remove": ["c-3"] }));
     change(
-        json!({ "id": one, "title": "new", "priority": 1, "belongs_to": third, "reason": "why", "memories": ["n"] }),
+        json!({ "id": one, "old": "one", "new": "new", "priority": 1, "belongs_to": third, "reason": "why", "memories": ["n"] }),
     );
     change(json!({ "id": one, "old": "a", "new": "b", "remove": ["n"], "belongs_to": first }));
     ask(
@@ -245,7 +245,7 @@ fn one_item_does_not_cost_more_among_many() {
         ask(&db, "change", json!({ "id": id, "state": "open" }));
         let calls = [
             ("read", json!({ "id": id })),
-            ("change", json!({ "id": id, "title": "newer" })),
+            ("change", json!({ "id": id, "old": "new", "new": "newer" })),
             ("comment", json!({ "id": id, "text": "so" })),
             ("change", json!({ "id": id, "old": "so", "new": "thus" })),
             ("change", json!({ "id": id, "remove": ["c-4"] })),

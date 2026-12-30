@@ -173,6 +173,7 @@ pub fn change(db: &Database, author: &Author, args: &Value) -> Result<String> {
         needed_by: get_strings(args, &config.links.order.back),
         memories: get_strings(args, "memories"),
         fields: fields(config, args),
+        fill_only: true,
         remove: get_strings(args, "remove"),
         passage,
         state: get_string(args, "state"),

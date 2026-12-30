@@ -270,7 +270,7 @@ pub fn all(config: &Config) -> Vec<Tool> {
         tool(
             "change",
             false,
-            "Changes any field, link or comment of an item; give only what changes. A text takes the place of the old one, or give old and new to change one passage, also of a comment. What you give for links, memories and lists is added; remove=[ids] takes away, also a comment, by the name that read shows. read with old_texts shows what stood there before.",
+            "Changes any field, link or comment of an item; give only what changes. Give a whole text only for an empty field. Give old and new to replace one passage of a text or comment. What you give for links, memories and lists is added; remove=[ids] takes away, also a comment, by the name that read shows. read with old_texts shows what stood there before.",
             change,
             &["id"],
         ),

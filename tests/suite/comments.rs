@@ -122,7 +122,7 @@ fn what_is_unclear_in_comments_is_refused_and_nothing_is_changed() {
     let before = all();
     let refused = |more: Value| {
         // What would be right in the same call is not done either.
-        let mut args = json!({ "id": task, "title": "x", "remove": [second] });
+        let mut args = json!({ "id": task, "priority": 1, "remove": [second] });
         args.as_object_mut()
             .unwrap()
             .extend(more.as_object().unwrap().clone());
@@ -257,7 +257,7 @@ fn an_item_is_read_and_claimed_as_it_is_now_and_its_changes_come_when_asked_for(
     caller.ok("change", args);
     caller.ok(
         "change",
-        json!({ "id": task, "description": "Paint the gate." }),
+        json!({ "id": task, "old": "Paint the door.", "new": "Paint the gate." }),
     );
     let read = caller.ok("read", json!({ "id": task }));
     let claimed = caller.ok("claim", json!({ "id": task }));

@@ -30,8 +30,7 @@ pub struct NewItem {
     pub fields: Vec<(String, String)>,
 }
 
-/// What changes in an item. What is not given stays as it is. Lists and links are added to; an empty text takes a field
-/// away.
+/// What changes in an item. What is not given stays as it is. Lists and links are added to.
 #[derive(Debug, Default)]
 pub struct ItemChange {
     pub title: Option<String>,
@@ -43,6 +42,8 @@ pub struct ItemChange {
     pub needed_by: Vec<String>,
     pub memories: Vec<String>,
     pub fields: Vec<(String, String)>,
+    /// The change tool takes whole texts only for empty fields.
+    pub fill_only: bool,
     /// What goes from its links, its memories, its fields that are lists and its comments.
     pub remove: Vec<String>,
     /// A passage of its texts or comments, and what stands there instead.
@@ -236,7 +237,7 @@ impl Change<'_> {
             return Err(ToolError::invalid_value(
                 "remove",
                 format!(
-                    "{} is none of the links, memories, commits and comments of {}{why}. A text goes when it is given empty",
+                    "{} is none of the links, memories, commits and comments of {}{why}. To take a text away, give it as old and leave new empty",
                     unknown.join(", "),
                     item.id
                 ),
@@ -601,6 +602,23 @@ impl Database {
             let entries = self.entries(item.number)?;
             let names = wanted.fields.iter().map(|(field, _)| field.as_str());
             change.config.check_fields(&item.kind, names)?;
+            if wanted.fill_only {
+                let occupied = |field: &str| {
+                    ToolError::invalid_value(
+                        field,
+                        "this field already holds text. Give old and new to replace one passage",
+                    )
+                };
+                if wanted.title.is_some() && !item.title.is_empty() {
+                    return Err(occupied(TITLE).into());
+                }
+                let fields = &self.config.kind(&item.kind)?.fields;
+                for (field, _) in &wanted.fields {
+                    if !fields[field].list && self.field(item.number, field)?.is_some() {
+                        return Err(occupied(field).into());
+                    }
+                }
+            }
             change.check_texts(&item.kind, &wanted.fields)?;
             if let Some(title) = &wanted.title {
                 change.set_title(&item, title)?;

@@ -148,8 +148,11 @@ fn every_change_bears_its_author() {
     let kim = Author::Person {
         person: "Kim".into(),
     };
-    for (author, title) in [(&agent("model-2", "talk-9"), "by two"), (&kim, "by kim")] {
-        let args = json!({ "id": epic, "title": title });
+    for (author, old, new) in [
+        (&agent("model-2", "talk-9"), "e", "by two"),
+        (&kim, "by two", "by kim"),
+    ] {
+        let args = json!({ "id": epic, "old": old, "new": new });
         caller.call_as(author, "change", args).unwrap();
     }
     let history = caller.history(&epic);
