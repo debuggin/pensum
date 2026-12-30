@@ -1,6 +1,6 @@
 //! Projects, epics to any depth, and the memories that hold for what stands in them.
 
-use crate::common::{Caller, titles};
+use crate::common::{Caller, agent, titles};
 use pensum::types::Author;
 use serde_json::{Value, json};
 
@@ -221,7 +221,7 @@ fn two_projects_show_nothing_of_each_other() {
             model: "m".into(),
             conversation: "c".into(),
         };
-        let told = caller.call_as(&author, "next", json!({})).unwrap_err();
+        let told = caller.call_as(&author, "next", json!({})).unwrap();
         assert!(
             told.contains("Alpha or Beta. ") && told.contains(set),
             "{told}"
@@ -229,12 +229,14 @@ fn two_projects_show_nothing_of_each_other() {
         assert!(!told.contains(".mcp.json"), "{told}");
     }
     // It is never guessed.
+    let told = caller.ok("next", json!({}));
+    assert!(titles(&told).is_empty(), "{told}");
+    assert!(
+        told.contains("Alpha or Beta") && told.contains(".mcp.json"),
+        "{told}"
+    );
+    assert_eq!(caller.refused("find", json!({})), told);
     for tool in ["find", "next"] {
-        let told = caller.refused(tool, json!({}));
-        assert!(
-            told.contains("Alpha or Beta") && told.contains(".mcp.json"),
-            "{told}"
-        );
         let told = caller.call_from(Some("Gamma"), &caller.author, tool, json!({}));
         let told = told.unwrap_err();
         assert!(
@@ -242,6 +244,29 @@ fn two_projects_show_nothing_of_each_other() {
             "{told}"
         );
     }
+}
+
+#[test]
+fn who_names_no_project_is_shown_its_own_of_every_project() {
+    let caller = Caller::new();
+    caller.project("Beta");
+    let [a, b] = ["Alpha", "Beta"].map(|project| {
+        let epic = caller.make("epic", "e", project);
+        let task = caller.make("task", &format!("of {project}"), &epic);
+        caller.ok("claim", json!({ "id": task }));
+        task
+    });
+    let told = caller.ok("next", json!({}));
+    let (own, rest) = told.split_once("\n\n").unwrap();
+    assert!(
+        own.starts_with("Yours:\n") && own.contains(&a) && own.contains(&b),
+        "{told}"
+    );
+    assert!(rest.contains("Alpha or Beta"), "{told}");
+    // Another holds nothing, and is told nothing of what these are.
+    let other = agent("model-1", "talk-2");
+    let told = caller.call_as(&other, "next", json!({})).unwrap();
+    assert!(!told.contains("Yours"), "{told}");
 }
 
 #[test]
@@ -395,16 +420,13 @@ fn a_link_across_projects_orders_the_work_and_carries_the_urgency() {
 fn a_project_is_made_read_and_changed_like_an_item() {
     let caller = Caller::with("");
     // Without any project nobody is shown an empty list of them.
+    let none = "There is no project yet. add(kind=\"project\", title=\"...\") makes one";
+    assert_eq!(caller.ok("next", json!({})), none);
     for (tool, args) in [
-        ("next", json!({})),
         ("find", json!({ "project": "Alpha" })),
         ("find", json!({ "memory": "m", "project": "Alpha" })),
     ] {
-        let told = caller.refused(tool, args);
-        assert_eq!(
-            told,
-            "There is no project yet. add(kind=\"project\", title=\"...\") makes one"
-        );
+        assert_eq!(caller.refused(tool, args), none);
     }
     let told = caller.refused("add", json!({ "kind": "epic", "title": "x" }));
     assert!(

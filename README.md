@@ -191,7 +191,7 @@ short file in your repository and name that file.
 
 | Tool | What it does |
 |---|---|
-| `next` | Shows the items the caller has claimed and those in which somebody else had the last word, then what can start, most urgent first |
+| `next` | Shows the caller's own items across all projects, then what can start in one project, most urgent first |
 | `read` | Shows one item in full as it is now, with its history if asked, or the contents of a project |
 | `find` | Searches items by meaning and by words, with several questions at once if needed, or lists them by state, kind or memory |
 | `add` | Creates an item or a project, and shows existing items it may duplicate |
@@ -208,11 +208,17 @@ what the priorities mean, all based on the settings.
 ## Projects
 
 One server can hold any number of projects. A project is the top level that epics belong to; it isn't an item, so it has
-no priority or state. To create one, call `add` with the kind `project` and the project's name as the title. As soon as
-there is more than one, `next` and `find` need to know which one is meant: the call names it in `project`, or the client
-sets it once in the `Project` header. Only a `find` for the items that name a `memory` searches all projects unless the
-call itself names one. The other tools don't need a project, because the items they are given belong to one already. For
-Claude Code, the header goes into the `.mcp.json` file in the project's folder:
+no priority or state. To create one, call `add` with the kind `project` and the project's name as the title.
+
+`next` first shows your claimed items and any replies across all projects. To see what can start in a particular project,
+name it in the call's `project` argument or set it once in the client's `Project` header. The argument takes precedence.
+If neither names a project and the store holds just one, `next` uses it. If there are several, it asks which one you
+mean after showing your own items. If there are none, it tells you how to create one.
+
+With several projects, `find` needs a project except when you search by `memory`. That search covers all projects
+unless the call itself names one. The other tools work from the items you give them.
+
+For Claude Code, the header goes into the `.mcp.json` file in the project's folder:
 
 ```json
 { "mcpServers": { "pensum": { "type": "http", "url": "http://127.0.0.1:8770/mcp",
@@ -229,7 +235,7 @@ projects you have marked as trusted:
 Project = "harbour"
 ```
 
-Antigravity has no such file for a single folder, so there each call of `next` and `find` names the project.
+Antigravity has no such file for a single folder, so name the project in the call when you need it.
 
 Items can depend on items in other projects.
 

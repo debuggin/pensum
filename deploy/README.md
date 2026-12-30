@@ -134,8 +134,8 @@ The three agents don't offer hooks the same possibilities:
 | Where to set the project | `.mcp.json` | `.codex/config.toml` | nowhere for one folder, so it is told to name the project in each call of `next` and `find` |
 | The notice before it starts another agent | yes | no, Codex encrypts the instructions | no, a hook there can only allow or refuse |
 
-In Claude Code and Codex, the news at a message is shown only in folders whose project is set. If the store holds more than
-one project, the same goes for the items after a compaction.
+In Claude Code and Codex, the news at a message is shown only in folders whose project is set. After a compaction,
+all three agents see their own items across all projects, even in a folder with no project set.
 
 A session started with `claude -p`, `codex exec` or `agy -p` counts as started by another agent. The hooks were tried with
 Codex and Antigravity on Windows, not yet on Linux or macOS.

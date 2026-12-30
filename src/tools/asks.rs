@@ -2,6 +2,7 @@
 
 use super::{Caller, get_number, get_string, get_strings, require_string, show};
 use crate::db::{Database, ListQuery, ProjectView};
+use crate::error::ToolError;
 use crate::meaning::Near;
 use crate::types::Author;
 use anyhow::Result;
@@ -48,7 +49,9 @@ fn meant(db: &Database, caller: &Caller, named: Option<String>) -> Result<String
 }
 
 pub fn next(db: &Database, caller: &Caller, args: &Value) -> Result<String> {
-    let project = meant(db, caller, get_string(args, "project"))?;
+    let named = get_string(args, "project");
+    let nobody_named_one = named.is_none() && caller.project.is_none();
+    let project = meant(db, caller, named);
     let mut answer = Vec::new();
     if let Ok(author) = &caller.author {
         let mine = db.mine(author)?;
@@ -64,6 +67,14 @@ pub fn next(db: &Database, caller: &Caller, args: &Value) -> Result<String> {
             answer.push(String::new());
         }
     }
+    // Only the list of work that can start needs a project.
+    let project = match project {
+        Err(e) if nobody_named_one && e.is::<ToolError>() => {
+            answer.push(e.to_string());
+            return Ok(answer.join("\n"));
+        }
+        project => project?,
+    };
     let starts = db.next(&project, limit(args, WORK))?;
     if starts.total == 0 {
         answer.push(format!("Nothing in {project} can start now."));

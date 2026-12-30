@@ -189,7 +189,7 @@ pub fn all(config: &Config) -> Vec<Tool> {
         tool(
             "next",
             true,
-            "What should be done now, the most urgent first, each with why. Before that what of yours lies: claimed and left, given back, or with something new said about it.",
+            "First your own items across all projects, claimed, given back or with news. Then what can start in one project, most urgent first, each with why. If several projects exist and none is set or named, it asks which one after showing yours.",
             vec![("limit", number("How many (10)")), ("project", project())],
             &[],
         ),

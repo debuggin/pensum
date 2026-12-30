@@ -769,8 +769,9 @@ deleted. For each file:
 - Remove permissions, deny rules and hooks that belong to the old tool. Delete a hook script only after nothing refers
   to it any more, and delete a settings or instruction file if nothing is left in it.
 
-**Set the project of every folder.** Use the list you made at the beginning. Without it, agents have to name the project
-in every call of `next` and `find` as soon as Pensum holds more than one. [Projects](../README.md#projects) shows the
+**Set the project of every folder.** Use the list you made at the beginning. If Pensum holds several projects and the
+folder names none, `next` shows the agent its own items across projects and asks which project to list work for.
+`find` needs a project unless the agent searches by `memory`. [Projects](../README.md#projects) shows the
 entry for Claude Code's `.mcp.json` and for Codex's `.codex/config.toml`, and says what Antigravity needs instead. For
 any other client, set the `Project` header if it can do that for a single folder. Otherwise, put the project's name in
 the folder's instruction file.
