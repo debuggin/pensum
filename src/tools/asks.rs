@@ -16,8 +16,6 @@ const OWN: usize = 5;
 /// How many answers find gives to each question, and how many items without one.
 const ANSWERS: usize = 5;
 const LISTED: usize = 20;
-/// How many items of any state add names that are near the new one.
-const NEAREST: usize = 3;
 
 fn limit(args: &Value, usual: usize) -> usize {
     get_number(args, "limit").map_or(usual, |limit| limit.max(1) as usize)
@@ -211,68 +209,21 @@ pub fn find(db: &Database, caller: &Caller, args: &Value, near: &[Near]) -> Resu
     Ok(answer.join("\n"))
 }
 
-/// Shows the item nearest to one that was just made, and how one of the two is left when they are the same. That no number
-/// tells for sure, but who sees the text of the other judges it well. So the nearest is always shown.
+/// Shows the nearest unfinished item for comparison with the one just made.
 pub fn nearest(db: &Database, item: i64, near: &[(f32, i64)]) -> Result<String> {
-    let found = db.nearest(item, near, NEAREST)?;
-    let mut lines = Vec::new();
-    if let Some(first) = found.unfinished {
-        let both = db.listed(&[first, item])?;
-        let [old, new] = &both[..] else {
-            anyhow::bail!("an item is gone");
-        };
-        let (old_id, new_id) = (&old.item.id, &new.item.id);
-        let sure = if found.stands_out {
-            "have probably"
-        } else {
-            "may have"
-        };
-        lines.push(format!(
-            "\nYou {sure} made a duplicate of {old_id}, which says:"
-        ));
-        lines.push(show::shortly(db, old)?);
-        // Only then would closing the new one lose something about the priority.
-        let urgent = match (new.item.priority, old.item.priority) {
-            (Some(new), Some(old)) if new < old => {
-                format!(
-                    "; it is P{old} and yours P{new}, so also priority={new} if that is right for both"
-                )
-            }
-            _ => String::new(),
-        };
-        // What organises others has a purpose and no work or priority of its own, so other words are true of it.
-        let config = db.config();
-        lines.push(if config.kind(&new.item.kind)?.organises() {
-            let place = &config.links.place.name;
-            format!(
-                "\nIt is one when both are for the same purpose; also when yours is wider or tells it from another side. \
-                 One that is for a part of the other's purpose is another: change(id=\"{new_id}\", {place}=\"{old_id}\") \
-                 puts it there. If it is one, leave one of the two, now:\n\
-                 1. change(id=\"{old_id}\", ...) puts into it what only yours says, and widens its title where it is too \
-                 narrow.\n\
-                 2. close(id=\"{new_id}\", reason=\"the same as {old_id}\")\n\
-                 Two for one purpose split what belongs together, and nobody finds all of it in either."
-            )
-        } else {
-            format!(
-            "\nIt is one when one cure, or one piece of work, would settle both; also when yours is wider, more urgent, or \
-             tells it from another side. Two different things that go wrong in the same place are two. If it is one, leave \
-             one of the two, now:\n\
-             1. change(id=\"{old_id}\", ...) puts into it what only yours says, and widens its title where it is too narrow{urgent}.\n\
-             2. close(id=\"{new_id}\", reason=\"the same as {old_id}\")\n\
-             A comment on each leaves two, and two agents do the work. A cause that nobody knows yet is looked for in the \
-             one item. What may remain when it is done becomes an item when somebody finds it.\n\
-             Yours stays only if it is known already that it needs a cure of its own; that it might is no reason for two."
-        )
-        });
-    }
-    let others = found.all.into_iter();
-    let others: Vec<i64> = others.filter(|o| Some(*o) != found.unfinished).collect();
-    if !others.is_empty() {
-        lines.push("\nAlso near to it:".to_string());
-        for listed in db.listed(&others)? {
-            lines.push(show::listed(db, &listed)?);
-        }
-    }
-    Ok(lines.iter().map(|line| format!("\n{line}")).collect())
+    let Some(first) = db.nearest(item, near)? else {
+        return Ok(String::new());
+    };
+    let both = db.listed(&[first, item])?;
+    let [old, new] = &both[..] else {
+        anyhow::bail!("an item is gone");
+    };
+    Ok(format!(
+        "\n\nItem {} appears to be similar to this other item {}. Examine them. \
+         If they are the same piece of work, put what only one says into the other and close it; \
+         otherwise no action is needed.\n{}",
+        new.item.id,
+        old.item.id,
+        show::shortly(db, old)?
+    ))
 }

@@ -133,7 +133,7 @@ pub(super) fn asked() -> Database {
     for item in db.unread(2).unwrap() {
         db.keep_vector(&item, &vec![1.0; 8]).unwrap();
     }
-    db.nearest(newest, &[(0.5, 1), (0.4, 2)], 1).unwrap();
+    db.nearest(newest, &[(0.5, 1), (0.4, 2)]).unwrap();
     db
 }
 

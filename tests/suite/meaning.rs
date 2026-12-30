@@ -151,87 +151,55 @@ async fn an_item_is_found_in_quite_other_words() {
     assert!(found.contains("nothing is like this"), "{found}");
 }
 
+fn hint(new: &str, old: &str) -> String {
+    format!(
+        "Item {new} appears to be similar to this other item {old}. Examine them. \
+         If they are the same piece of work, put what only one says into the other and close it; \
+         otherwise no action is needed."
+    )
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_second_epic_for_one_purpose_is_told_nothing_of_work_or_priority() {
+async fn add_shows_only_the_hint_and_the_other_epic() {
     let server = server(&path("second-epic"), &Model::new(MANY)).await;
     let first = server.alpha().await;
     let again = json!({ "kind": "epic", "title": "port", "belongs_to": "Alpha" });
     let told = server.call("one", "add", again).await.unwrap();
-    let new = id(&told);
-    assert!(
-        told.contains(&format!("made a duplicate of {first}"))
-            && told.contains("both are for the same purpose")
-            && !told.contains("priority"),
-        "{told}"
+    assert_eq!(
+        told.split_once("\n\n").unwrap().1,
+        format!("{}\n{first} epic, open: harbour", hint(&id(&told), &first))
     );
-    // The calls it names are taken.
-    let inside = json!({ "id": new, "belongs_to": first });
-    server.call("one", "change", inside).await.unwrap();
-    let close = json!({ "id": new, "reason": format!("the same as {first}") });
-    server.call("one", "close", close).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn add_shows_a_probable_duplicate_and_how_one_is_left() {
+async fn add_shows_only_the_hint_and_the_nearest_unfinished_task() {
     let server = server(&path("second"), &Model::new(MANY)).await;
     let epic = server.alpha().await;
     let late = json!({ "kind": "task", "title": "the boat is late", "priority": 1, "belongs_to": epic,
         "description": "Nobody at the pier hears of it. ".repeat(100) });
     let first = server.call("one", "add", late).await.unwrap();
-    // Nothing else is there but what it stands in.
     assert_eq!(first.lines().count(), 1, "{first}");
     let first = id(&first);
     let lamp = server.task("one", "a lantern", &epic).await;
-    assert!(
-        !lamp.contains("probably"),
-        "one alone does not stand out: {lamp}"
-    );
-
-    // Its own earlier ones count too.
-    for who in ["one", "two"] {
-        let second = server.task(who, "an overdue ship", &epic).await;
+    for (who, priority) in [("one", 1), ("two", 0)] {
+        let task = json!({ "kind": "task", "title": "an overdue ship", "priority": priority, "belongs_to": epic });
+        let second = server.call(who, "add", task).await.unwrap();
         let new = id(&second);
-        for part in [
-            &format!(
-                "You have probably made a duplicate of {first}, which says:\n{first} task, open, P1"
-            ),
-            "Nobody at the pier hears of it.",
-            "(read shows the rest)",
-            &format!("change(id=\"{first}\", ...)"),
-            &format!("close(id=\"{new}\", reason=\"the same as {first}\")"),
-        ] {
-            assert!(second.contains(part), "{part} is not in {second}");
-        }
-        assert!(second.len() < 3000, "{second}");
-        assert!(!second.contains("yours P"), "it is as urgent: {second}");
-        let close = json!({ "id": new, "reason": format!("the same as {first}") });
+        let (message, other) = second
+            .split_once("\n\n")
+            .unwrap()
+            .1
+            .split_once('\n')
+            .unwrap();
+        assert_eq!(message, hint(&new, &first));
+        assert!(other.starts_with(&format!(
+            "{first} task, open, P1: the boat is late\ndescription: Nobody at the pier hears of it."
+        )));
+        assert!(other.ends_with("(read shows the rest)"));
+        assert!(!other.contains(&id(&lamp)));
+        let close = json!({ "id": new, "reason": "the same" });
         server.call(who, "close", close).await.unwrap();
     }
-
-    // Only of a more urgent one is the priority taken over.
-    let urgent =
-        json!({ "kind": "task", "title": "an overdue ship", "priority": 0, "belongs_to": epic });
-    let urgent = server.call("one", "add", urgent).await.unwrap();
-    assert!(
-        urgent.contains("it is P1 and yours P0, so also priority=0 if that is right for both"),
-        "{urgent}"
-    );
-    let close = json!({ "id": id(&urgent), "reason": "the same" });
-    server.call("one", "close", close).await.unwrap();
-
-    // With two that are as near, neither stands out. The closed ones are only named.
-    server.task("one", "a delayed vessel", &epic).await;
-    let third = server.task("two", "late ship", &epic).await;
-    assert!(
-        third.contains("You may have made a duplicate of "),
-        "{third}"
-    );
-    let (_, others) = third.split_once("Also near to it:").unwrap();
-    assert!(others.contains("closed"), "{third}");
-    assert!(
-        !third.contains(&format!("{epic} epic")),
-        "it stands in that: {third}"
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

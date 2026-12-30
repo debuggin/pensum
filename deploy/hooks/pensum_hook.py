@@ -272,9 +272,22 @@ def news(pensum, view):
     told = []
     for item, why in own(pensum):
         who, says, text = why.partition(" says: ")
-        if "given back by " in who or (says and (not words or text.startswith(words))):
-            told.append((item, why))
-    return [f"{excerpt(item)} | {why}" for item, why in told if not in_view(why, view)]
+        returned = "given back by " in who
+        matches = says and (not words or text.startswith(words))
+        if words and returned:
+            # The return stays in next even when a different comment follows it.
+            notice, _, author = who.rpartition("; ") if says else (who, "", "")
+            reply = author + says + text
+            if in_view(f"{excerpt(item)} | {notice}", view) or in_view(f"{item} | {notice}", view):
+                notice = ""
+            if not matches or in_view(reply, view):
+                reply = ""
+            why = "; ".join(filter(None, (notice, reply)))
+        elif not (returned or matches) or in_view(why, view):
+            continue
+        if why:
+            told.append(f"{excerpt(item)} | {why}")
+    return told
 
 
 def started_by_an_agent(event):

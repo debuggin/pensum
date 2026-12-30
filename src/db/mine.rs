@@ -45,8 +45,9 @@ impl Database {
                      MAX(COALESCE((SELECT MAX(at) FROM comments WHERE item = i.number AND author IN (SELECT value FROM json_each(?1))), 0),
                          COALESCE((SELECT MAX(at) FROM history WHERE item = i.number AND author IN (SELECT value FROM json_each(?1))), 0)) AS mine,
                      (SELECT MAX(at) FROM comments WHERE item = i.number AND author NOT IN (SELECT value FROM json_each(?1))) AS said,
-                     (SELECT MAX(at) FROM history WHERE item = i.number AND author NOT IN (SELECT value FROM json_each(?1))
-                         AND what = 'state' AND new = ?2) AS freed
+                     CASE WHEN i.state = ?2 THEN
+                         (SELECT MAX(at) FROM history WHERE item = i.number AND author NOT IN (SELECT value FROM json_each(?1))
+                             AND what = 'state' AND new = ?2) END AS freed
                  FROM own JOIN items i ON i.number = own.n WHERE i.state NOT IN (?3, ?4))
              SELECT number, CASE WHEN said > mine THEN said END, CASE WHEN freed > mine THEN freed END, COALESCE(held, 0)
              FROM last WHERE said > mine OR freed > mine OR held

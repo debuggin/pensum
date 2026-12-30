@@ -171,6 +171,17 @@ class Ordinary(HookTest):
         self.items = [("p-22223 task P1: Bench", "a says: Halfway")]
         self.assertIn("a says: Halfway", self.message())
 
+    def test_return_and_replies_are_separate_news(self):
+        def news(comment):
+            self.items = [("p-22223 task P1: Bench", f"given back by a; b says: {comment}")]
+            return self.run_hook({"hook_event_name": "UserPromptSubmit"}, args=("--news", "Lead?", "Review"))
+
+        self.assertEqual(news("Starting"), "Your tasks, news in pensum:\np-22223 task P1: Bench | given back by a")
+        self.assertEqual(news("Halfway"), "")
+        for reply in ("Lead? Which colour?", "Review ready"):
+            self.assertEqual(news(reply), f"Your tasks, news in pensum:\np-22223 task P1: Bench | b says: {reply}")
+            self.assertEqual(news(reply), "")
+
     def test_five_lines_at_most(self):
         self.items = [(f"p-2222{n} task P1: T", f"a says: {n}") for n in range(2, 9)]
         self.assertEqual(sum(" | " in line for line in self.message().splitlines()), 5)

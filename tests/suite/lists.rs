@@ -261,6 +261,33 @@ fn next_shows_what_of_the_callers_own_lies() {
 }
 
 #[test]
+fn next_stops_saying_given_back_as_soon_as_somebody_claims_it() {
+    let caller = Caller::new();
+    let epic = caller.make("epic", "e", "Alpha");
+    let task = caller.make("task", "t", &epic);
+    later();
+    let claim = |args| caller.call_as(&other(), "claim", args).unwrap();
+    claim(json!({ "id": task }));
+    claim(json!({ "id": task, "give_back": "half done" }));
+    assert!(own(&caller).contains("given back by"));
+    claim(json!({ "id": task }));
+    let shown = own(&caller);
+    assert!(!shown.contains("given back by"), "{shown}");
+    caller
+        .call_as(
+            &other(),
+            "comment",
+            json!({ "id": task, "text": "by when?" }),
+        )
+        .unwrap();
+    let shown = own(&caller);
+    assert!(
+        shown.ends_with("says: by when?") && !shown.contains("given back by"),
+        "{shown}"
+    );
+}
+
+#[test]
 fn next_shows_an_agent_its_own_whatever_model_it_runs_on() {
     let caller = Caller::new();
     let epic = caller.make("epic", "e", "Alpha");
