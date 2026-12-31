@@ -5,15 +5,17 @@ It shows what the agent has to know now and does not have in view, and says noth
 - at a message: the tasks of its own in which somebody else had the last word, or that its folder has no project set;
 - before an order to an agent that names no task: that it names none.
 
-What the agent has in view it takes from the transcript, so it keeps nothing itself. Where pensum is, it takes from the
-settings of the program the agent runs in, where it stands anyway. Whatever goes wrong, the agent works on: the hook says so
-in one line, once, and writes the cause to pensum_hook.log in the settings folder.
+What the agent has in view it takes from the transcript, and records each notice once per compaction under pensum_hook_shown
+in the settings folder so concurrent hooks cannot emit the same notice twice before the transcript catches up. Where pensum
+is, it takes from the settings of the program the agent runs in, where it stands anyway. Whatever goes wrong, the agent works
+on: the hook says so in one line, once, and writes the cause to pensum_hook.log in the settings folder.
 
 Its last argument names the program: codex, antigravity, or nothing for Claude Code. Only in Claude Code it speaks before an
 order: Codex encrypts the order, and Antigravity can't show an agent anything at that moment. Antigravity has one moment for
 the other two: before each question to the model.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -214,12 +216,114 @@ def transcript_of(event):
     return path
 
 
+class Shown:
+    """Lock-free, wait-free claim of notices already shown since the last compaction."""
+
+    def __init__(self, path, offset, head, size, mtime_ns):
+        self.prefix = f"{offset}_{head}_"
+        self.size = size
+        self.mtime_ns = mtime_ns
+        self.folder = (
+            os.path.join(
+                folder_of_settings(),
+                "pensum_hook_shown",
+                hashlib.sha256(os.path.normcase(os.path.realpath(path)).encode("utf-8", "surrogateescape")).hexdigest()[:16],
+            )
+            if path
+            else ""
+        )
+        self.cleaned = False
+
+    def _prune(self):
+        if self.cleaned or not self.folder:
+            return
+        self.cleaned = True
+        try:
+            with os.scandir(self.folder) as entries:
+                for entry in entries:
+                    if not entry.name.startswith(self.prefix):
+                        try:
+                            os.unlink(entry.path)
+                        except OSError:
+                            pass
+        except OSError:
+            pass
+
+    def _create(self, mark):
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+        try:
+            fd = os.open(mark, flags, 0o600)
+        except FileNotFoundError:
+            try:
+                os.makedirs(self.folder, exist_ok=True)
+            except OSError as e:
+                raise NotADirectoryError(str(e)) from None
+            fd = os.open(mark, flags, 0o600)
+        try:
+            os.write(fd, f"{self.size} {self.mtime_ns}\n".encode("ascii"))
+        except OSError:
+            os.close(fd)
+            try:
+                os.unlink(mark)
+            except OSError:
+                pass
+            raise
+        os.close(fd)
+
+    def _replaced(self, mark):
+        """True only when the transcript was rewritten or truncated in place after the earlier mark."""
+        try:
+            with open(mark, "rb") as file:
+                raw = file.read(64)
+        except OSError:
+            return False
+        if not raw.endswith(b"\n"):
+            return False
+        parts = raw.split()
+        if len(parts) != 2:
+            return False
+        try:
+            old_size, old_mtime = int(parts[0]), int(parts[1])
+        except ValueError:
+            return False
+        return self.mtime_ns > old_mtime and self.size <= old_size
+
+    def claim(self, key):
+        """Atomically claims key for this compaction epoch; returns False if another hook already did, or True on I/O errors."""
+        if not self.folder:
+            return True
+        digest = hashlib.sha256(key.encode("utf-8", "surrogateescape")).hexdigest()[:16]
+        mark = os.path.join(self.folder, self.prefix + digest)
+        try:
+            self._create(mark)
+            self._prune()
+            return True
+        except FileExistsError:
+            if not self._replaced(mark):
+                return False
+            try:
+                os.unlink(mark)
+            except OSError:
+                pass
+            try:
+                self._create(mark)
+                self._prune()
+                return True
+            except FileExistsError:
+                return False
+            except OSError:
+                return True
+        except OSError:
+            return True
+
+
 def since_compaction(path):
-    """The end of the transcript, from the last compaction on."""
+    """The end of the transcript from the last compaction on, and its claim state."""
     try:
         with open(path, "rb") as file:
+            stat = os.fstat(file.fileno())
             start = file.seek(0, os.SEEK_END)
-            got, searched = b"", None
+            got, searched, offset = b"", None, 0
             while start > 0:
                 step = min(start, 4 << 20)
                 start -= step
@@ -228,12 +332,16 @@ def since_compaction(path):
                 # Of what was searched before, only a mark that lies across the seam is still to be found.
                 end = len(got) if searched is None else searched + step
                 if (at := got.rfind(BOUNDARY, 0, end)) >= 0:
-                    return got[at:]
+                    got, offset = got[at:], start + at
+                    break
                 searched = len(BOUNDARY)
-            return got
+        end_first = got.find(b"\n", 0, 4096)
+        first = got[:end_first] if end_first >= 0 else got[:4096]
+        head = hashlib.sha256(first).hexdigest()[:12]
+        return got, Shown(path, offset, head, stat.st_size, stat.st_mtime_ns)
     except FileNotFoundError:
         # A conversation's first message comes before its file.
-        return b""
+        return b"", Shown(path, -1, "", -1, 0)
 
 
 def in_view(text, view):
@@ -265,12 +373,15 @@ def own(pensum):
     return [tuple(line.rsplit(" | ", 1)) for line in lines if " | " in line]
 
 
-def news(pensum, view):
+def news(pensum, view, seen):
     """With --news WORD ... show only replies beginning with those words and work given back."""
     args = sys.argv[1:] if PROGRAM == "claude" else sys.argv[1:-1]
     words = tuple(args[args.index("--news") + 1 :]) if "--news" in args else ()
     told = []
     for item, why in own(pensum):
+        if len(told) >= LINES:
+            break
+        head = excerpt(item)
         who, says, text = why.partition(" says: ")
         returned = "given back by " in who
         matches = says and (not words or text.startswith(words))
@@ -278,16 +389,27 @@ def news(pensum, view):
             # The return stays in next even when a different comment follows it.
             notice, _, author = who.rpartition("; ") if says else (who, "", "")
             reply = author + says + text
-            if in_view(f"{excerpt(item)} | {notice}", view) or in_view(f"{item} | {notice}", view):
+            if in_view(f"{head} | {notice}", view) or in_view(f"{item} | {notice}", view) or not seen.claim(f"news:{head} | {notice}"):
                 notice = ""
-            if not matches or in_view(reply, view):
+            if not matches or in_view(reply, view) or not seen.claim(f"news:{head} | {reply}"):
                 reply = ""
             why = "; ".join(filter(None, (notice, reply)))
-        elif not (returned or matches) or in_view(why, view):
+        elif not (returned or matches) or in_view(why, view) or not seen.claim(f"news:{head} | {why}"):
             continue
         if why:
-            told.append(f"{excerpt(item)} | {why}")
+            told.append(f"{head} | {why}")
     return told
+
+
+def _mark_item(seen, item, why):
+    head = excerpt(item)
+    seen.claim(f"news:{head} | {why}")
+    who, says, text = why.partition(" says: ")
+    if "given back by " in who:
+        notice, _, author = who.rpartition("; ") if says else (who, "", "")
+        seen.claim(f"news:{head} | {notice}")
+        if says:
+            seen.claim(f"news:{head} | {author}{says}{text}")
 
 
 def started_by_an_agent(event):
@@ -314,29 +436,35 @@ def started_by_an_agent(event):
     return bool(event.get("agent_id")) or os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk-")
 
 
-def at_message(event):
-    view = since_compaction(transcript_of(event))
-    told = ask(event, lambda pensum: news(pensum, view) if pensum.headers.get("Project") else NO_PROJECT)
+def at_message(event, state=None):
+    view, seen = since_compaction(transcript_of(event)) if state is None else state
+    told = ask(event, lambda pensum: news(pensum, view, seen) if pensum.headers.get("Project") else NO_PROJECT)
     line = ""
     if told == NO_PROJECT:
-        line = "" if started_by_an_agent(event) or in_view(told, view) else told
+        line = "" if started_by_an_agent(event) or in_view(told, view) or not seen.claim(f"notice:{told}") else told
         if PROGRAM != "antigravity":
             return line
-        told = ask(event, lambda pensum: news(pensum, view))
-    return "\n".join(filter(None, [line, say(view, [("Your tasks, news in pensum:", told)])]))
+        told = ask(event, lambda pensum: news(pensum, view, seen))
+    return "\n".join(filter(None, [line, say(view, seen, [("Your tasks, news in pensum:", told)])]))
 
 
 def before_order(event):
     if TASK.search(json.dumps(event["tool_input"])):
         return ""
     line = "This order names no task of pensum. If its work is to last, add makes one, and the order names its id."
-    return "" if in_view(line, since_compaction(transcript_of(event))) else line
+    view, seen = since_compaction(transcript_of(event))
+    return "" if in_view(line, view) or not seen.claim(f"notice:{line}") else line
 
 
-def after_compaction(event, view=b""):
+def after_compaction(event, state=None):
+    view, seen = since_compaction(transcript_of(event)) if state is None else state
     mine = ask(event, own)
     if isinstance(mine, Failed):
-        return say(view, [("", mine)])
+        return say(view, seen, [("", mine)])
+    if not mine:
+        return ""
+    if in_view(YOURS, view) or not seen.claim(f"notice:{YOURS}"):
+        return None if state is not None else ""
     lines, room = [], MOST
     for item, why in mine:
         line = f"{item} | {why}"
@@ -345,17 +473,21 @@ def after_compaction(event, view=b""):
             lines.append(f"and {len(mine) - len(lines)} more, which next shows")
             break
         lines.append(line)
-    return say(b"", [(YOURS, lines)], most=sys.maxsize)
+        _mark_item(seen, item, why)
+    return say(b"", seen, [(YOURS, lines)], most=sys.maxsize)
 
 
 def before_model(event):
     """In Antigravity. What is new since the last answer of the model stands below it in the transcript. Only a compaction in
     the middle of the work comes after this moment, so it is seen at the next one, with one answer below it."""
-    view, text = since_compaction(transcript_of(event)), ""
+    view, seen = since_compaction(transcript_of(event))
+    text = ""
     if view.startswith(BOUNDARY) and view.count(ANSWER) < 2 and not in_view(YOURS, view):
-        text = after_compaction(event, view)
+        text = after_compaction(event, (view, seen))
+        if text is None:
+            return ""
     if not text and WRITTEN.search(view, max(0, view.rfind(ANSWER))):
-        text = at_message(event)
+        text = at_message(event, (view, seen))
     return text
 
 
@@ -372,7 +504,7 @@ def ask(event, question):
         return Failed(f"pensum: the hook has a fault: {e!r}")
 
 
-def say(view, parts, most=LINES):
+def say(view, seen, parts, most=LINES):
     """The lines under their titles; of what went wrong a line, once."""
     said, count = [], 0
     for title, lines in parts:
@@ -382,7 +514,7 @@ def say(view, parts, most=LINES):
         for line in lines:
             if isinstance(line, Failed):
                 line = f"{line}. So nothing of it is shown here; ask it yourself."
-                if in_view(line, view):
+                if in_view(line, view) or not seen.claim(f"error:{line}"):
                     continue
                 note(line)
             if count < most:

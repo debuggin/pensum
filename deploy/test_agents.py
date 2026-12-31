@@ -305,6 +305,148 @@ class NothingIsLeft(unittest.TestCase):
                 self.act("out", "two")
                 self.assertEqual(self.files(), self.first)
 
+    def test_install_keeps_additions_to_hooks_across_all_agents(self):
+        said = self.machine.say("put", HERE, "Write0123456789", "Read0123456789", name="tried")
+        self.assertNotIn("Traceback", said)
+        self.assertNotIn("agents: ", said)
+
+        claude_path = self.home / ".claude/settings.json"
+        claude = json.loads(claude_path.read_text("utf-8"))
+        claude["hooks"]["UserPromptSubmit"][0]["hooks"][0]["args"] += ["--news", "Lead?", "Review"]
+        claude["hooks"]["UserPromptSubmit"][0]["hooks"][0]["statusMessage"] = "checking"
+        claude["hooks"]["PreToolUse"][0]["hooks"][0]["headers"]["X-Note"] = "kept"
+        claude_path.write_text(json.dumps(claude, indent=2), "utf-8")
+
+        codex_path = self.home / ".codex/hooks.json"
+        codex = json.loads(codex_path.read_text("utf-8"))
+        codex_hook = codex["hooks"]["UserPromptSubmit"][0]["hooks"][0]
+        codex_hook["command"] = codex_hook["command"].replace(" codex", ' --news Lead? "In Review" codex')
+        codex_hook["statusMessage"] = "checking"
+        codex_path.write_text(json.dumps(codex, indent=2), "utf-8")
+
+        agy_path = self.home / ".gemini/config/hooks.json"
+        agy = json.loads(agy_path.read_text("utf-8"))
+        agy_hook = agy["tried"]["PreInvocation"][0]
+        agy_hook["command"] = agy_hook["command"].replace(" antigravity", ' --news Lead? "In Review" antigravity')
+        agy_hook["statusMessage"] = "checking"
+        agy_path.write_text(json.dumps(agy, indent=2), "utf-8")
+
+        expected = self.files()
+        shown = self.machine.say("show", HERE, "Write0123456789", "Read0123456789", name="tried")
+        self.assertIn("nothing to change", shown)
+        for _ in range(2):
+            said = self.machine.say("put", HERE, "Write0123456789", "Read0123456789", name="tried")
+            self.assertNotIn("Traceback", said)
+            self.assertNotIn("agents: ", said)
+            self.assertEqual(self.files(), expected)
+
+        said = self.machine.say("put", HERE, "Write9876543210", "Read9876543210", name="tried")
+        self.assertNotIn("Traceback", said)
+        self.assertNotIn("agents: ", said)
+        self.assertNotIn(b"Write0123456789", b"".join(self.files().values()))
+        self.assertNotIn(b"Read0123456789", b"".join(self.files().values()))
+
+        claude_now = json.loads(claude_path.read_text("utf-8"))
+        self.assertEqual(claude_now["hooks"]["UserPromptSubmit"][0]["hooks"][0]["args"][-3:], ["--news", "Lead?", "Review"])
+        self.assertEqual(claude_now["hooks"]["UserPromptSubmit"][0]["hooks"][0]["statusMessage"], "checking")
+        self.assertEqual(claude_now["hooks"]["PreToolUse"][0]["hooks"][0]["headers"]["X-Note"], "kept")
+        self.assertEqual(claude_now["hooks"]["PreToolUse"][0]["hooks"][0]["headers"]["Authorization"], "Bearer Write9876543210")
+
+        codex_now = json.loads(codex_path.read_text("utf-8"))
+        self.assertEqual(len(codex_now["hooks"]["UserPromptSubmit"]), 1)
+        self.assertIn('--news Lead? "In Review" codex', codex_now["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"])
+        self.assertEqual(codex_now["hooks"]["UserPromptSubmit"][0]["hooks"][0]["statusMessage"], "checking")
+
+        agy_now = json.loads(agy_path.read_text("utf-8"))
+        self.assertEqual(len(agy_now["tried"]["PreInvocation"]), 1)
+        self.assertIn('--news Lead? "In Review" antigravity', agy_now["tried"]["PreInvocation"][0]["command"])
+        self.assertEqual(agy_now["tried"]["PreInvocation"][0]["statusMessage"], "checking")
+
+        after_rotate = self.files()
+        self.machine.say("put", HERE, "Write9876543210", "Read9876543210", name="tried")
+        self.assertEqual(self.files(), after_rotate)
+
+        said = self.machine.say("out", HERE, "Write9876543210", "Read9876543210", name="tried")
+        self.assertNotIn("Traceback", said)
+        self.assertNotIn("agents: ", said)
+        self.assertEqual(self.files(), self.first)
+
+    def test_upgrade_updates_template_while_keeping_additions_and_cleans_earlier_codex(self):
+        v1 = {
+            "Claude Code": {
+                "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "{python}", "args": ["-I", "{hooks}/red.py"], "timeout": 5}]}]
+            },
+            "Codex": {
+                "UserPromptSubmit": [{"hooks": [{"type": "command", "command": '{python} -I "{hooks}/red.py" codex', "timeout": 5}]}]
+            },
+            "Antigravity": {
+                "PreInvocation": [{"type": "command", "command": '{python} -I "{hooks}/red.py" antigravity', "timeout": 5}],
+                "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "{python}", "args": ["-I", "{hooks}/red.py"], "timeout": 5}]}],
+            },
+        }
+        v2 = {
+            "Earlier programs": ["old.py"],
+            "Claude Code": {
+                "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "{python}", "args": ["-I", "-S", "{hooks}/red.py"], "timeout": 10}]}]
+            },
+            "Codex": {
+                "UserPromptSubmit": [{"hooks": [{"type": "command", "command": '{python} -I -S "{hooks}/red.py" codex', "timeout": 10}]}]
+            },
+            "Antigravity": {
+                "PreInvocation": [{"type": "command", "command": '{python} -I -S "{hooks}/red.py" antigravity', "timeout": 10}],
+                "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "{python}", "args": ["-I", "-S", "{hooks}/red.py"], "timeout": 10}]}],
+            },
+        }
+        self.tool("red", v1)
+        self.act("put", "red")
+
+        # Add user args on all three, plus an earlier Codex hook entry to be cleaned up on upgrade.
+        claude_path = self.home / ".claude/settings.json"
+        claude = json.loads(claude_path.read_text("utf-8"))
+        claude["hooks"]["UserPromptSubmit"][0]["hooks"][0]["args"] += ["--news", "Lead?"]
+        claude_path.write_text(json.dumps(claude, indent=2), "utf-8")
+
+        codex_path = self.home / ".codex/hooks.json"
+        codex = json.loads(codex_path.read_text("utf-8"))
+        codex["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"] = codex["hooks"]["UserPromptSubmit"][0]["hooks"][0][
+            "command"
+        ].replace(" codex", " --news Lead? codex")
+        codex["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": 'python -I "/old/old.py" codex'}]}]
+        codex_path.write_text(json.dumps(codex, indent=2), "utf-8")
+
+        agy_path = self.home / ".gemini/config/hooks.json"
+        agy = json.loads(agy_path.read_text("utf-8"))
+        agy["red"]["PreInvocation"][0]["command"] = agy["red"]["PreInvocation"][0]["command"].replace(
+            " antigravity", " --news Lead? antigravity"
+        )
+        agy["red"]["PreToolUse"][0]["hooks"][0]["args"] += ["--news", "Lead?"]
+        agy_path.write_text(json.dumps(agy, indent=2), "utf-8")
+
+        self.tool("red", v2)
+        self.act("put", "red")
+
+        claude_now = json.loads(claude_path.read_text("utf-8"))["hooks"]["UserPromptSubmit"][0]["hooks"][0]
+        self.assertEqual(claude_now["args"][:2], ["-I", "-S"])
+        self.assertEqual(claude_now["args"][-2:], ["--news", "Lead?"])
+        self.assertEqual(claude_now["timeout"], 10)
+
+        codex_now = json.loads(codex_path.read_text("utf-8"))["hooks"]
+        self.assertNotIn("Stop", codex_now)
+        self.assertEqual(len(codex_now["UserPromptSubmit"]), 1)
+        self.assertIn(" -I -S ", codex_now["UserPromptSubmit"][0]["hooks"][0]["command"])
+        self.assertTrue(codex_now["UserPromptSubmit"][0]["hooks"][0]["command"].endswith(" --news Lead? codex"))
+        self.assertEqual(codex_now["UserPromptSubmit"][0]["hooks"][0]["timeout"], 10)
+
+        agy_now = json.loads(agy_path.read_text("utf-8"))["red"]
+        self.assertIn(" -I -S ", agy_now["PreInvocation"][0]["command"])
+        self.assertTrue(agy_now["PreInvocation"][0]["command"].endswith(" --news Lead? antigravity"))
+        self.assertEqual(agy_now["PreInvocation"][0]["timeout"], 10)
+        self.assertEqual(agy_now["PreToolUse"][0]["hooks"][0]["args"][:2], ["-I", "-S"])
+        self.assertEqual(agy_now["PreToolUse"][0]["hooks"][0]["args"][-2:], ["--news", "Lead?"])
+
+        self.act("out", "red")
+        self.assertEqual(self.files(), self.first)
+
 
 if __name__ == "__main__":
     unittest.main()

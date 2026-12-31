@@ -200,6 +200,118 @@ class Servers:
         return put_in(text, text.index("{"), ["mcpServers", name], self.entry)
 
 
+TOKEN = re.compile(r'(?:"[^"]*"|\'[^\']*\'|[^\s"\'])+|[^\s]+')
+
+
+def unquote(word):
+    if len(word) >= 2 and word[0] == word[-1] and word[0] in "\"'":
+        return word[1:-1]
+    return word
+
+
+def program_at(words, head=""):
+    """Where the program stands among the words after the command: the first that is no option of the interpreter."""
+    bare = "/" not in head and "\\" not in head
+    for at, word in enumerate(words):
+        if not word.startswith("-") and (bare or "/" in word or "\\" in word):
+            return at
+    return None
+
+
+def command_parts(one):
+    """Where a command hook names its program, whether in args or in the command line."""
+    if isinstance(one.get("args"), list):
+        at = program_at(one["args"], one.get("command") or "")
+        return "args", one["args"], at, one["args"][at] if at is not None else (one.get("command") or "")
+    words = list(TOKEN.finditer(one.get("command") or ""))
+    plain = [unquote(match[0]) for match in words]
+    at = program_at(plain[1:], plain[0]) if len(plain) > 1 else None
+    at = at + 1 if at is not None else (0 if words else None)
+    return "command", words, at, plain[at] if at is not None else ""
+
+
+def hook_sign(one):
+    """By what one hook is known again when its address, token or added arguments have changed."""
+    what = one.get("url") or command_parts(one)[3]
+    return one.get("type"), re.split(r"[/\\]", what)[-1]
+
+
+def entry_sign(entry):
+    if isinstance(entry.get("hooks"), list):
+        return entry.get("matcher"), [hook_sign(one) for one in entry["hooks"]]
+    return hook_sign(entry)
+
+
+def has_slice(whole, part):
+    return not part or any(whole[at : at + len(part)] == part for at in range(len(whole) - len(part) + 1))
+
+
+def quote_arg(word):
+    return json.dumps(word) if not word or any(ch.isspace() or ch in "\"'" for ch in word) else word
+
+
+def merge_dict(there, wanted):
+    """Keeps what was added to the entry while taking what the install sets."""
+    merged = {}
+    for key, value in there.items():
+        if key not in wanted:
+            merged[key] = value
+        elif isinstance(value, dict) and isinstance(wanted[key], dict):
+            merged[key] = merge_dict(value, wanted[key])
+        else:
+            merged[key] = wanted[key]
+    for key, value in wanted.items():
+        if key not in merged:
+            merged[key] = value
+    return merged
+
+
+def merge_hook(there, wanted):
+    merged = merge_dict(there, wanted)
+    if wanted.get("type") != "command":
+        return merged
+    t_kind, t_words, t_at, _ = command_parts(there)
+    w_kind, w_words, w_at, _ = command_parts(wanted)
+    if t_kind == "args":
+        t_tail = t_words[t_at + 1 :] if t_at is not None else list(t_words)
+        t_raw = None
+    else:
+        t_tail = [unquote(m[0]) for m in t_words[t_at + 1 :]] if t_at is not None else []
+        t_raw = there["command"][t_words[t_at].end() :] if t_at is not None else ""
+    if w_kind == "args":
+        w_head = w_words[: w_at + 1] if w_at is not None else []
+        w_tail = w_words[w_at + 1 :] if w_at is not None else list(w_words)
+        tail = t_tail if has_slice(t_tail, w_tail) else w_tail + t_tail[len(w_tail) :]
+        merged["args"] = w_head + tail
+        return merged
+    merged.pop("args", None)
+    w_head = wanted["command"][: w_words[w_at].end()] if w_at is not None else wanted["command"]
+    w_raw = wanted["command"][w_words[w_at].end() :] if w_at is not None else ""
+    w_tail = [unquote(m[0]) for m in w_words[w_at + 1 :]] if w_at is not None else []
+    if has_slice(t_tail, w_tail):
+        if t_raw is not None:
+            merged["command"] = w_head + t_raw
+        else:
+            merged["command"] = w_head + (" " + " ".join(quote_arg(word) for word in t_tail) if t_tail else "")
+        return merged
+    if t_raw is not None and t_at is not None and len(t_words) > t_at + 1 + len(w_tail):
+        extra = there["command"][t_words[t_at + len(w_tail)].end() :]
+    elif t_raw is None and len(t_tail) > len(w_tail):
+        extra = " " + " ".join(quote_arg(word) for word in t_tail[len(w_tail) :])
+    else:
+        extra = ""
+    merged["command"] = w_head + w_raw + extra
+    return merged
+
+
+def merge_entry(there, wanted):
+    if isinstance(there.get("hooks"), list) and isinstance(wanted.get("hooks"), list):
+        merged = merge_dict(there, wanted)
+        merged["hooks"] = [merge_hook(old, new) for old, new in zip(there["hooks"], wanted["hooks"])]
+        return merged
+    return merge_hook(there, wanted)
+
+
 class Named:
     """The hooks of Antigravity: an object with the hooks of each name."""
 
@@ -213,8 +325,31 @@ class Named:
         return take_out(text, text.index("{"), [name]) if name in self.read(text) else text
 
     def put(self, text, name):
-        entry = self.hooks(name)
-        return text if self.read(text).get(name) == entry else put_in(text, text.index("{"), [name], entry)
+        wanted = self.hooks(name)
+        there = self.read(text).get(name)
+        if isinstance(there, dict):
+            entry = {}
+            for event, entries in wanted.items():
+                existing = there.get(event)
+                if isinstance(existing, list):
+                    used, merged = set(), []
+                    for wanted_one in entries:
+                        sig = entry_sign(wanted_one)
+                        found = next(
+                            ((n, one) for n, one in enumerate(existing) if n not in used and entry_sign(one) == sig),
+                            None,
+                        )
+                        if found is not None:
+                            used.add(found[0])
+                            merged.append(merge_entry(found[1], wanted_one))
+                        else:
+                            merged.append(wanted_one)
+                    entry[event] = merged
+                else:
+                    entry[event] = entries
+        else:
+            entry = wanted
+        return text if there == entry else put_in(text, text.index("{"), [name], entry)
 
 
 class Hooks:
@@ -228,15 +363,8 @@ class Hooks:
 
     @staticmethod
     def sign(entry):
-        """By what an entry is known again when its address or its token has changed."""
-        does = []
-        for one in entry.get("hooks", []):
-            # Of a command its program file: the first word that is no option of the interpreter.
-            words = [word for word in one.get("args", []) if not word.startswith("-")]
-            # A hook of somebody else may be of a type that has neither.
-            what = one.get("url") or (words[0] if words else one.get("command", ""))
-            does.append((one.get("type"), re.split(r"[/\\]", what)[-1]))
-        return entry.get("matcher"), does
+        """By what an entry is known again when its address, token or added arguments have changed."""
+        return entry.get("matcher"), [hook_sign(one) for one in entry.get("hooks", [])]
 
     def outdated(self, event, entry, name):
         """Whether all that it does is to start our programs, of today or of an older version, at a moment at which
@@ -273,8 +401,9 @@ class Hooks:
         text = self.take_outdated(text, name)
         for event, entry in self.each(name):
             number, there = self.at(text, event, entry)
-            if there != entry:
-                text = put_in(text, text.index("{"), ["hooks", event, number], entry)
+            merged = merge_entry(there, entry) if there is not None else entry
+            if there != merged:
+                text = put_in(text, text.index("{"), ["hooks", event, number], merged)
         return text
 
 
@@ -701,7 +830,14 @@ def change(act, path, kind, server, replaced):
         return new != old
     # Without a copy of its own the file was made here.
     made_here = not kept.exists()
-    if new != old and there and made_here and act == "put" and not isinstance(kind, Whole):
+    if (
+        new != old
+        and there
+        and made_here
+        and act == "put"
+        and not isinstance(kind, Whole)
+        and kind.take(old, server.name) == old
+    ):
         shutil.copy2(path, kept)
     if new != old and new == kind.empty and (made_here or in_project):
         path.unlink()

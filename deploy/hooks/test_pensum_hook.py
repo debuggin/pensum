@@ -226,6 +226,100 @@ class Ordinary(HookTest):
         self.assertIn("p-22223", self.message(agent="a7"))
         self.assertEqual(self.pensum.asked[-1][2]["Pensum-Conversation"], "s1/a7")
 
+    def run_concurrent(self, count, event, args=(), **more):
+        event = {
+            "session_id": "s1",
+            "transcript_path": str(self.transcript),
+            "cwd": str(self.folder),
+            "model": "m",
+            **event,
+        }
+        kept = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
+        raw = json.dumps(event).encode()
+        env = {**kept, "CLAUDE_CONFIG_DIR": str(self.folder), **more}
+        procs = [
+            subprocess.Popen(
+                [sys.executable, "-I", "-S", "-c", START, str(HOOK), str(self.limit), *args],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )  # fmt: skip
+            for _ in range(count)
+        ]
+        done = [None] * count
+
+        def collect(i, proc):
+            done[i] = (*proc.communicate(raw, timeout=60), proc.returncode)
+
+        threads = [threading.Thread(target=collect, args=(i, proc)) for i, proc in enumerate(procs)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        results = []
+        for out, err, code in done:
+            self.assertEqual((code, err), (0, b""))
+            if not out:
+                results.append("")
+            else:
+                said = json.loads(out)["hookSpecificOutput"]
+                self.assertEqual(said["hookEventName"], event["hook_event_name"])
+                results.append(said["additionalContext"])
+        return results
+
+    def test_concurrent_messages_show_news_once(self):
+        self.items = [
+            ("p-22223 task P1: Bench", "given back by antigravity/m/c1; antigravity/m/c1 says: Halfway"),
+            ("p-22224 task P1: Lamp", "given back by antigravity/m/c2; antigravity/m/c2 says: Partial"),
+        ]
+        barrier = threading.Barrier(4, timeout=15)
+        original = self.of_pensum
+
+        def held_reply(tool, given):
+            barrier.wait()
+            return original(tool, given)
+
+        synced = Fake(held_reply)
+        self.addCleanup(synced.close)
+        self.settle(synced.port)
+
+        outs = self.run_concurrent(4, {"hook_event_name": "UserPromptSubmit", "prompt": "notice"}, args=("--news", "Lead?", "Review"))
+        self.assertEqual(sum("p-22223 task P1: Bench | given back by antigravity/m/c1" in text for text in outs), 1, outs)
+        self.assertEqual(sum("p-22224 task P1: Lamp | given back by antigravity/m/c2" in text for text in outs), 1, outs)
+
+        # Another message appended before the host writes the first hook's output still does not repeat it.
+        self.settle(self.pensum.port)
+        with open(self.transcript, "a", encoding="utf-8") as file:
+            file.write('{"type":"user","content":"another notice"}\n')
+        self.assertEqual(
+            self.run_hook({"hook_event_name": "UserPromptSubmit", "prompt": "another"}, args=("--news", "Lead?", "Review")),
+            "",
+        )
+
+        # After a real compaction, the news is shown again.
+        with open(self.transcript, "a", encoding="utf-8") as file:
+            file.write(BOUNDARY)
+        after = self.run_hook({"hook_event_name": "UserPromptSubmit", "prompt": "after"}, args=("--news", "Lead?", "Review"))
+        self.assertIn("p-22223 task P1: Bench | given back by antigravity/m/c1", after)
+
+        # A new matching reply arriving under concurrent hooks is also shown once.
+        self.items[0] = ("p-22223 task P1: Bench", "given back by antigravity/m/c1; antigravity/m/c1 says: Lead? Which?")
+        barrier = threading.Barrier(4, timeout=15)
+        self.settle(synced.port)
+        outs = self.run_concurrent(4, {"hook_event_name": "UserPromptSubmit", "prompt": "reply"}, args=("--news", "Lead?", "Review"))
+        self.assertEqual(sum("antigravity/m/c1 says: Lead? Which?" in text for text in outs), 1, outs)
+        self.assertEqual(sum("given back by" in text for text in outs), 0, outs)
+
+    def test_concurrent_orders_are_named_once(self):
+        outs = self.run_concurrent(3, {"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {"prompt": "look"}})
+        self.assertEqual(sum("names no task" in text for text in outs), 1, outs)
+
+    def test_unwritable_shown_dir_still_shows_news(self):
+        # If the shown-state path cannot be created, the hook still runs and emits news without blocking or failing.
+        self.items = [("p-22223 task P1: Bench", "a says: x")]
+        (self.folder / "pensum_hook_shown").write_text("blocked", "utf-8")
+        self.assertIn("p-22223", self.message())
+
 
 class AfterCompaction(HookTest):
     def test_all_of_its_tasks_and_what_waits(self):
@@ -412,6 +506,44 @@ class Harm(HookTest):
         self.answers(lambda handler: send(handler, b"", 500))
         self.assertIn("pensum: it answers with 500", self.message())
 
+    def test_concurrent_errors_are_shown_and_logged_once(self):
+        barrier = threading.Barrier(3, timeout=15)
+
+        def fail_together(handler):
+            barrier.wait()
+            send(handler, b"", 500)
+
+        self.answers(fail_together)
+        event = {"hook_event_name": "UserPromptSubmit", "session_id": "s1", "transcript_path": str(self.transcript), "cwd": str(self.folder), "model": "m", "prompt": "hi"}
+        kept = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
+        env = {**kept, "CLAUDE_CONFIG_DIR": str(self.folder)}
+        raw = json.dumps(event).encode()
+        procs = [
+            subprocess.Popen(
+                [sys.executable, "-I", "-S", "-c", START, str(HOOK), str(self.limit)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )  # fmt: skip
+            for _ in range(3)
+        ]
+        done = [None] * 3
+
+        def collect(i, proc):
+            done[i] = (*proc.communicate(raw, timeout=60), proc.returncode)
+
+        threads = [threading.Thread(target=collect, args=(i, proc)) for i, proc in enumerate(procs)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        outs = []
+        for out, err, code in done:
+            self.assertEqual((code, err), (0, b""))
+            outs.append(json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else "")
+        self.assertEqual(sum("pensum: it answers with 500" in text for text in outs), 1, outs)
+        self.assertEqual(len(self.log()), 1)
+
 
 
 class Elsewhere(HookTest):
@@ -547,6 +679,83 @@ class Elsewhere(HookTest):
         self.transcript.write_text("")
         self.assertIn("pensum: ", self.antigravity({"type": "CHECKPOINT", "content": "# Resuming"}, self.WRITTEN))
         self.assertEqual(self.antigravity(self.ANSWER, self.WRITTEN), "", "said once")
+
+    def test_concurrent_hooks_in_codex_and_antigravity(self):
+        self.items = [
+            ("p-22223 task P1: Bench", "given back by a; a says: Halfway"),
+            ("p-22224 task P1: Lamp", "given back by b; b says: Partial"),
+        ]
+        barrier = threading.Barrier(3, timeout=15)
+
+        def held_reply(tool, given):
+            barrier.wait()
+            return HookTest.of_pensum(self, tool, given)
+
+        synced = Fake(held_reply)
+        self.addCleanup(synced.close)
+        address = f"http://127.0.0.1:{synced.port}/mcp"
+        (self.folder / "config.toml").write_text(
+            f'[mcp_servers.pensum]\nurl = "{address}"\n[mcp_servers.pensum.http_headers]\nAuthorization = "Bearer t"\nProject = "alpha"\n'
+        )
+        config = self.folder / ".gemini" / "config"
+        config.mkdir(parents=True, exist_ok=True)
+        (config / "mcp_config.json").write_text(
+            json.dumps({"mcpServers": {"pensum": {"serverUrl": address, "headers": {"Authorization": "Bearer t", "Project": "alpha"}}}})
+        )
+        home = {**os.environ, "CODEX_HOME": str(self.folder), "USERPROFILE": str(self.folder), "HOME": str(self.folder)}
+
+        def launch(program, raw):
+            procs = [
+                subprocess.Popen(
+                    [sys.executable, "-I", "-S", "-c", START, str(HOOK), str(self.limit), "--news", "Lead?", "Review", program],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=home,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )  # fmt: skip
+                for _ in range(3)
+            ]
+            done = [None] * 3
+
+            def collect(i, proc):
+                done[i] = (*proc.communicate(raw, timeout=60), proc.returncode)
+
+            threads = [threading.Thread(target=collect, args=(i, proc)) for i, proc in enumerate(procs)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            return done
+
+        # Codex: 3 concurrent UserPromptSubmit runs
+        self.write({"type": "session_meta", "payload": {"originator": "codex-tui", "source": "cli"}})
+        codex_event = json.dumps({"hook_event_name": "UserPromptSubmit", "transcript_path": str(self.transcript), "session_id": "s1", "model": "g", "cwd": str(self.folder)}).encode()
+        codex_outs = []
+        for out, err, code in launch("codex", codex_event):
+            self.assertEqual((code, err), (0, b""))
+            codex_outs.append(json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else "")
+        self.assertEqual(sum("p-22223 task P1: Bench | given back by a" in text for text in codex_outs), 1, codex_outs)
+        self.assertEqual(sum("p-22224 task P1: Lamp | given back by b" in text for text in codex_outs), 1, codex_outs)
+
+        # Antigravity: 3 concurrent PreInvocation runs
+        agy_transcript = self.folder / "agy.jsonl"
+        agy_transcript.write_text(json.dumps(self.WRITTEN, separators=(",", ":")) + "\n", "utf-8")
+        own = self.folder / "brain" / "c1"
+        own.mkdir(parents=True, exist_ok=True)
+        (self.folder / "history.jsonl").write_text('{"conversationId":"c1"}')
+        barrier = threading.Barrier(3, timeout=15)
+        agy_event = json.dumps({
+            "hookEventName": "PreInvocation",
+            "transcriptPath": str(agy_transcript),
+            "artifactDirectoryPath": str(own),
+            "conversationId": "c1",
+            "rootConversationId": "c1",
+            "cwd": str(self.folder),
+        }).encode()
+        agy_outs = []
+        for out, err, code in launch("antigravity", agy_event):
+            self.assertEqual((code, err), (0, b""))
+            agy_outs.append(json.loads(out)["injectSteps"][0]["systemMessage"]["systemMessage"] if out else "")
+        self.assertEqual(sum("p-22223 task P1: Bench | given back by a" in text for text in agy_outs), 1, agy_outs)
+        self.assertEqual(sum("p-22224 task P1: Lamp | given back by b" in text for text in agy_outs), 1, agy_outs)
 
 
 if __name__ == "__main__":
