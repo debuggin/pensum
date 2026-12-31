@@ -1,10 +1,9 @@
-**Breaking change** — `change` now accepts a whole text only when the field is empty. To edit existing
-text or a comment, send one passage per call in `old` and its replacement in `new`. Include enough
-surrounding text for `old` to match exactly once.
+Running the installer again now keeps what you added to Pensum's hooks — arguments such as `--news`,
+extra fields and custom headers — across Claude Code, Codex and Antigravity, while still updating
+the tokens and settings the installer manages.
 
-The hook that shows task news when you send a message now accepts `--news WORD ...` to show only
-comments that begin with one of those words. With this filter, the hook tells you once when an
-agent gives work back and shows matching replies separately.
+When several hooks run at the same time, each piece of task news and each hook notice is now shown
+once instead of repeating before the earlier run is recorded.
 
-When `add` finds a similar unfinished item, it asks you to compare the two and decide whether they
-cover the same work. Once someone claims an item, `next` stops showing it as given back.
+Run `sh deploy/install.sh put` from this release to get both fixes; your existing hook additions
+stay in place.
